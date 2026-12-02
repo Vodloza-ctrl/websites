@@ -317,6 +317,24 @@
   /* ---------- boot ---------- */
   (async function init(){
     try {
+      var params=new URLSearchParams(location.search);
+      var google=params.get("google");
+      if(google){
+        params.delete("google");
+        history.replaceState(null,"",location.pathname+(params.toString()?"?"+params.toString():"")+location.hash);
+        if(google==="complete"){
+          try {
+            var g=await api(AUTH+"/google/exchange",{method:"POST",credentials:"include",body:"{}"});
+            if(g.ok && g.data.token && g.data.owner){
+              localStorage.setItem("wcz_token",g.data.token);
+              state.owner=g.data.owner; return renderDashboard();
+            }
+          } catch(e){}
+        }
+        renderLogin();
+        setMsg(google==="email_required"?"Please use your email sign-in code for this account.":google==="cancelled"?"Google sign-in cancelled.":google==="terms"?"Please agree to the Terms of Service.":"Google sign-in could not be completed. Please try again or use email.");
+        return;
+      }
       var r = await api(AUTH+"/me", { method:"GET" });
       if (r.data && r.data.authenticated){ state.owner = r.data.owner; return renderDashboard(); }
       localStorage.removeItem("wcz_token");
@@ -355,7 +373,14 @@
     wrap.innerHTML='<label class="fld" for="email">Email address</label>'+
       '<input class="input" id="email" type="email" autocomplete="email" placeholder="you@example.com">'+
       '<label style="display:flex;align-items:flex-start;gap:10px;margin:14px 0"><input type="checkbox" id="agreeTerms"><span>I agree to the <a href="https://websites.co.zw/terms" target="_blank" rel="noopener">Terms of Service</a> and Acceptable Use Policy</span></label>'+
-      '<button class="btn btn-gold" id="send">Send sign-in code</button>';
+      '<button class="btn btn-gold" id="send">Send sign-in code</button>'+
+      '<div style="text-align:center;margin:16px 0;color:#777">or</div>'+
+      '<button type="button" id="googleSignIn" style="display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:12px;background:#fff;color:#1f1f1f;border:1px solid #747775;border-radius:5px;cursor:pointer;font:500 14px Arial,sans-serif"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5h6.6c3.9-3.6 6.1-8.8 6.1-14.9z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.6l-6.6-5a12.4 12.4 0 0 1-18.4-6.5H5.7V33A20 20 0 0 0 24 44z"/><path fill="#FBBC05" d="M12.5 27.9a12 12 0 0 1 0-7.8V15H5.7a20 20 0 0 0 0 18l6.8-5.1z"/><path fill="#EA4335" d="M24 12c3 0 5.7 1 7.8 3l5.8-5.8A19.3 19.3 0 0 0 24 4 20 20 0 0 0 5.7 15l6.8 5.1A11.9 11.9 0 0 1 24 12z"/></svg>Continue with Google</button>'+
+      '<p style="font-size:12px;text-align:center;margin-top:12px"><a href="https://www.websites.co.zw/privacy/">Privacy Policy</a></p>';
+    document.getElementById("googleSignIn").onclick=function(){
+      if(!document.getElementById("agreeTerms").checked)return setMsg("Please agree to the Terms of Service.");
+      location.assign(AUTH+"/google/start?terms=1");
+    };
     document.getElementById("email").value=state.email||"";
     document.getElementById("send").onclick=function(){requestCode(false);};
     document.getElementById("email").onkeydown=function(e){if(e.key==="Enter")requestCode(false);};
