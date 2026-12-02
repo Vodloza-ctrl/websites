@@ -203,6 +203,81 @@ async function checkTemplateEntitlement(env, siteId, templateId) {
   }
 }
 
+
+const GOOGLE_CALLBACK = "https://app.websites.co.zw/auth/google/callback";
+const GOOGLE_DASH = "https://www.websites.co.zw/dashboard/customer.html";
+const GOOGLE_COOKIE = "__Host-wcz_google";
+const GOOGLE_EXCHANGE = "__Host-wcz_exchange";
+const googleCookie = (name,value,age) => name+"="+value+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+age;
+function googleRedirect(url,cookies=[]) {
+  const headers=new Headers({Location:url,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"});
+  for(const cookie of cookies) headers.append("Set-Cookie",cookie);
+  return new Response(null,{status:303,headers});
+}
+function googleFail(reason="failed") {
+  return googleRedirect(GOOGLE_DASH+"?google="+reason,[googleCookie(GOOGLE_COOKIE,"",0),googleCookie(GOOGLE_EXCHANGE,"",0)]);
+}
+async function googleStart(request,env) {
+  if(!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.SESSION_SECRET) return googleFail();
+  if(new URL(request.url).searchParams.get("terms")!=="1") return googleFail("terms");
+  const state=uid(32), verifier=uid(32), expires=nowSec()+600;
+  const payload=state+"."+verifier+"."+expires;
+  const sig=await hmac(env.SESSION_SECRET,"google-state:"+payload);
+  const challenge=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  const url=new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  for(const [k,v] of Object.entries({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:GOOGLE_CALLBACK,response_type:"code",scope:"openid email profile",state,code_challenge:challenge,code_challenge_method:"S256",prompt:"select_account"})) url.searchParams.set(k,v);
+  return googleRedirect(url.toString(),[googleCookie(GOOGLE_COOKIE,payload+"."+sig,600)]);
+}
+async function googleCallback(request,env) {
+  try {
+    const url=new URL(request.url);
+    const raw=parseCookie(request.headers.get("cookie")||"")[GOOGLE_COOKIE]||"";
+    const [state,verifier,expiry,sig,...rest]=raw.split(".");
+    if(rest.length||!state||!verifier||!sig||!env.SESSION_SECRET||!/^\d+$/.test(expiry)||Number(expiry)<nowSec()||!timingSafe(state,url.searchParams.get("state")||"")||!timingSafe(sig,await hmac(env.SESSION_SECRET,"google-state:"+state+"."+verifier+"."+expiry))) return googleFail();
+    if(url.searchParams.has("error")||!url.searchParams.get("code")) return googleFail("cancelled");
+    const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code:url.searchParams.get("code"),client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:GOOGLE_CALLBACK,grant_type:"authorization_code",code_verifier:verifier})});
+    if(!tokenResponse.ok) return googleFail();
+    const tokens=await tokenResponse.json();
+    if(!tokens.access_token) return googleFail();
+    const infoResponse=await fetch("https://openidconnect.googleapis.com/v1/userinfo",{headers:{Authorization:"Bearer "+tokens.access_token}});
+    if(!infoResponse.ok) return googleFail();
+    const info=await infoResponse.json();
+    const email=String(info.email||"").trim().toLowerCase(), sub=String(info.sub||"");
+    if(info.email_verified!==true||!sub||sub.length>255||!email.endsWith("@gmail.com")) return googleFail("email_required");
+    let owner=await env.DB.prepare("SELECT o.id,o.email FROM google_identities g JOIN owners o ON o.id=g.owner_id WHERE g.subject=?1").bind(sub).first();
+    if(owner && String(owner.email||"").trim().toLowerCase()!==email) return googleFail("email_required");
+    if(!owner){
+      owner=await env.DB.prepare("SELECT id,email FROM owners WHERE lower(trim(email))=?1").bind(email).first();
+      if(!owner){
+        const id="usr_"+uid();
+        await env.DB.prepare("INSERT OR IGNORE INTO owners (id,phone,email,name,created_at) VALUES (?1,?2,?3,?4,?5)").bind(id,"email-only:"+id,email,clamp(info.name,120),nowSec()).run();
+        owner=await env.DB.prepare("SELECT id,email FROM owners WHERE lower(trim(email))=?1").bind(email).first();
+      }
+      if(!owner) return googleFail();
+      await env.DB.prepare("INSERT OR IGNORE INTO google_identities (subject,owner_id,created_at) VALUES (?1,?2,?3)").bind(sub,owner.id,nowSec()).run();
+      const link=await env.DB.prepare("SELECT owner_id FROM google_identities WHERE subject=?1").bind(sub).first();
+      if(!link||link.owner_id!==owner.id) return googleFail("email_required");
+    }
+    const exchange=uid(32), digest=await hmac(env.SESSION_SECRET,"google-exchange:"+exchange);
+    await env.DB.prepare("DELETE FROM google_oauth_exchange WHERE expires_at<=?1").bind(nowSec()).run();
+    await env.DB.prepare("INSERT INTO google_oauth_exchange (digest,owner_id,expires_at) VALUES (?1,?2,?3)").bind(digest,owner.id,nowSec()+120).run();
+    return googleRedirect(GOOGLE_DASH+"?google=complete",[googleCookie(GOOGLE_COOKIE,"",0),googleCookie(GOOGLE_EXCHANGE,exchange,120)]);
+  } catch { return googleFail(); }
+}
+async function googleExchange(request,env,origin) {
+  if(origin!=="https://www.websites.co.zw"||!env.SESSION_SECRET) return {error:"invalid_origin",_status:403};
+  const exchange=parseCookie(request.headers.get("cookie")||"")[GOOGLE_EXCHANGE]||"";
+  if(!/^[a-f0-9]{64}$/.test(exchange)) return {error:"google_exchange_expired",_status:400};
+  const digest=await hmac(env.SESSION_SECRET,"google-exchange:"+exchange);
+  const claim=await env.DB.prepare("DELETE FROM google_oauth_exchange WHERE digest=?1 AND expires_at>?2 RETURNING owner_id").bind(digest,nowSec()).first();
+  if(!claim) return {error:"google_exchange_expired",_status:400};
+  const owner=await env.DB.prepare("SELECT id,phone,name,email FROM owners WHERE id=?1").bind(claim.owner_id).first();
+  if(!owner) return {error:"google_exchange_expired",_status:400};
+  const token=uid(48), now=nowSec();
+  await env.DB.prepare("INSERT INTO sessions (token,owner_id,expires_at,created_at) VALUES (?1,?2,?3,?4)").bind(token,owner.id,now+SESSION_TTL,now).run();
+  return {ok:true,token,owner:{id:owner.id,phone:owner.phone.startsWith("email-only:")?"":owner.phone,name:owner.name,email:owner.email},_cookies:[googleCookie(GOOGLE_EXCHANGE,"",0)]};
+}
+
 const PAGES_DASHBOARD = "https://www.websites.co.zw/dashboard";
 
 // Hosts allowed for the /api/og fetch — keeps this from becoming an open
@@ -222,7 +297,7 @@ export default {
 
     // ── Health check ─────────────────────────────────────────────────────────
     if (path === "/health")
-      return respond({ ok: true, service: "websites-cozw-auth", version: "5.11" }, 200, origin);
+      return respond({ ok: true, service: "websites-cozw-auth", version: "5.12" }, 200, origin);
 
     // ── Sitemap index -- one URL covering every published tenant site ────────
     // www.websites.co.zw is bound straight to the Pages project (static files,
@@ -248,6 +323,9 @@ export default {
       return Response.redirect(PAGES_DASHBOARD + "/admin.html", 302);
 
     // ── Auth routes ───────────────────────────────────────────────────────────
+    if (path === "/auth/google/start" && method === "GET") return googleStart(request,env);
+    if (path === "/auth/google/callback" && method === "GET") return googleCallback(request,env);
+    if (path === "/auth/google/exchange" && method === "POST") return respond(await googleExchange(request,env,origin),200,origin);
     if (path === "/auth/request-otp" && method === "POST")
       return respond(await handleRequestOtp(request, env), 200, origin);
     if (path === "/auth/verify-otp" && method === "POST")
@@ -513,7 +591,7 @@ async function handleMe(request, env) {
 }
 
 async function handleLogout(request, env) {
-  const token = parseCookie(request.headers.get("cookie") || "")["wcz_session"];
+  const token = resolveToken(request);
   if (token) await env.DB.prepare("DELETE FROM sessions WHERE token=?1").bind(token).run().catch(() => {});
   return {
     _cookies: [
