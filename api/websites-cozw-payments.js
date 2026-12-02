@@ -637,7 +637,7 @@ async function getStorePaymentsSubscriptionSummary(env, siteId) {
 
 /* ========================================================================= *
  * POST /store-payments/purchase — the $20/mo Store Payments subscription
- * charge itself. This is a PLATFORM charge (Ya-Sibo Media collects it),
+ * charge itself. This is a PLATFORM charge (Yasibo Media (PBC) collects it),
  * not owner_direct — the opposite trust model from booking deposits and
  * store checkout, which pay the site owner directly. Uses the same
  * env.PAYNOW_USD_ID/KEY platform credentials as regular site plan
