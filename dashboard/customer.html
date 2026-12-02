@@ -169,7 +169,7 @@
   // Flip WHATSAPP_LOGIN_ENABLED back to true (and drop the "disabled" below)
   // once ManyChat is confirmed working again.
   var WHATSAPP_LOGIN_ENABLED = false;
-  var state = { owner:null, channel:"email", phone:"", step:"phone" };
+  var state = { owner:null, email:"", step:"email" };
   var app   = document.getElementById("app");
 
   // ── Delete state ──────────────────────────────────────────────────────────
@@ -329,13 +329,13 @@
 
   /* ---------- login ---------- */
   function renderLogin(){
-    state.step = "phone";
+    state.step = "email";
     app.innerHTML = "";
     var card = el(
       '<div class="auth"><div class="auth-card">'+
         '<span class="logo">websites<span class="tld">.co.zw</span><span class="logo-flag"><i></i><i></i><i></i></span></span>'+
         '<h1>Manage your websites</h1>'+
-        '<p class="lead">Sign in with your phone number to see and update your sites.</p>'+
+        '<p class="lead">Sign in with your email address to see and update your sites.</p>'+
         '<div id="step"></div>'+
         '<div class="msg" id="msg"></div>'+
       '</div></div>');
@@ -351,93 +351,52 @@
   }
 
   function renderPhoneStep(){
-    var wrap = document.getElementById("step");
-    // WhatsApp is temporarily disabled (ManyChat reconnection in progress) —
-    // the button renders greyed out and unclickable, and the channel is
-    // pinned to email. See WHATSAPP_LOGIN_ENABLED at the top of this file.
-    var waDisabled = WHATSAPP_LOGIN_ENABLED ? "" : "disabled";
-    var waLabel    = WHATSAPP_LOGIN_ENABLED ? "WhatsApp" : "WhatsApp — coming soon";
-    wrap.innerHTML =
-      '<label class="fld" for="phone">Phone number</label>'+
-      '<input class="input" id="phone" inputmode="tel" autocomplete="tel" placeholder="077 123 4567" value="'+esc(state.phone)+'">'+
-      '<label class="fld">Send the code by</label>'+
-      '<div class="seg" role="group" aria-label="Delivery channel">'+
-        '<button type="button" data-ch="whatsapp" aria-pressed="'+(state.channel==="whatsapp")+'" '+waDisabled+'>'+waLabel+'</button>'+
-        '<button type="button" data-ch="email"    aria-pressed="'+(state.channel==="email")+'">Email</button>'+
-      '</div>'+
-      (WHATSAPP_LOGIN_ENABLED ? '' : '<p class="chan-note">We\'re reconnecting WhatsApp sign-in — for now, your code is sent by email.</p>')+
-      '<div id="email-wrap" style="'+(state.channel==="email"?"":"display:none")+'">'+
-        '<label class="fld" for="email">Email</label>'+
-        '<input class="input" id="email" inputmode="email" autocomplete="email" placeholder="you@example.com">'+
-      '</div>'+
-      '<button class="btn btn-gold" id="send">Send code</button>'+
-      '<label style="display:flex;align-items:flex-start;gap:10px;margin-top:14px;cursor:pointer"><input type="checkbox" id="agreeTerms" style="width:17px;height:17px;margin-top:2px;flex-shrink:0;accent-color:var(--gold)"><span style="font-size:13px;color:var(--ink-soft);line-height:1.5">I agree to the <a href="https://websites.co.zw/terms" target="_blank" style="color:var(--gold);font-weight:600">Terms of Service</a> and Acceptable Use Policy</span></label>';
-
-    wrap.querySelectorAll(".seg button").forEach(function(b){
-      if (b.disabled) return;
-      b.addEventListener("click", function(){
-        state.channel = b.getAttribute("data-ch");
-        wrap.querySelectorAll(".seg button").forEach(function(x){ x.setAttribute("aria-pressed", x===b); });
-        document.getElementById("email-wrap").style.display = state.channel==="email" ? "" : "none";
-      });
-    });
-    var send = document.getElementById("send");
-    send.addEventListener("click", requestCode);
-    document.getElementById("phone").addEventListener("keydown", function(e){ if(e.key==="Enter") requestCode(); });
+    var wrap=document.getElementById("step");
+    wrap.innerHTML='<label class="fld" for="email">Email address</label>'+
+      '<input class="input" id="email" type="email" autocomplete="email" placeholder="you@example.com">'+
+      '<label style="display:flex;align-items:flex-start;gap:10px;margin:14px 0"><input type="checkbox" id="agreeTerms"><span>I agree to the <a href="https://websites.co.zw/terms" target="_blank" rel="noopener">Terms of Service</a> and Acceptable Use Policy</span></label>'+
+      '<button class="btn btn-gold" id="send">Send sign-in code</button>';
+    document.getElementById("email").value=state.email||"";
+    document.getElementById("send").onclick=function(){requestCode(false);};
+    document.getElementById("email").onkeydown=function(e){if(e.key==="Enter")requestCode(false);};
   }
-
-  async function requestCode(){
+  async function requestCode(resend){
     setMsg("");
-    var agreeBox = document.getElementById("agreeTerms");
-    if (agreeBox && !agreeBox.checked) { return setMsg("Please agree to the Terms of Service to continue."); }
-    state.phone = document.getElementById("phone").value.trim();
-    var email = (document.getElementById("email")||{}).value;
-    if (!state.phone){ return setMsg("Enter your phone number."); }
-    var btn = document.getElementById("send"); btn.disabled = true; btn.textContent = "Sending…";
-    var body = { phone: state.phone, channel: state.channel };
-    if (state.channel==="email" && email) body.email = email.trim();
-    try {
-      var r = await api(AUTH+"/request-otp", { method:"POST", body:JSON.stringify(body) });
-      if (!r.ok){ btn.disabled=false; btn.textContent="Send code"; return setMsg(friendly(r.data.error)); }
-      state.devCode = r.data.dev_code || null;
+    if(!resend){
+      if(!document.getElementById("agreeTerms").checked)return setMsg("Please agree to the Terms of Service.");
+      state.email=document.getElementById("email").value.trim().toLowerCase();
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(state.email))return setMsg("Enter a valid email address.");
+    }
+    var btn=document.getElementById(resend?"resend":"send");btn.disabled=true;
+    try{
+      var r=await api(AUTH+"/request-otp",{method:"POST",body:JSON.stringify({email:state.email,channel:"email"})});
+      if(!r.ok){btn.disabled=false;return setMsg(friendly(r.data.error));}
       renderCodeStep();
-    } catch(e){ btn.disabled=false; btn.textContent="Send code"; setMsg("Network error. Check your connection."); }
+    }catch(e){btn.disabled=false;setMsg("Network error. Try again.");}
   }
-
   function renderCodeStep(){
-    state.step = "code";
-    var wrap = document.getElementById("step");
-    var where = state.channel==="email" ? "your email" : "WhatsApp";
-    wrap.innerHTML =
-      '<p class="sent-to">We sent a 6-digit code to <b>'+esc(where)+'</b>.</p>'+
-      '<label class="fld" for="code">Enter code</label>'+
-      '<input class="input code-input" id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••">'+
-      (state.devCode ? '<p class="sent-to" style="margin-top:8px">Test code: <b>'+esc(state.devCode)+'</b></p>' : '')+
+    state.step="code";
+    var wrap=document.getElementById("step");
+    wrap.innerHTML='<p class="sent-to">Enter the six-digit code sent to <b>'+esc(state.email)+'</b>.</p>'+
+      '<label class="fld" for="code">Verification code</label><input class="input code-input" id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">'+
       '<button class="btn btn-gold" id="verify">Verify &amp; sign in</button>'+
-      '<div class="row-links">'+
-        '<button class="linkbtn" id="resend">Resend code</button>'+
-        '<button class="linkbtn" id="back">Use another number</button>'+
-      '</div>';
-    var code = document.getElementById("code"); code.focus();
-    document.getElementById("verify").addEventListener("click", verifyCode);
-    code.addEventListener("keydown", function(e){ if(e.key==="Enter") verifyCode(); });
-    document.getElementById("resend").addEventListener("click", function(){ setMsg(""); requestCode(); });
-    document.getElementById("back").addEventListener("click", function(){ setMsg(""); renderPhoneStep(); });
+      '<div class="row-links"><button class="linkbtn" id="resend">Resend code</button><button class="linkbtn" id="back">Use another email</button></div>';
+    document.getElementById("verify").onclick=verifyCode;
+    document.getElementById("code").onkeydown=function(e){if(e.key==="Enter")verifyCode();};
+    document.getElementById("resend").onclick=function(){requestCode(true);};
+    document.getElementById("back").onclick=function(){setMsg("");renderPhoneStep();};
+    document.getElementById("code").focus();
   }
-
   async function verifyCode(){
-    setMsg("");
-    var code = document.getElementById("code").value.replace(/\D/g,"");
-    if (code.length<4){ return setMsg("Enter the code we sent you."); }
-    var btn = document.getElementById("verify"); btn.disabled=true; btn.textContent="Signing in…";
-    var body = { phone: state.phone, code: code };
-    try {
-      var r = await api(AUTH+"/verify-otp", { method:"POST", body:JSON.stringify(body) });
-      if (!r.ok){ btn.disabled=false; btn.textContent="Verify & sign in"; return setMsg(friendly(r.data.error)); }
-      if (r.data.token) localStorage.setItem("wcz_token", r.data.token);
-      state.owner = r.data.owner;
-      renderDashboard();
-    } catch(e){ btn.disabled=false; btn.textContent="Verify & sign in"; setMsg("Network error. Try again."); }
+    var code=document.getElementById("code").value.trim();
+    if(!/^\d{6}$/.test(code))return setMsg("Enter the six-digit code.");
+    var btn=document.getElementById("verify");btn.disabled=true;setMsg("");
+    try{
+      var r=await api(AUTH+"/verify-otp",{method:"POST",body:JSON.stringify({email:state.email,code:code})});
+      if(!r.ok){btn.disabled=false;return setMsg(friendly(r.data.error));}
+      if(r.data.token)localStorage.setItem("wcz_token",r.data.token);
+      state.owner=r.data.owner;renderDashboard();
+    }catch(e){btn.disabled=false;setMsg("Network error. Try again.");}
   }
 
   /* ---------- dashboard ---------- */
