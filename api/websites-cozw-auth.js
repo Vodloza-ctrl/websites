@@ -439,119 +439,66 @@ async function sitemapIndex(env, origin) {
   }
 }
 
+async function resolveLoginEmail(body, env) {
+  const supplied = String(body.email || "").trim().toLowerCase();
+  if (body.phone) {
+    const phone = normalizePhone(String(body.phone));
+    if (!phone) return null;
+    const owner = await env.DB.prepare("SELECT email FROM owners WHERE phone=?1").bind(phone).first();
+    return owner?.email ? String(owner.email).trim().toLowerCase() : null;
+  }
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplied) && supplied.length <= 254 ? supplied : null;
+}
 async function handleRequestOtp(request, env) {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
-
-  const channel = body.channel === "email" ? "email" : "whatsapp";
-  const phone   = normalizePhone(String(body.phone || "").trim());
-  if (!phone) return { error: "invalid_phone", _status: 400 };
-
-  const now    = nowSec();
-  const recent = await env.DB
-    .prepare("SELECT COUNT(*) AS n FROM otp_codes WHERE phone=?1 AND created_at > ?2")
-    .bind(phone, now - RATE_LIMIT_WIN).first();
-  if (recent && recent.n >= RATE_LIMIT_MAX) return { error: "too_many_requests", _status: 429 };
-
-  // ── v5.8: resolve the account-bound email destination BEFORE anything is
-  // sent. The email channel must never let the request body redirect an
-  // existing account's code to an arbitrary address.
-  let emailToUse = null;
-  if (channel === "email") {
-    const existingOwner = await env.DB.prepare("SELECT email FROM owners WHERE phone=?1").bind(phone).first();
-    if (existingOwner) {
-      // Existing account: ONLY ever send to the address already on file.
-      // Any email present in the request body is silently ignored — this
-      // is what closes the takeover vector (knowing the phone number is
-      // no longer enough to redirect the code to an attacker's inbox).
-      if (!existingOwner.email) {
-        return { error: "email_not_on_file", _status: 400 };
-      }
-      emailToUse = existingOwner.email;
-    } else {
-      // Brand-new phone, no account yet — no existing owner to redirect
-      // away from, so the supplied email is trusted and gets bound to the
-      // new account on verify.
-      const suppliedEmail = String(body.email || "").trim();
-      if (!suppliedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(suppliedEmail)) {
-        return { error: "email_required", _status: 400 };
-      }
-      emailToUse = suppliedEmail;
-    }
+  if (!env.OTP_HMAC_SECRET || !env.RESEND_API_KEY) return { error: "otp_delivery_failed", _status: 503 };
+  if (body.channel && body.channel !== "email") return { error: "email_login_only", _status: 400 };
+  const email = await resolveLoginEmail(body, env);
+  if (!email) return { error: body.phone ? "email_not_on_file" : "email_required", _status: 400 };
+  const key = "email:" + email;
+  const now = nowSec();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM otp_codes WHERE phone=?1 AND created_at > ?2").bind(key, now - RATE_LIMIT_WIN).first();
+  if (recent?.n >= RATE_LIMIT_MAX) return { error: "too_many_requests", _status: 429 };
+  const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+  const codeHash = await hmac(env.OTP_HMAC_SECRET, key + ":" + code);
+  const otpId = "otp_" + uid();
+  await env.DB.prepare("INSERT INTO otp_codes (id,phone,code_hash,channel,email,expires_at,created_at) VALUES (?1,?2,?3,'email',?4,?5,?6)").bind(otpId,key,codeHash,email,now+OTP_TTL,now).run();
+  if (!await sendEmail(env,email,code)) {
+    await env.DB.prepare("UPDATE otp_codes SET consumed_at=?2 WHERE id=?1").bind(otpId,now).run();
+    return { error: "otp_delivery_failed", _status: 503 };
   }
-
-  const code     = String(Math.floor(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-  const codeHash = await hmac(env.OTP_HMAC_SECRET || "dev-secret", phone + ":" + code);
-  const otpId    = "otp_" + uid();
-
-  await env.DB.prepare(
-    "INSERT INTO otp_codes (id,phone,code_hash,channel,email,expires_at,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)"
-  ).bind(otpId, phone, codeHash, channel, emailToUse, now + OTP_TTL, now).run();
-
-  let sent = false;
-  if (channel === "whatsapp") {
-    sent = await sendWhatsApp(env, phone, code);
-  } else {
-    sent = await sendEmail(env, emailToUse, code);
-  }
-
-  const devCode = (!sent || env.DEV_MODE === "1") ? code : undefined;
-  return { ok: true, channel, ...(devCode ? { dev_code: devCode } : {}) };
+  return { ok:true, channel:"email" };
 }
-
 async function handleVerifyOtp(request, env) {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
-
-  const phone = normalizePhone(String(body.phone || "").trim());
-  const code  = String(body.code || "").replace(/\D/g, "").slice(0, 6);
-  if (!phone || code.length < 4) return { error: "invalid_input", _status: 400 };
-
+  if (!env.OTP_HMAC_SECRET) return { error: "otp_delivery_failed", _status: 503 };
+  const email = await resolveLoginEmail(body,env);
+  const code = String(body.code || "").trim();
+  if (!email || !/^\d{6}$/.test(code)) return { error:"invalid_input", _status:400 };
+  const key = "email:" + email;
   const now = nowSec();
-  const otp = await env.DB.prepare(
-    "SELECT id, code_hash, attempts, email FROM otp_codes " +
-    "WHERE phone=?1 AND consumed_at IS NULL AND expires_at > ?2 ORDER BY created_at DESC LIMIT 1"
-  ).bind(phone, now).first();
-
-  if (!otp) return { error: "code_expired_or_missing", _status: 400 };
-  if (otp.attempts >= MAX_ATTEMPTS) return { error: "too_many_attempts", _status: 400 };
-
-  const expected = await hmac(env.OTP_HMAC_SECRET || "dev-secret", phone + ":" + code);
-  const match    = timingSafe(expected, otp.code_hash);
-
-  await env.DB.prepare("UPDATE otp_codes SET attempts=attempts+1 WHERE id=?1").bind(otp.id).run();
-  if (!match) return { error: "invalid_code", _status: 400 };
-  await env.DB.prepare("UPDATE otp_codes SET consumed_at=?2 WHERE id=?1").bind(otp.id, now).run();
-
-  let owner = await env.DB.prepare(
-    "SELECT id, phone, name, email FROM owners WHERE phone=?1"
-  ).bind(phone).first();
-
-  if (!owner) {
-    // v5.8: bind the email the person supplied at request-otp time (if
-    // any) to the brand-new account, so a first-time email-channel signup
-    // actually ends up with an email on file for next time.
-    const ownerId = "usr_" + uid();
-    await env.DB.prepare("INSERT INTO owners (id, phone, email, created_at) VALUES (?1, ?2, ?3, ?4)")
-      .bind(ownerId, phone, otp.email || null, now).run();
-    owner = { id: ownerId, phone, name: null, email: otp.email || null };
+  const otp = await env.DB.prepare("SELECT id,code_hash,attempts,consumed_at FROM otp_codes WHERE phone=?1 AND channel='email' AND expires_at>?2 ORDER BY created_at DESC,id DESC LIMIT 1").bind(key,now).first();
+  if (!otp || otp.consumed_at !== null) return { error:"code_expired_or_missing", _status:400 };
+  if (otp.attempts >= MAX_ATTEMPTS) return { error:"too_many_attempts", _status:400 };
+  const expected = await hmac(env.OTP_HMAC_SECRET,key+":"+code);
+  if (!timingSafe(expected,otp.code_hash)) {
+    await env.DB.prepare("UPDATE otp_codes SET attempts=attempts+1 WHERE id=?1 AND consumed_at IS NULL AND attempts<?2").bind(otp.id,MAX_ATTEMPTS).run();
+    return { error:"invalid_code", _status:400 };
   }
-
-  const token     = uid(48);
-  const expiresAt = now + SESSION_TTL;
-  await env.DB.prepare(
-    "INSERT INTO sessions (token, owner_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)"
-  ).bind(token, owner.id, expiresAt, now).run();
-
-  const cookieOpts = `Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL}`;
-
-  return {
-    _cookies: [
-      `wcz_session=${token}; ${cookieOpts}`,
-    ],
-    ok: true, token,
-    owner: { id: owner.id, phone: owner.phone, name: owner.name },
-  };
+  const claimed = await env.DB.prepare("UPDATE otp_codes SET consumed_at=?2,attempts=attempts+1 WHERE id=?1 AND consumed_at IS NULL AND attempts<?3 AND expires_at>?2").bind(otp.id,now,MAX_ATTEMPTS).run();
+  if (claimed.meta.changes !== 1) return { error:"code_expired_or_missing", _status:400 };
+  let owner = await env.DB.prepare("SELECT id,phone,name,email FROM owners WHERE lower(trim(email))=?1").bind(email).first();
+  if (!owner) {
+    const ownerId = "usr_" + uid();
+    await env.DB.prepare("INSERT OR IGNORE INTO owners (id,phone,email,created_at) VALUES (?1,?2,?3,?4)").bind(ownerId,"email-only:"+ownerId,email,now).run();
+    owner = await env.DB.prepare("SELECT id,phone,name,email FROM owners WHERE lower(trim(email))=?1").bind(email).first();
+    if (!owner) return { error:"account_creation_failed", _status:503 };
+  }
+  const token=uid(48);
+  await env.DB.prepare("INSERT INTO sessions (token,owner_id,expires_at,created_at) VALUES (?1,?2,?3,?4)").bind(token,owner.id,now+SESSION_TTL,now).run();
+  return { _cookies:[`wcz_session=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL}`], ok:true,token,owner:{id:owner.id,phone:owner.phone.startsWith("email-only:")?"":owner.phone,name:owner.name,email:owner.email} };
 }
 
 async function handleMe(request, env) {
@@ -562,7 +509,7 @@ async function handleMe(request, env) {
     "JOIN owners o ON o.id = s.owner_id WHERE s.token=?1 AND s.expires_at > ?2"
   ).bind(token, nowSec()).first();
   if (!row) return { authenticated: false };
-  return { authenticated: true, owner: { id: row.owner_id, phone: row.phone, name: row.name, email: row.email } };
+  return { authenticated: true, owner: { id: row.owner_id, phone: row.phone.startsWith("email-only:") ? "" : row.phone, name: row.name, email: row.email } };
 }
 
 async function handleLogout(request, env) {
@@ -1320,7 +1267,7 @@ async function adminSecretsCheck(request, env, origin) {
   return jsonResp({
     ok: true,
     secrets: {
-      otp_hmac_secret:     env.OTP_HMAC_SECRET     ? "set" : "MISSING — falling back to insecure hardcoded value",
+      otp_hmac_secret:     env.OTP_HMAC_SECRET     ? "set" : "MISSING — login disabled",
       session_secret:      env.SESSION_SECRET      ? "set" : "MISSING — not currently used to sign anything, but should be set",
       resend_api_key:      env.RESEND_API_KEY      ? "set" : "missing — email OTP channel will silently fail to send",
       manychat_api_token:  env.MANYCHAT_API_TOKEN  ? "set" : "missing — WhatsApp OTP channel will silently fail to send",
@@ -1328,7 +1275,7 @@ async function adminSecretsCheck(request, env, origin) {
       ai_service_secret:   env.AI_SERVICE_SECRET   ? "set" : "missing — AI generation routes will return ai_not_configured",
       cf_api_token:        env.CF_API_TOKEN        ? "set" : "missing — domain search/registration and email routing will fail",
     },
-    dev_mode: env.DEV_MODE === "1" ? "ON — OTP codes are echoed in API responses on delivery failure. Turn this OFF before real customer traffic." : "off",
+    dev_mode: env.DEV_MODE === "1" ? "ON — OTP codes are never exposed; disable development mode for production." : "off",
     checked_at: nowSec(),
   }, 200, origin);
 }
@@ -2452,7 +2399,7 @@ function fontFor(t) {
 function parseQueryString(qs) { const out = {}; String(qs).split("&").forEach(pair => { const i = pair.indexOf("="); if (i > -1) out[decodeURIComponent(pair.slice(0, i))] = decodeURIComponent(pair.slice(i + 1)); }); return out; }
 
 async function sendWhatsApp(env, phone, code) {
-  if (!env.MANYCHAT_API_TOKEN) return false;
+  if (!env.MANYCHAT_API_TOKEN || !/^\d+$/.test(phone)) return false;
   try {
     const find = await fetch("https://api.manychat.com/fb/subscriber/findBySystemField?phone=" + encodeURIComponent(phone), { headers: { Authorization: "Bearer " + env.MANYCHAT_API_TOKEN } });
     const found = await find.json().catch(() => ({}));
