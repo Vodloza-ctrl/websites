@@ -618,6 +618,18 @@ img{display:block;max-width:100%}
           </div>
         </div>
       </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Delivery and pickup</h2></div>
+        <div class="panel-body">
+          <div class="fld-group"><label class="fld-label" for="storeDeliveryFee">Delivery fee (USD)</label>
+            <input class="fld-input" id="storeDeliveryFee" type="number" min="0" max="10000" step="0.01" value="0" oninput="markDirty()">
+          </div>
+          <label><input id="storePickupEnabled" type="checkbox" onchange="markDirty()"> Offer pickup</label>
+          <div class="fld-group" style="margin-top:12px"><label class="fld-label" for="storePickupInstructions">Pickup instructions</label>
+            <input class="fld-input" id="storePickupInstructions" maxlength="250" oninput="markDirty()">
+          </div>
+        </div>
+      </div>
       <div class="panel" id="storeOrdersPanel">
         <div class="panel-head">
           <div><h2>Store orders</h2><div class="fld-hint">WhatsApp enquiries and online orders</div></div>
@@ -738,6 +750,14 @@ img{display:block;max-width:100%}
       <div id="bookingsPricingSection" style="display:none;margin-bottom:14px"></div>
       <div id="bookingsProUpsell" style="display:none;margin-bottom:14px"><div class="upsell-pro upsell"><div class="upsell-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" style="display:inline-block;vertical-align:-3px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></div><div class="upsell-body"><strong>Manual entry &amp; payment tracking — Pro only</strong><p>Log phone, walk-in, and email bookings directly, and track deposits and payments with one-tap "mark as paid". Available on Bookings <b>Pro</b> ($25/mo).</p></div></div></div>
       <div class="booking-filters" id="booking-filters"></div>
+      <div id="bookingCalendarControls" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="setBookingWeek(0)">This week</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="moveBookingWeek(-1)">Previous week</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="moveBookingWeek(1)">Next week</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="setBookingWeek(null)">All dates</button>
+        <select class="fld-select" id="bookingResourceFilter" aria-label="Filter staff or rooms" style="width:auto" onchange="renderBookingsList()"><option value="">All staff and rooms</option></select>
+        <span id="bookingWeekLabel" role="status"></span>
+      </div>
       <div class="booking-list" id="booking-list"><div class="empty-state" id="booking-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 3V2a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1"/><path d="M9 11h6M9 15h4"/></svg></span><p id="booking-empty-text">No bookings yet. Once someone makes a request, it'll show up here.</p></div></div>
     </div></div></div>
     <div class="tab-section" id="tab-amenities"><div class="panel"><div class="panel-head"><div><h2>Amenities</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Tap a common amenity to add it instantly, or add your own below</div></div></div><div class="panel-body">
@@ -1227,6 +1247,10 @@ window.updateVideoPreview = function() {
 
 function populateForm(){
   var c=(state.content&&state.content.content)||{};
+  var fulfilment=c.store_fulfilment||{};
+  set("storeDeliveryFee", fulfilment.delivery_fee_usd || 0);
+  document.getElementById("storePickupEnabled").checked = fulfilment.pickup_enabled === true;
+  set("storePickupInstructions", fulfilment.pickup_instructions || "");
   var b=c._brief||state.content._brief||null;
   var s=c.socials||{};var ct=c.contact||{};
   if(b){
@@ -1366,6 +1390,11 @@ function buildContent(brief){
       contact:brief.contact,
       socials:brief.social,
       products:state.products,
+      store_fulfilment:{
+        delivery_fee_usd:Math.max(0,Math.min(10000,Number(g("storeDeliveryFee"))||0)),
+        pickup_enabled:document.getElementById("storePickupEnabled").checked,
+        pickup_instructions:g("storePickupInstructions").trim().slice(0,250),
+      },
       images:Object.assign({},state.images,{gallery:state.gallery}),
       video:videoObj,
       video_eyebrow:g("f_video_eyebrow")||null,
@@ -2082,7 +2111,7 @@ window.loadStoreOrders = async function () {
       description.textContent = items.join(', ') + (order.amount == null ? '' : ' · ' + order.currency + ' ' + Number(order.amount).toFixed(2));
       content.appendChild(description);
       var detail = document.createElement('p');
-      detail.textContent = [order.customer_name, order.customer_phone, order.shipping_address, order.reference || order.id, order.created_at].filter(Boolean).join(' · ');
+      detail.textContent = [order.customer_name, order.customer_phone, order.delivery_method === "pickup" ? "Pickup" : order.shipping_address, order.reference || order.id, order.created_at].filter(Boolean).join(' · ');
       content.appendChild(detail);
       if (order.needs_review) {
         var review = document.createElement('p');
@@ -2440,7 +2469,7 @@ async function persistSyncedContent(siteId) {
   } catch (e) {}
 }
 
-var bookingsState = { list: [], filter: "all", loaded: false, tier: null };
+var bookingsState = { list: [], filter: "all", loaded: false, tier: null, week: null };
 // Premium template unlock state ($15 one-time each). Keyed by template_id.
 // owned[id] is undefined until loaded -- treat undefined as NOT owned
 // (fail closed) anywhere this gates a switch, same as bookingsState.tier
@@ -2504,7 +2533,7 @@ async function fetchBookingsTier() {
     var setupServices = document.getElementById('bookingSetupServices');
     setupServices.textContent = slot ? 'Add a service' : 'Add a room';
     setupServices.onclick = function () { switchTab(slot ? 'booking-services' : 'rooms'); };
-    document.getElementById('bookingSetupPaynow').style.display = isPro && slot ? '' : 'none';
+    document.getElementById('bookingSetupPaynow').style.display = isPro ? '' : 'none';
   }
   var addBtn = document.getElementById("addBookingBtn");
   var upsell = document.getElementById("bookingsProUpsell");
@@ -2587,6 +2616,17 @@ window.loadBookings = async function(force) {
     return;
   }
   bookingsState.list = (r.data && r.data.bookings) || [];
+  var resourceFilter = document.getElementById("bookingResourceFilter");
+  if (resourceFilter) {
+    var selectedResource = resourceFilter.value;
+    resourceFilter.replaceChildren(new Option("All staff and rooms", ""));
+    var resources = new Map();
+    bookingsState.list.forEach(function(booking) {
+      if (booking.resource_id) resources.set(booking.resource_id, booking.resource_name || booking.resource_id);
+    });
+    resources.forEach(function(name,id) { resourceFilter.add(new Option(name,id)); });
+    resourceFilter.value = resources.has(selectedResource) ? selectedResource : "";
+  }
   await fetchBookingsTier();
   renderBookingFilters();
   renderBookingsList();
@@ -2621,10 +2661,37 @@ window.setBookingFilter = function(key) {
   renderBookingsList();
 };
 
+window.setBookingWeek = function (week) {
+  bookingsState.week = week;
+  renderBookingsList();
+};
+
+window.moveBookingWeek = function (direction) {
+  window.setBookingWeek((bookingsState.week || 0) + direction);
+};
+
+function bookingWeekBounds(week) {
+  var clock = new Date(Date.now() + 2 * 3600000);
+  clock.setUTCHours(0, 0, 0, 0);
+  clock.setUTCDate(clock.getUTCDate() - ((clock.getUTCDay() + 6) % 7) + week * 7);
+  var end = new Date(clock.getTime() + 7 * 86400000);
+  return { start: clock.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
+}
+
 function renderBookingsList() {
   var listEl = document.getElementById("booking-list");
   if (!listEl) return;
+  var bounds = bookingsState.week === null ? null : bookingWeekBounds(bookingsState.week);
+  var resource = document.getElementById("bookingResourceFilter").value;
+  var weekLabel = document.getElementById("bookingWeekLabel");
+  if (weekLabel) weekLabel.textContent = bounds ? fmtBookingDate(bounds.start) + " – " + fmtBookingDate(new Date(Date.parse(bounds.end) - 86400000).toISOString().slice(0, 10)) : "";
   var items = bookingsState.list.filter(function(b) {
+    if (resource && b.resource_id !== resource) return false;
+    if (bounds) {
+      var date = b.start_date || (b.start_ts ? harareTsToDateTimeStrings(b.start_ts).date : "");
+      var overlap = b.end_date ? b.end_date > bounds.start : date >= bounds.start;
+      if (!date || date >= bounds.end || !overlap) return false;
+    }
     if (bookingsState.filter === "blocked") return b.booking_type === "block" && b.status !== "cancelled";
     if (b.booking_type === "block") return false;
     if (bookingsState.filter === "all") return true;
@@ -2640,6 +2707,11 @@ function renderBookingsList() {
     listEl.appendChild(emptyEl);
     return;
   }
+  if (bounds) items.sort(function(a,b) {
+    var startA = a.start_ts || Date.parse(a.start_date) / 1000;
+    var startB = b.start_ts || Date.parse(b.start_date) / 1000;
+    return startA - startB;
+  });
   items.forEach(function(b) { listEl.appendChild(renderBookingItem(b)); });
 }
 
@@ -2663,7 +2735,8 @@ function renderBookingItem(b) {
   var sourceLabels = { web: "Website", whatsapp: "WhatsApp", phone: "Phone", walk_in: "Walk-in", email: "Email", other: "Other", owner: "Owner" };
   var sourceLabel = sourceLabels[b.source] || b.source;
   var titleLine = isBlock ? escV3(b.block_reason || "Blocked") : escV3(b.customer_name || "Customer");
-  var metaLine = isBlock ? '<span style="color:var(--ink3)">No bookings can be made during this time</span>' : (b.customer_phone ? ('<span>' + escV3(b.customer_phone) + '</span>' + (waLink ? '<a href="' + waLink + '" target="_blank" rel="noopener">Message on WhatsApp</a>' : '')) : '<span>No phone provided</span>');
+  var resourceLabel = b.resource_name ? "<span>" + escV3(b.resource_name) + "</span>" : "";
+  var metaLine = resourceLabel + (isBlock ? '<span style="color:var(--ink3)">No bookings can be made during this time</span>' : (b.customer_phone ? ('<span>' + escV3(b.customer_phone) + '</span>' + (waLink ? '<a href="' + waLink + '" target="_blank" rel="noopener">Message on WhatsApp</a>' : '')) : '<span>No phone provided</span>'));
   var actionsHtml = "";
   if (isBlock) {
     if (b.status !== "cancelled") { actionsHtml = '<div class="booking-actions"><button type="button" class="booking-btn booking-btn-cancel" onclick="setBookingStatus(\'' + b.id + '\',\'cancelled\',this)">Remove block</button></div>'; }
@@ -2672,7 +2745,8 @@ function renderBookingItem(b) {
   } else if (b.status === "confirmed") {
     actionsHtml = '<div class="booking-actions">' + '<button type="button" class="booking-btn booking-btn-cancel" onclick="setBookingStatus(\'' + b.id + '\',\'cancelled\',this)">Cancel booking</button>' + '</div>';
   }
-  var paymentHtml = "";
+  var paymentHtml = (!isBlock && ["cancelled","declined"].includes(b.status) && b.payment_status === "paid")
+    ? '<p class="booking-payment-badge">Payment received. Review the booking and contact the customer.</p>' : "";
   if (!isBlock && bookingsState.tier === "pro" && b.status === "confirmed") {
     var isPaid = b.payment_status === "paid";
     paymentHtml = '<div class="booking-payment-row">' + '<span class="booking-payment-badge ' + (isPaid ? "paid" : "unpaid") + '">' + (isPaid ? "Paid" + (b.amount ? " — " + escV3(b.currency || "USD") + " " + escV3(String(b.amount)) : "") : "Unpaid") + '</span>' + (isPaid ? '' : '<button type="button" class="booking-btn booking-btn-markpaid" onclick="openMarkPaidPrompt(\'' + b.id + '\')">Mark as paid</button>') + '<button type="button" class="booking-btn booking-btn-viewpay" onclick="toggleBookingPayments(\'' + b.id + '\',this)">Payment history</button>' + '</div>' + '<div class="booking-payment-history" id="booking-payhist-' + b.id + '" style="display:none"></div>';
@@ -3205,7 +3279,23 @@ window.handleServicePhotoUpload=async function(idx,input){var file=input.files[0
 
 var ROOM_STATUS_OPTS=[{v:"available",l:"Available"},{v:"limited",l:"Limited availability"},{v:"booked",l:"Booked / Unavailable"}];
 function roomFeaturesText(r){if(Array.isArray(r.features))return r.features.join("\n");if(Array.isArray(r.amenities))return r.amenities.join("\n");return r.features||r.amenities||"";}
-function renderRoomRowV3(r,idx){ var isCS=(window.state&&window.state.site&&window.state.site.template_id)==="creative-studio"; var nameLabel=isCS?"Package name":"Room name"; var namePh=isCS?"e.g. Full Day Coverage":"e.g. Garden Suite"; var priceLabel=isCS?"Price":"Price per night"; var pricePh=isCS?"$450":"$85"; var capLabel=isCS?"Coverage <span class='fld-hint'>optional</span>":"Capacity <span class='fld-hint'>optional</span>"; var capPh=isCS?"e.g. 8 hours, 2 shooters":"e.g. 2 adults, 1 child"; var descLabel=isCS?"What's included":"Description"; var descPh=isCS?"What's included in this package…":"What makes this room special…"; var featLabel=isCS?"Deliverables <span class='fld-hint'>one per line</span>":"Amenities / features <span class='fld-hint'>one per line</span>"; var featPh=isCS?"Edited highlight reel\nRaw footage\n2 photographers":"King bed\nSea view\nAir conditioning"; var fallbackTitle=isCS?"Package":"Room"; var statusOpts=ROOM_STATUS_OPTS.map(function(o){return '<option value="'+o.v+'"'+((r.status||"available")===o.v?" selected":"")+'>'+o.l+'</option>';}).join(''); var body= row2V3(fldV3(nameLabel,"",r.name,namePh,"updateRoomV3("+idx+",'name',this.value)"),fldV3("Tag / category <span class='fld-hint'>optional</span>","",r.tag||r.category,"e.g. Deluxe","updateRoomV3("+idx+",'tag',this.value)")) +row2V3(fldV3(priceLabel,"",r.price,pricePh,"updateRoomV3("+idx+",'price',this.value)"),'<div class="fld-group"><label class="fld-label">Availability</label><select class="listing-type-sel" onchange="updateRoomV3('+idx+",'status',this.value)\">"+statusOpts+'</select></div>') +fldV3(capLabel,"",r.capacity,capPh,"updateRoomV3("+idx+",'capacity',this.value)") +taV3(descLabel,"",r.description||r.body,descPh,"updateRoomV3("+idx+",'description',this.value)",2) +taV3(featLabel,"",roomFeaturesText(r),featPh,"updateRoomFeaturesV3("+idx+",this.value)",3) +repPhotosHtml("rooms",idx,r); return makeRepItemV3(r.name||fallbackTitle,body,"removeRoomV3("+idx+")"); }
+function renderRoomRowV3(r,idx){ var isCS=(window.state&&window.state.site&&window.state.site.template_id)==="creative-studio"; var nameLabel=isCS?"Package name":"Room name"; var namePh=isCS?"e.g. Full Day Coverage":"e.g. Garden Suite"; var priceLabel=isCS?"Price":"Price per night"; var pricePh=isCS?"$450":"$85"; var capLabel=isCS?"Coverage <span class='fld-hint'>optional</span>":"Capacity <span class='fld-hint'>optional</span>"; var capPh=isCS?"e.g. 8 hours, 2 shooters":"e.g. 2 adults, 1 child"; var descLabel=isCS?"What's included":"Description"; var descPh=isCS?"What's included in this package…":"What makes this room special…"; var featLabel=isCS?"Deliverables <span class='fld-hint'>one per line</span>":"Amenities / features <span class='fld-hint'>one per line</span>"; var featPh=isCS?"Edited highlight reel\nRaw footage\n2 photographers":"King bed\nSea view\nAir conditioning"; var fallbackTitle=isCS?"Package":"Room"; var statusOpts=ROOM_STATUS_OPTS.map(function(o){var html = '<option value="'+o.v+'"'+((r.status||"available")===o.v?" selected":"")+'>'+o.l+'</option>';}).join(''); var body= row2V3(fldV3(nameLabel,"",r.name,namePh,"updateRoomV3("+idx+",'name',this.value)"),fldV3("Tag / category <span class='fld-hint'>optional</span>","",r.tag||r.category,"e.g. Deluxe","updateRoomV3("+idx+",'tag',this.value)")) +row2V3(fldV3(priceLabel,"",r.price,pricePh,"updateRoomV3("+idx+",'price',this.value)"),'<div class="fld-group"><label class="fld-label">Availability</label><select class="listing-type-sel" onchange="updateRoomV3('+idx+",'status',this.value)\">"+statusOpts+'</select></div>') +fldV3(capLabel,"",r.capacity,capPh,"updateRoomV3("+idx+",'capacity',this.value)") +taV3(descLabel,"",r.description||r.body,descPh,"updateRoomV3("+idx+",'description',this.value)",2) +taV3(featLabel,"",roomFeaturesText(r),featPh,"updateRoomFeaturesV3("+idx+",this.value)",3) +repPhotosHtml("rooms",idx,r); return makeRepItemV3(r.name||fallbackTitle,body,"removeRoomV3("+idx+")");   if (!isCS) {
+    var policy = r.booking_policy || {};
+    var prefix = 'room-policy-' + idx;
+    html += '<div class="fld-group" style="margin-top:12px"><div class="fld-hint">Online room booking. Enter prices in the currency of your Paynow account.</div>' +
+      '<label class="fld-label" for="' + prefix + '-min">Minimum nights</label><input class="fld-input" id="' + prefix + '-min" type="number" min="1" max="90" value="' + escV3(String(policy.min_nights || 1)) + '" onchange="updateRoomPolicy(' + idx + ',&quot;min_nights&quot;,this.value)">' +
+      '<label class="fld-label" for="' + prefix + '-price">Nightly amount</label><input class="fld-input" id="' + prefix + '-price" type="number" min="0" step="0.01" value="' + escV3(String(policy.nightly_amount || "")) + '" onchange="updateRoomPolicy(' + idx + ',&quot;nightly_amount&quot;,this.value)">' +
+      '<label class="fld-label" for="' + prefix + '-deposit">Deposit percentage (Bookings Pro)</label><input class="fld-input" id="' + prefix + '-deposit" type="number" min="0" max="100" value="' + escV3(String(policy.deposit_percent || 0)) + '" onchange="updateRoomPolicy(' + idx + ',&quot;deposit_percent&quot;,this.value)"></div>';
+  }
+  return html;
+}
+window.updateRoomPolicy = function (idx, key, value) {
+  var room = v3state.rooms[idx];
+  if (!room) return;
+  room.booking_policy = Object.assign({}, room.booking_policy || {});
+  room.booking_policy[key] = Number(value);
+  window.markDirty();
+};
 window.addRoom=function(){v3state.rooms.push({id:'rm_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),resource_id:null,name:"",tag:"",price:"",status:"available",capacity:"",description:"",features:[],photo:"",photos:[]});renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty");window.markDirty();};
 window.removeRoomV3=function(idx){ var room = v3state.rooms[idx]; if (room && room.resource_id) { if (!Array.isArray(v3state._deletedRoomResourceIds)) v3state._deletedRoomResourceIds = []; v3state._deletedRoomResourceIds.push(room.resource_id); } v3state.rooms.splice(idx,1);renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty");window.markDirty(); };
 window.updateRoomV3=function(idx,key,val){if(v3state.rooms[idx]){v3state.rooms[idx][key]=val;window.markDirty();}if(key==="name"){var items=document.querySelectorAll("#rooms-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=val||"Room";}}};

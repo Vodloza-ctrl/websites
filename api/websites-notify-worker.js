@@ -99,7 +99,10 @@ export default {
 
     if (url.pathname === "/send" && request.method === "POST") {
       const provided = request.headers.get("x-notify-secret") || "";
-      if (!env.NOTIFY_SHARED_SECRET || !equalSecret(provided, env.NOTIFY_SHARED_SECRET)) {
+      const previous = request.headers.get("x-internal-secret") || "";
+      const currentAuthorised = env.NOTIFY_SHARED_SECRET && equalSecret(provided, env.NOTIFY_SHARED_SECRET);
+      const previousAuthorised = env.INTERNAL_SHARED_SECRET && equalSecret(previous, env.INTERNAL_SHARED_SECRET);
+      if (!currentAuthorised && !previousAuthorised) {
         return json({ ok: false, error: "unauthorized" }, 401);
       }
       const body = await request.json().catch(() => null);

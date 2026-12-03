@@ -234,6 +234,7 @@ export default {
       // recomputed server-side rather than trusted from the request body.
       const resend = pathname.match(/^\/store\/orders\/([a-zA-Z0-9_-]+)\/resend$/);
       if (request.method === "POST" && resend) return await resendStoreReceipt(request, env, resend[1]);
+      if (request.method === "POST" && pathname === "/store/quote") return await handleStoreCheckout(request, env, true);
       if (request.method === "POST" && pathname === "/store/checkout") return await handleStoreCheckout(request, env);
       // Digital delivery — capability-link download. The token IS the
       // access control (no login, no site session needed): if you have the
@@ -893,8 +894,9 @@ async function handleDepositCharge(request, env) {
   if (!site_id || !booking_id) return json({ error: "missing_site_id_or_booking_id" }, 400, env);
   if (!await hasBookingsPro(env, site_id)) return json({ error: "bookings_pro_required" }, 402, env);
   const booking = await env.DB.prepare(
-    `SELECT b.customer_phone, b.customer_email, s.price, s.commitment_level, s.deposit_amount, s.deposit_percent
-       FROM bookings b JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
+    `SELECT b.customer_phone, b.customer_email, b.booking_type, b.amount AS quoted_amount, b.currency AS quoted_currency,
+            s.price, s.commitment_level, s.deposit_amount, s.deposit_percent
+       FROM bookings b LEFT JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
       WHERE b.id=?1 AND b.site_id=?2 AND b.status='pending'
         AND b.payment_status='pending' AND b.hold_expires_at>unixepoch()`
   ).bind(booking_id, site_id).first();
@@ -902,7 +904,8 @@ async function handleDepositCharge(request, env) {
   const phone = formatZimPhone(booking.customer_phone);
   if (!phone) return json({ error: "missing_customer_phone" }, 400, env);
   const email = booking.customer_email || "receipt@websites.co.zw";
-  const configuredAmount = booking.commitment_level === "full" ? booking.price
+  const configuredAmount = booking.booking_type === "interval" ? booking.quoted_amount
+    : booking.commitment_level === "full" ? booking.price
     : booking.commitment_level === "deposit"
       ? booking.deposit_amount ?? booking.price * booking.deposit_percent / 100
       : null;
@@ -924,6 +927,7 @@ async function handleDepositCharge(request, env) {
   }
 
   const currency = credRow.currency === "ZIG" ? "ZIG" : "USD";
+  if (booking.quoted_currency && booking.quoted_currency !== currency) return json({ error: "booking_quote_changed" }, 409, env);
   const integrationId = await decryptSecret(credRow.integration_id_ciphertext, credRow.integration_id_iv, env.MERCHANT_CREDENTIALS_MASTER_KEY);
   const integrationKey = await decryptSecret(credRow.integration_key_ciphertext, credRow.integration_key_iv, env.MERCHANT_CREDENTIALS_MASTER_KEY);
 
@@ -1033,7 +1037,19 @@ async function failStorePayment(env, payment, status) {
   ]);
 }
 
-async function handleStoreCheckout(request, env) {
+function storefrontFulfilment(raw) {
+  try {
+    const value = JSON.parse(raw || "{}");
+    const config = (value.content || value).store_fulfilment || {};
+    const amount = Number(config.delivery_fee_usd);
+    return { fee: Number.isFinite(amount) ? Math.min(Math.max(amount, 0), 10000) : 0,
+      pickup: config.pickup_enabled === true, instructions: String(config.pickup_instructions || "").slice(0, 250) };
+  } catch {
+    return { fee: 0, pickup: false, instructions: "" };
+  }
+}
+
+async function handleStoreCheckout(request, env, quoteOnly = false) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
 
@@ -1042,7 +1058,7 @@ async function handleStoreCheckout(request, env) {
     ? body.checkout_key : null;
 
   if (!site_id) return json({ error: "missing_site_id" }, 400, env);
-  const liveSite = await env.DB.prepare("SELECT 1 FROM sites WHERE id=?1 AND status IN ('published','grace')")
+  const liveSite = await env.DB.prepare("SELECT content FROM sites WHERE id=?1 AND status IN ('published','grace')")
     .bind(site_id).first();
   if (!liveSite || !await isStorePaymentsActive(env, site_id)) {
     return json({ error: "store_payments_unavailable", message: "Online payment is unavailable for this store." }, 409, env);
@@ -1050,13 +1066,13 @@ async function handleStoreCheckout(request, env) {
   if (!Array.isArray(items) || !items.length) return json({ error: "empty_cart" }, 400, env);
 
   const phone = formatZimPhone(customer_phone);
-  if (!phone) return json({ error: "missing_customer_phone" }, 400, env);
+  if (!phone && !quoteOnly) return json({ error: "missing_customer_phone" }, 400, env);
 
   const email = typeof customer_email === "string" && customer_email.trim()
     ? customer_email.trim()
     : "receipt@websites.co.zw";
   const storedEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email !== "receipt@websites.co.zw" ? email : null;
-  if (checkoutKey) {
+  if (checkoutKey && !quoteOnly) {
     const existing = await lookupCheckout(env, site_id, phone, checkoutKey);
     if (existing) return existingCheckout(existing, env);
   }
@@ -1173,6 +1189,7 @@ async function handleStoreCheckout(request, env) {
       unit_price: unitCents / 100,
       qty,
       product_type: product.product_type,
+      ...(hasDigital && product.product_type === "digital" ? { asset_key: product.digital_asset_key } : {}),
     });
   }
 
@@ -1191,9 +1208,25 @@ async function handleStoreCheckout(request, env) {
   // Digital delivery is only ever allowed behind a real payment — that's
   // already guaranteed here since this whole route requires a verified
   // owner_direct connection. Physical items need somewhere to go.
-  const total = totalCents / 100;
-  const shipAddr = typeof shipping_address === "string" ? shipping_address.trim() : "";
-  if (hasPhysical && !shipAddr) {
+  const fulfilment = storefrontFulfilment(liveSite.content);
+  const deliveryMethod = hasPhysical ? (body.delivery_method === "pickup" ? "pickup" : "delivery") : null;
+  if (deliveryMethod === "pickup" && !fulfilment.pickup) {
+    return json({ error: "pickup_unavailable", message: "This store only offers delivery." }, 409, env);
+  }
+  let deliveryFee = deliveryMethod === "delivery" ? fulfilment.fee : 0;
+  if (currency === "ZIG" && deliveryFee) {
+    const rate = Number(env.ZIG_RATE);
+    if (!Number.isFinite(rate) || rate <= 0) return json({ error: "zig_rate_not_configured" }, 503, env);
+    deliveryFee = Math.round(deliveryFee * rate * 100) / 100;
+  }
+  const total = (totalCents + Math.round(deliveryFee * 100)) / 100;
+  const quote = { total, currency, delivery_fee: deliveryFee, pickup_enabled: fulfilment.pickup, pickup_instructions: fulfilment.instructions };
+  if (quoteOnly) return json(quote, 200, env);
+  if (body.expected_total != null && (Number(body.expected_total) !== total || body.expected_currency !== currency)) {
+    return json({ error: "price_changed", message: "The total changed. Review the updated quote and confirm it.", ...quote }, 409, env);
+  }
+  const shipAddr = typeof shipping_address === "string" && deliveryMethod === "delivery" ? shipping_address.trim() : "";
+  if (deliveryMethod === "delivery" && !shipAddr) {
     return json({ error: "missing_shipping_address" }, 400, env);
   }
   const fulfillmentType = hasPhysical ? "physical" : "digital";
@@ -1244,7 +1277,7 @@ async function handleStoreCheckout(request, env) {
                  ?12, 1, ?13, ?14)`
       ).bind(orderId, site_id, name.slice(0, 120), phone, JSON.stringify(lineItems), total, "Online payment order",
         nowIso, paymentId, fulfillmentType, shipAddr.slice(0, 400) || null, checkoutKey, storedEmail,
-        hasPhysical ? "delivery" : null)
+        deliveryMethod)
     ]);
   } catch (error) {
     const existing = checkoutKey ? await lookupCheckout(env, site_id, phone, checkoutKey) : null;
@@ -1362,19 +1395,20 @@ async function handleStoreDownload(request, env, pathname) {
     "SELECT digital_asset_key, name FROM products WHERE id = ?1 AND site_id = ?2"
   ).bind(target.product_id, order.site_id).first();
 
-  if (!product || !product.digital_asset_key) {
+  const objectKey = target.asset_key || product?.digital_asset_key;
+  if (!objectKey) {
     return new Response('This file is no longer available — please contact the seller.', { status: 404 });
   }
 
-  const object = await env.DIGITAL_ASSETS.get(product.digital_asset_key);
+  const object = await env.DIGITAL_ASSETS.get(objectKey);
   if (!object) {
-    console.error('handleStoreDownload: R2 object missing for key', product.digital_asset_key);
+    console.error('Purchased digital object unavailable');
     return new Response('This file is no longer available — please contact the seller.', { status: 404 });
   }
 
   const headers = new Headers();
   object.writeHttpMetadata(headers);
-  headers.set('content-disposition', `attachment; filename="${(product.name || 'download').replace(/[^\w.\- ]/g, '')}"`);
+  headers.set('content-disposition', `attachment; filename="${(target.name || product?.name || 'download').replace(/[^\w.\- ]/g, '')}"`);
   headers.set('cache-control', 'private, no-store');
   headers.set('x-content-type-options', 'nosniff');
   headers.set('x-robots-tag', 'noindex');

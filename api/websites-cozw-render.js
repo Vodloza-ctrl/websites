@@ -7160,6 +7160,7 @@ function updateSummary(){
     sum.innerHTML = '<strong>'+bookState.selStart+'</strong> \u2192 <strong>'+bookState.selEnd+'</strong> \u00b7 ' + nights + ' night' + (nights===1?'':'s');
     sum.classList.add('show');
     form.classList.add('show');
+    refreshRoomQuote(false);
   } else if (bookState.selStart) {
     sum.innerHTML = 'Check-in: <strong>'+bookState.selStart+'</strong> \u2014 now pick a check-out date';
     sum.classList.add('show');
@@ -7168,6 +7169,63 @@ function updateSummary(){
     sum.classList.remove('show');
     form.classList.remove('show');
   }
+}
+
+function refreshRoomQuote(force) {
+  var quoteKey = [bookState.resourceId, bookState.selStart, bookState.selEnd].join(':');
+  var summary = document.getElementById('wcz-book-summary');
+  var button = document.getElementById('wcz-book-submit');
+  if (!force && bookState.quoteKey === quoteKey && bookState.quote) {
+    appendRoomQuote(summary, bookState.quote);
+    return;
+  }
+  bookState.quoteKey = quoteKey;
+  bookState.quote = null;
+  if (button) button.disabled = true;
+  var query = new URLSearchParams({ site_id: WCZ_BOOK_SITE_ID, resource_id: bookState.resourceId,
+    start_date: bookState.selStart, end_date: bookState.selEnd });
+  fetch(WCZ_BOOK_API + '/bookings/room-quote?' + query.toString())
+    .then(async function(response) {
+      var quote = await response.json();
+      if (bookState.quoteKey !== quoteKey || !bookState.selEnd) return;
+      if (!response.ok) throw new Error(quote.error || 'Could not quote those dates.');
+      bookState.quote = quote;
+      appendRoomQuote(summary, quote);
+      if (button) { button.disabled = false; button.textContent = quote.deposit_amount ? 'Pay deposit with EcoCash' : 'Request booking'; }
+    })
+    .catch(function(error) {
+      if (bookState.quoteKey === quoteKey && summary) summary.append(' · ' + error.message);
+    });
+}
+
+function appendRoomQuote(summary, quote) {
+  if (!summary) return;
+  if (quote.total != null) summary.append(' · ' + quote.currency + ' ' + Number(quote.total).toFixed(2) + ' total');
+  if (quote.deposit_amount) summary.append(' · ' + quote.currency + ' ' + Number(quote.deposit_amount).toFixed(2) + ' deposit');
+}
+
+function pollRoomPayment(reference, attempt) {
+  var message = document.getElementById('wcz-book-msg');
+  if (!message || bookState.paymentReference !== reference) return;
+  if (attempt >= 35) {
+    message.textContent = 'Payment is still pending. Contact the property with reference ' + reference + ' for help.';
+    return;
+  }
+  fetch(WCZ_BOOK_API + '/bookings/deposit-status?ref=' + encodeURIComponent(reference))
+    .then(function(response) { return response.json(); })
+    .then(function(data) {
+      if (data.status === 'paid') {
+        message.className = 'wcz-book-msg ok show';
+        message.textContent = data.booking_status === 'cancelled'
+          ? 'Payment arrived after the hold expired. Contact the property with reference ' + reference + '.'
+          : 'Deposit received. The property will confirm your booking request.';
+      } else if (['failed','cancelled'].includes(data.status)) {
+        message.className = 'wcz-book-msg err show';
+        message.textContent = 'Payment was not completed. Choose your dates to try again.';
+      } else {
+        setTimeout(function() { pollRoomPayment(reference, attempt + 1); }, 3000);
+      }
+    }).catch(function() { setTimeout(function() { pollRoomPayment(reference, attempt + 1); }, 3000); });
 }
 
 function handleDayClick(dateStr){
@@ -7193,6 +7251,7 @@ function handleDayClick(dateStr){
 }
 
 function submitBooking(){
+  if (!bookState.quote) return;
   var nameEl = document.getElementById('wcz-book-name');
   var phoneEl = document.getElementById('wcz-book-phone');
   var msg = document.getElementById('wcz-book-msg');
@@ -7215,7 +7274,7 @@ function submitBooking(){
       start_date: bookState.selStart,
       end_date: bookState.selEnd,
       customer_name: name,
-      customer_phone: phone
+      customer_phone: phone, expected_deposit: bookState.quote.deposit_amount, expected_currency: bookState.quote.currency
     })
   }).then(function(r){
     return r.json().then(function(data){ return { ok: r.ok, status: r.status, data: data }; });
@@ -7232,7 +7291,21 @@ function submitBooking(){
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Request booking'; }
       return;
     }
+    if (res.data.payment && res.data.payment.reference) {
+      bookState.paymentReference = res.data.payment.reference;
+      if (msg) { msg.className='wcz-book-msg ok show'; msg.textContent='Approve the EcoCash prompt on your phone.'; }
+      pollRoomPayment(bookState.paymentReference, 0);
+      return;
+    }
     if (msg) { msg.className='wcz-book-msg ok show'; msg.textContent='Request sent! We will confirm your booking shortly \u2014 keep an eye on WhatsApp.'; }
+    if (msg && res.data.demo) msg.textContent = 'Demo complete. No booking was saved or charged.';
+    if (msg && res.data.manage_path && res.data.manage_path.startsWith('/manage-booking?')) {
+      var manage = document.createElement('a');
+      manage.href = WCZ_BOOK_API + res.data.manage_path;
+      manage.textContent = 'Manage this booking';
+      msg.append(' ', manage);
+    }
+    if (res.data.demo) { if (submitBtn) submitBtn.disabled = false; return; }
     if (submitBtn) { submitBtn.textContent = 'Requested \u2713'; }
     var range = bookState.cache[bookState.resourceId] || [];
     range.push({ start_date: bookState.selStart, end_date: bookState.selEnd });
@@ -7642,12 +7715,12 @@ function renderConfirmStep(){
   var submitLabel = depositLabel ? 'Continue to payment' : 'Request booking';
   body.innerHTML =
     '<button type="button" class="wcz-sb-back" id="wcz-sb-back-2">&#8249; Back</button>' +
-    '<div class="wcz-sb-summary"><strong>' + sb.service.name + '</strong><br>With ' + withWhom + '<br>' + sb.date + ' at ' + sb.time + '</div>' +
+    '<div class="wcz-sb-summary"><strong>' + h(sb.service.name) + '</strong><br>With ' + h(withWhom) + '<br>' + sb.date + ' at ' + sb.time + '</div>' +
     (depositLabel ? '<div class="wcz-sb-deposit-badge">' + depositLabel + '</div>' : '') +
     '<div class="wcz-sb-form">' +
       '<input type="text" id="wcz-sb-name" placeholder="Your full name" maxlength="80">' +
       '<input type="tel" id="wcz-sb-phone" placeholder="' + (depositLabel ? 'EcoCash / WhatsApp number' : 'WhatsApp / phone number') + '" maxlength="30">' +
-      (depositLabel ? '<input type="email" id="wcz-sb-email" placeholder="Email (for your payment receipt)" maxlength="120">' : '') +
+      '<input type="email" id="wcz-sb-email" placeholder="' + (depositLabel ? 'Email for your payment receipt' : 'Email for confirmation (optional)') + '" maxlength="120">' +
       '<button type="button" class="wcz-sb-submit" id="wcz-sb-submit">' + submitLabel + '</button>' +
     '</div>' +
     '<div class="wcz-sb-msg" id="wcz-sb-msg"></div>';
@@ -7701,7 +7774,7 @@ function submitBooking(){
     return r.json().then(function(data){ return { ok: r.ok, status: r.status, data: data }; });
   }).then(function(res){
     if (!res.ok) {
-      if (res.status === 409) {
+      if (res.status === 409 && res.data && res.data.error === 'that time slot is no longer available') {
         if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'That time was just taken \\u2014 pick another.'; }
         sb.time = null;
         renderDateStep();
@@ -7733,6 +7806,12 @@ function submitBooking(){
       return;
     }
     if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = res.data.demo ? 'Demo complete. No booking was saved or charged.' : 'Request sent. The business will contact you to confirm.'; }
+    if (msg && res.data.manage_path && res.data.manage_path.startsWith('/manage-booking?')) {
+      var manage = document.createElement('a');
+      manage.href = WCZ_SB_API + res.data.manage_path;
+      manage.textContent = 'Manage this booking';
+      msg.append(' ', manage);
+    }
     submitBtn.textContent = 'Requested \\u2713';
   }).catch(function(){
     if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'Network error \\u2014 please try again.'; }

@@ -189,7 +189,7 @@ async function handleListOrders(request, env) {
 
   let query = `SELECT o.id, o.status, o.customer_name, o.customer_phone, o.customer_email, o.items_json,
                       o.total_usd AS amount, COALESCE(p.currency,'USD') AS currency, o.created_at,
-                      o.fulfillment_type, o.shipping_address, o.payment_id IS NOT NULL AS online,
+                      o.fulfillment_type, o.shipping_address, o.delivery_method, o.payment_id IS NOT NULL AS online,
                       o.needs_review, p.reference
                  FROM orders o LEFT JOIN payments p ON p.id=o.payment_id WHERE o.site_id = ?`;
   const binds = [siteId];

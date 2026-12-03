@@ -136,7 +136,16 @@ assert.equal(sqlite.prepare("SELECT status FROM store_payments_subscriptions WHE
 
 const checkout = { site_id: 'site', items: [{ product_id: 'one', qty: 1 }], customer_phone: '0772000001',
   customer_name: 'Test customer', checkout_key: 'fixture-cart-identifier-1', shipping_address: 'Fixture address' };
-const placed = await pay('/store/checkout', checkout);
+sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({
+  content: { store_fulfilment: { delivery_fee_usd: 2, pickup_enabled: true, pickup_instructions: 'Front desk' } },
+}));
+const quote = await (await pay('/store/quote', { site_id: 'site', items: checkout.items })).json();
+assert.equal(quote.total, 12);
+assert.equal(quote.delivery_fee, 2);
+assert.equal(quote.pickup_enabled, true);
+const pickup = await (await pay('/store/quote', { site_id: 'site', items: checkout.items, delivery_method: 'pickup' })).json();
+assert.equal(pickup.total, 10);
+const placed = await pay('/store/checkout', { ...checkout, expected_total: quote.total, expected_currency: quote.currency });
 assert.equal(placed.status, 200);
 const placedOrder = await placed.json();
 assert.equal((await (await pay('/store/checkout', checkout)).json()).reference, placedOrder.reference);
@@ -164,8 +173,36 @@ const checkOut = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10);
 const book = (path, body) => bookings.fetch(request(path, body), environment);
 const stay = { site_id: 'site', resource_id: 'room', start_date: roomDate, end_date: checkOut,
   customer_name: 'Test guest', customer_email: 'guest@example.test' };
-assert.equal((await book('/bookings', stay)).status, 201);
+const roomReservation = await book('/bookings', stay);
+assert.equal(roomReservation.status, 201);
+const roomBooking = await roomReservation.json();
+assert.ok(roomBooking.manage_path);
+assert.equal((await bookings.fetch(request(roomBooking.manage_path), environment)).status, 200);
 assert.equal((await book('/bookings', stay)).status, 409);
+const cancelled = await bookings.fetch(new Request('https://stage.example.test/manage-booking', {
+  method: 'POST',
+  body: new URLSearchParams({ token: new URL(roomBooking.manage_path, 'https://stage.example.test').searchParams.get('token'), action: 'cancel' }),
+}), environment);
+assert.equal(cancelled.status, 200);
+assert.equal(sqlite.prepare("SELECT status FROM bookings WHERE id=?").get(roomBooking.booking.id).status,'cancelled');
+sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({
+  content: { rooms: [{ resource_id: 'room', booking_policy: { min_nights: 2, nightly_amount: 30, deposit_percent: 25 } }] },
+}));
+assert.equal((await book('/bookings', stay)).status, 409);
+const stayEnd = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10);
+const longerStay = { ...stay, end_date: stayEnd, customer_phone: '0772000004' };
+const roomQuote = await (await book('/bookings/room-quote?' + new URLSearchParams({
+  site_id: 'site', resource_id: 'room', start_date: roomDate, end_date: stayEnd,
+}).toString())).json();
+assert.equal(roomQuote.total, 60);
+assert.equal(roomQuote.deposit_amount, 15);
+const roomDeposit = await (await book('/bookings', {
+  ...longerStay, expected_deposit: roomQuote.deposit_amount, expected_currency: 'USD',
+})).json();
+assert.ok(roomDeposit.payment?.reference, JSON.stringify(roomDeposit));
+provider.get(roomDeposit.payment.reference).status = 'Paid';
+assert.equal((await (await pay('/pay/status?ref=' + roomDeposit.payment.reference)).json()).status, 'paid');
+assert.equal(sqlite.prepare("SELECT amount FROM booking_payments WHERE booking_id=?").get(roomDeposit.booking.id).amount, 15);
 const slot = { site_id: 'site', service_id: 'deposit', date: roomDate, start_time: '10:00',
   customer_name: 'Test guest', customer_phone: '0772000003', customer_email: 'guest@example.test' };
 const held = await (await book('/bookings/slot', slot)).json();
@@ -189,4 +226,4 @@ for (const value of Object.values(await storefront.json())) {
   if (typeof value !== 'string') continue;
   for (const script of value.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Script(script[1]);
 }
-console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlap, appointment deposit and ledger.');
+console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlaps and deposits, appointment deposit and ledger.');

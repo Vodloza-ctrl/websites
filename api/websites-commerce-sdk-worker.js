@@ -717,17 +717,23 @@ function buildProductScript(products, renderer, ctx, addonActive) {
   <div id="wcz-checkout-step-form">
     <h3 class="wcz-checkout-title">Pay online</h3>
     <p class="wcz-checkout-summary" id="wcz-checkout-summary"></p>
-    <label class="wcz-checkout-label">Your name</label>
+    <label class="wcz-checkout-label" for="wcz-checkout-name">Your name</label>
     <input class="wcz-checkout-input" id="wcz-checkout-name" type="text" placeholder="Your name" autocomplete="name">
-    <label class="wcz-checkout-label">EcoCash number</label>
+    <label class="wcz-checkout-label" for="wcz-checkout-phone">EcoCash number</label>
     <input class="wcz-checkout-input" id="wcz-checkout-phone" type="tel" placeholder="e.g. 0771234567" autocomplete="tel">
-    <label class="wcz-checkout-label">Email <span style="font-weight:400;opacity:.6">optional — for your receipt</span></label>
+    <label class="wcz-checkout-label" for="wcz-checkout-email">Email <span style="font-weight:400;opacity:.6">optional — for your receipt</span></label>
     <input class="wcz-checkout-input" id="wcz-checkout-email" type="email" placeholder="you@example.com" autocomplete="email">
+    <div id="wcz-checkout-fulfilment" hidden>
+      <label class="wcz-checkout-label" for="wcz-checkout-method">How would you like to receive your order?</label>
+      <select class="wcz-checkout-input" id="wcz-checkout-method"><option value="delivery">Delivery</option><option value="pickup">Pickup</option></select>
+      <p class="wcz-checkout-note" id="wcz-checkout-pickup" hidden></p>
+    </div>
     <div id="wcz-checkout-shipping-wrap" style="display:none">
-      <label class="wcz-checkout-label">Delivery address</label>
+      <label class="wcz-checkout-label" for="wcz-checkout-address">Delivery address</label>
       <textarea class="wcz-checkout-input wcz-checkout-textarea" id="wcz-checkout-address" placeholder="Where should this be delivered?"></textarea>
     </div>
-    <p class="wcz-checkout-error" id="wcz-checkout-error" style="display:none"></p>
+    <p class="wcz-checkout-summary" id="wcz-checkout-total" role="status"></p>
+    <p class="wcz-checkout-error" id="wcz-checkout-error" role="alert" style="display:none"></p>
     <button class="wcz-checkout-submit" id="wcz-checkout-submit">Pay now</button>
     <p class="wcz-checkout-note">You'll get an EcoCash prompt on your phone to approve.</p>
   </div>
@@ -1399,6 +1405,12 @@ function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
   checkoutState.reference = null;
   checkoutState.attemptKey = crypto.randomUUID();
   checkoutState.orderId = null;
+  checkoutState.deliveryMethod = 'delivery';
+  checkoutState.quote = null;
+  var method = document.getElementById('wcz-checkout-method');
+  if (method) method.value = 'delivery';
+  var details = document.getElementById('wcz-checkout-fulfilment');
+  if (details) details.hidden = true;
   var sumEl = document.getElementById('wcz-checkout-summary');
   if (sumEl) sumEl.textContent = summaryText || '';
   var shipWrap = document.getElementById('wcz-checkout-shipping-wrap');
@@ -1409,7 +1421,52 @@ function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
   var ov = document.getElementById('wcz-checkout-overlay'), modal = document.getElementById('wcz-checkout-modal');
   if (ov) ov.classList.add('open');
   if (modal) modal.classList.add('open');
+  refreshCheckoutQuote();
 }
+
+async function refreshCheckoutQuote() {
+  var sequence = (checkoutState.quoteSequence || 0) + 1;
+  checkoutState.quoteSequence = sequence;
+  checkoutState.quote = null;
+  var total = document.getElementById('wcz-checkout-total');
+  var button = document.getElementById('wcz-checkout-submit');
+  var ship = document.getElementById('wcz-checkout-shipping-wrap');
+  var pickup = document.getElementById('wcz-checkout-pickup');
+  if (button) button.disabled = true;
+  if (total) total.textContent = 'Checking total…';
+  var method = checkoutState.deliveryMethod;
+  if (ship) ship.style.display = checkoutState.hasPhysical && method === 'delivery' ? '' : 'none';
+  try {
+    var response = await fetch(WCZ_CHECKOUT_API + '/store/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ site_id: WCZ_SITE_ID, items: checkoutState.items, delivery_method: method }),
+    });
+    var quote = await response.json();
+    if (sequence !== checkoutState.quoteSequence) return;
+    if (!response.ok) throw new Error(checkoutErrorMessage(quote));
+    checkoutState.quote = quote;
+    var details = document.getElementById('wcz-checkout-fulfilment');
+    if (details) details.hidden = !checkoutState.hasPhysical || !quote.pickup_enabled;
+    if (pickup) {
+      pickup.hidden = method !== 'pickup' || !quote.pickup_instructions;
+      pickup.textContent = quote.pickup_instructions || '';
+    }
+    if (total) {
+      total.textContent = quote.currency + ' ' + Number(quote.total).toFixed(2);
+      if (quote.delivery_fee) total.textContent += ' including ' + quote.currency + ' ' + Number(quote.delivery_fee).toFixed(2) + ' delivery';
+    }
+    if (button) button.disabled = false;
+  } catch (error) {
+    if (sequence === checkoutState.quoteSequence && total) total.textContent = error.message || 'Could not load checkout total.';
+  }
+}
+
+document.addEventListener('change', function(event) {
+  if (event.target.id !== 'wcz-checkout-method') return;
+  checkoutState.deliveryMethod = event.target.value;
+  refreshCheckoutQuote();
+});
 
 function openCheckoutError(msg) {
   if (!WCZ_STORE_PAYMENTS_ENABLED) return;
@@ -1475,7 +1532,8 @@ async function submitCheckout() {
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     email = '';
   }
-  if (checkoutState.hasPhysical && !address) {
+  if (!checkoutState.quote) return;
+  if (checkoutState.hasPhysical && checkoutState.deliveryMethod === 'delivery' && !address) {
     checkoutShowFieldError('Please enter a delivery address.');
     return;
   }
@@ -1494,6 +1552,9 @@ async function submitCheckout() {
       body: JSON.stringify({
         site_id: WCZ_SITE_ID,
         checkout_key: checkoutState.attemptKey,
+        delivery_method: checkoutState.deliveryMethod,
+        expected_total: checkoutState.quote.total,
+        expected_currency: checkoutState.quote.currency,
         items: checkoutState.items,
         customer_name: name,
         customer_phone: phone,
@@ -1505,6 +1566,11 @@ async function submitCheckout() {
 
     if (!resp.ok) {
       checkoutShowFieldError(checkoutErrorMessage(data));
+      if (data.error === 'price_changed') {
+        if (submitBtn) submitBtn.textContent = 'Pay now';
+        refreshCheckoutQuote();
+        return;
+      }
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Pay now'; }
       return;
     }
@@ -1605,7 +1671,7 @@ document.addEventListener('click', function(e) {
     closeCheckout(); return;
   }
   if (e.target.closest('#wcz-checkout-submit')) { submitCheckout(); return; }
-  if (e.target.closest('#wcz-checkout-retry')) { checkoutState.attemptKey = crypto.randomUUID(); showCheckoutStep('form'); return; }
+  if (e.target.closest('#wcz-checkout-retry')) { checkoutState.attemptKey = crypto.randomUUID(); showCheckoutStep('form'); refreshCheckoutQuote(); return; }
 
   // Per-product "Pay online now" in the drawer — checks out just this item
   // at whatever variant/qty is currently selected.
