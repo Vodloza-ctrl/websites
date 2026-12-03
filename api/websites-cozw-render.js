@@ -130,6 +130,21 @@ async function handleRequest(request, env) {
     return handleLivePreview(request, env);
   }
 
+  if (url.pathname === '/api/store/whatsapp-orders' && request.method === 'POST') {
+    if (!env.ORDERS_WORKER) return new Response(null, { status: 503 });
+    const tenant = host.endsWith('.websites.co.zw')
+      ? await getSiteBySlug(env.DB, host.split('.')[0]) : await getSiteByDomain(env.DB, host);
+    const body = await request.json().catch(() => null);
+    if (!tenant || body?.site_id !== tenant.id || !['published', 'grace'].includes(tenant.status)) {
+      return new Response(null, { status: 404 });
+    }
+    return env.ORDERS_WORKER.fetch(new Request('https://internal/api/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ site_id: tenant.id, items: body.items }),
+    }));
+  }
+
   if (url.pathname === '/api/reviews/submit') {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -1450,7 +1465,7 @@ async function checkStorePaymentsEnabled(env, siteId) {
     if (sub.billing_exempt) return true;
     if (sub.status !== 'active') return false;
     const now = Math.floor(Date.now() / 1000);
-    if (sub.current_period_end !== null && sub.current_period_end < now) return false;
+    if (!sub.current_period_end || Number(sub.current_period_end) <= now) return false;
     return true;
   } catch (err) {
     console.error('Store Payments check failed, failing closed:', err);
@@ -7711,7 +7726,7 @@ function submitBooking(){
       renderPayWaitStep(res.data.payment.reference, phone);
       return;
     }
-    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = 'Request sent! We will confirm shortly on WhatsApp.'; }
+    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = 'Request sent. The business will contact you to confirm.'; }
     submitBtn.textContent = 'Requested \\u2713';
   }).catch(function(){
     if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'Network error \\u2014 please try again.'; }
@@ -7745,7 +7760,9 @@ function pollPaymentStatus(reference, manual){
       var status = data && data.status;
       if (status === 'paid') {
         if (sbPollTimer) { clearInterval(sbPollTimer); sbPollTimer = null; }
-        showPayResult(true, 'Payment confirmed! Your booking is in \\u2014 we will confirm shortly on WhatsApp.');
+        showPayResult(true, data.booking_status === 'cancelled' || data.booking_status === 'declined'
+          ? 'Payment received after the booking closed. Contact the business with reference ' + reference + ' to resolve it.'
+          : 'Payment received. The business will review and confirm your request.');
         return;
       }
       if (status === 'cancelled' || status === 'failed') {
@@ -7780,7 +7797,7 @@ function showPayResult(ok, text){
   var body = document.getElementById('wcz-sb-body');
   body.innerHTML =
     '<div class="wcz-sb-pay-wait">' +
-      '<h4>' + (ok ? '\\u2705 Booked' : '\\u26a0\\ufe0f Payment not completed') + '</h4>' +
+      '<h4>' + (ok ? 'Payment received' : '\\u26a0\\ufe0f Payment not completed') + '</h4>' +
       '<p>' + h(text) + '</p>' +
     '</div>';
 }
@@ -8431,3 +8448,4 @@ function buildHospHoursHtml(hours) {
     const time = slot.closed ? 'Closed' : `${slot.open || '?'} - ${slot.close || '?'}`;
     return `<div class="hours-row${isToday ? ' today' : ''}"><span class="hours-day">${labels[d]}${isToday ? '<span class="today-pill">Today</span>' : ''}</span><span class="hours-time">${esc(time)}</span></div>`;
   }).filter(Boolean).join('');
+}

@@ -45,7 +45,7 @@ function genId(prefix) {
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' },
   });
 }
 
@@ -121,18 +121,47 @@ async function handleCreateOrder(request, env) {
     return jsonResponse({ error: 'invalid_json' }, 400);
   }
 
-  const { site_id, items, total_usd, wa_message, customer_name, customer_phone } = body;
-
-  if (!site_id || !Array.isArray(items) || items.length === 0 || !wa_message) {
-    return jsonResponse({ error: 'missing_fields' }, 400);
+  const { site_id, items } = body || {};
+  if (typeof site_id !== 'string' || !Array.isArray(items) || items.length < 1 || items.length > 30) {
+    return jsonResponse({ error: 'invalid_items' }, 400);
   }
-
-  // Gate: only record (and by extension only the storefront should have
-  // rendered the button at all) if whatsapp_store addon is active.
-  const active = await isAddonActive(env, site_id, 'whatsapp_store');
-  if (!active) {
-    return jsonResponse({ error: 'addon_inactive' }, 402);
+  const site = await env.DB.prepare("SELECT content FROM sites WHERE id=? AND status IN ('published','grace')")
+    .bind(site_id).first();
+  if (!site || !await isAddonActive(env, site_id, 'whatsapp_store')) {
+    return jsonResponse({ error: 'ordering_unavailable' }, 409);
   }
+  const recent = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM orders WHERE site_id=? AND payment_id IS NULL AND created_epoch>unixepoch()-60"
+  ).bind(site_id).first();
+  if (recent?.n >= 30) return jsonResponse({ error: 'try_again_later' }, 429);
+
+  const orderItems = [];
+  const content = JSON.parse(site.content || '{}');
+  const savedItems = content.content?.products || content.products;
+  const oldItems = Array.isArray(savedItems) ? savedItems : [];
+  for (const item of items) {
+    const qty = Number(item?.qty);
+    const productId = item?.product_id;
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 999 || typeof productId !== 'string' || productId.length > 100) {
+      return jsonResponse({ error: 'invalid_items' }, 400);
+    }
+    const product = await env.DB.prepare("SELECT name, base_price FROM products WHERE site_id=? AND id=? AND status='active'")
+      .bind(site_id, productId).first();
+    const legacy = oldItems.find(row => row.id === productId || row.name === item.name);
+    if (!product && !legacy) continue;
+    const variant = product && item.variant_id
+      ? await env.DB.prepare("SELECT sku, price_delta FROM product_variants WHERE id=? AND product_id=? AND status='active'")
+        .bind(String(item.variant_id), productId).first() : null;
+    orderItems.push({
+      name: product?.name || legacy.name,
+      qty,
+      sku: variant?.sku || null,
+      unit_price: product ? product.base_price + (variant?.price_delta || 0) : null,
+    });
+  }
+  if (orderItems.length === 0) return jsonResponse({ error: 'invalid_items' }, 400);
+  const total = orderItems.every(item => item.unit_price !== null)
+    ? orderItems.reduce((sum, item) => sum + item.unit_price * item.qty, 0) : null;
 
   const id = genId('ord');
   const ts = nowIso();
@@ -141,8 +170,7 @@ async function handleCreateOrder(request, env) {
     `INSERT INTO orders (id, site_id, status, customer_name, customer_phone, items_json, total_usd, wa_message, created_at, updated_at, created_epoch)
      VALUES (?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
-    id, site_id, customer_name || null, customer_phone || null,
-    JSON.stringify(items), total_usd || null, wa_message, ts, ts, nowEpoch()
+    id, site_id, null, null, JSON.stringify(orderItems), total, 'WhatsApp enquiry', ts, ts, nowEpoch()
   ).run();
 
   return jsonResponse({ id, status: 'new' }, 201);
@@ -159,16 +187,23 @@ async function handleListOrders(request, env) {
   if (!siteId) return jsonResponse({ error: 'missing_site_id' }, 400);
   if (!(await verifyOwner(request, env, siteId))) return jsonResponse({ error: 'unauthorized' }, 401);
 
-  let query = `SELECT * FROM orders WHERE site_id = ?`;
+  let query = `SELECT o.id, o.status, o.customer_name, o.customer_phone, o.customer_email, o.items_json,
+                      o.total_usd AS amount, COALESCE(p.currency,'USD') AS currency, o.created_at,
+                      o.fulfillment_type, o.shipping_address, o.payment_id IS NOT NULL AS online,
+                      o.needs_review, p.reference
+                 FROM orders o LEFT JOIN payments p ON p.id=o.payment_id WHERE o.site_id = ?`;
   const binds = [siteId];
   if (status) {
-    query += ` AND status = ?`;
+    query += ` AND o.status = ?`;
     binds.push(status);
   }
-  query += ` ORDER BY created_epoch DESC LIMIT 200`;
+  query += ` ORDER BY o.created_epoch DESC LIMIT 200`;
 
   const { results } = await env.DB.prepare(query).bind(...binds).all();
-  const orders = results.map(r => ({ ...r, items: JSON.parse(r.items_json) }));
+  const orders = results.map(({ items_json, ...row }) => {
+    try { return { ...row, items: JSON.parse(items_json) }; }
+    catch { return { ...row, items: [] }; }
+  });
 
   return jsonResponse({ orders });
 }
@@ -179,6 +214,8 @@ async function handleListOrders(request, env) {
 const VALID_TRANSITIONS = {
   new: ['confirmed', 'cancelled'],
   confirmed: ['paid', 'cancelled'],
+  payment_failed: [],
+  pending_payment: [],
   paid: ['delivered'],
   delivered: [],
   cancelled: [],
@@ -205,9 +242,10 @@ async function handleUpdateOrder(request, env, orderId) {
     return jsonResponse({ error: 'invalid_transition', from: order.status, to: nextStatus }, 409);
   }
 
-  await env.DB.prepare(
-    `UPDATE orders SET status = ?, updated_at = ? WHERE id = ?`
-  ).bind(nextStatus, nowIso(), orderId).run();
+  const result = await env.DB.prepare(
+    `UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND status = ?`
+  ).bind(nextStatus, nowIso(), orderId, order.status).run();
+  if (result.meta.changes !== 1) return jsonResponse({ error: 'order_changed' }, 409);
 
   return jsonResponse({ id: orderId, status: nextStatus });
 }

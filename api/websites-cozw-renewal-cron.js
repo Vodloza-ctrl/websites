@@ -62,12 +62,15 @@
  *   ADDON_GRACE_DAYS     Addon grace period in days (default: 5)
  *   REMINDERS_ENABLED    Set to "1" to enable pre-expiry reminders (sites only)
  *   REMINDER_DAYS        CSV of day thresholds (default: "14,7,1")
+ *   DEMO_DELETE_GRACE_DAYS  Extra cushion (days) after a demo's preview_token
+ *                         expires before its site row is hard-deleted (default: 3)
  *
  * ── D1 migration (run once before deploying) ──
  *   ALTER TABLE sites ADD COLUMN renewal_reminder_stage INTEGER;
  *   -- plus migration-addons-expiry-normalize.sql (converts existing TEXT
  *   -- expires_at/activated_at to epoch INTEGER, marks true permanent
  *   -- grants as NULL) -- run BEFORE deploying this version.
+ *   -- plus (v2.3): ALTER TABLE preview_tokens ADD COLUMN purpose TEXT;
  *
  * ── wrangler.toml cron schedule ──
  *   [triggers]
@@ -77,6 +80,7 @@
 const GRACE_DAYS_DEFAULT       = 14;
 const ADDON_GRACE_DAYS_DEFAULT = 5;
 const REMINDER_DAYS_DEFAULT    = [14, 7, 1];
+const DEMO_DELETE_GRACE_DAYS_DEFAULT = 3;
 
 const ADDON_DISPLAY_NAME = {
   whatsapp_store: "WhatsApp Store",
@@ -84,7 +88,7 @@ const ADDON_DISPLAY_NAME = {
   template:       "your premium template",
   promotions:     "Promotions",
   analytics:      "Analytics",
-  store_payments: "Online Store payments",
+  store_payments: "Store Payments",
 };
 
 export default {
@@ -102,7 +106,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/health")
-      return json({ ok: true, service: "websites-cozw-renewal-cron", version: "2.2" });
+      return json({ ok: true, service: "websites-cozw-renewal-cron", version: "2.3" });
 
     if (url.pathname === "/run") {
       const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
@@ -170,7 +174,8 @@ async function runRenewalSweep(env, opts = {}) {
     remindersSent:    0,
     addonsExpiredToGrace:   0,
     addonsGraceToSuspended: 0,
-    storePaymentsExpiredToGrace:   0,
+    demoSitesDeleted: 0,
+    storePaymentsExpiredToGrace: 0,
     storePaymentsGraceToCancelled: 0,
     notified:         0,
     cachePurged:      0,
@@ -401,6 +406,72 @@ async function runRenewalSweep(env, opts = {}) {
     const msg = err?.message || String(err);
     summary.errors.push(msg);
     console.error("sweep error:", msg);
+  }
+
+  // ── 5) DEMO SITES: hard-delete unclaimed prospect demos ─────────────────────
+  // (v2.3) Prospect demo sites (see websites-cozw-render v10.34) are plain
+  // status='draft' rows with no owner relationship worth keeping, tied to a
+  // preview_tokens row with purpose='demo'. Nothing else in this platform
+  // ever deletes a sites row -- every other lifecycle transition above is a
+  // status UPDATE, never a DELETE -- so without this step, unclaimed demos
+  // would accumulate in the sites table forever.
+  //
+  // Safety property this query relies on: a site only matches here if EVERY
+  // demo token ever issued for it (MAX(expires_at) among purpose='demo'
+  // tokens) has expired more than DEMO_DELETE_GRACE_DAYS ago, AND its status
+  // is still 'draft'. The moment a demo is claimed and converted (status
+  // moves to pending_payment/published via the normal checkout flow), it no
+  // longer matches status='draft' and this step will never touch it, even if
+  // its original demo token has long since expired. A real customer's own
+  // draft-in-progress is never touched -- it has no purpose='demo' token
+  // pointing at it at all, so it can't appear in this JOIN.
+  try {
+    const demoGraceDays = clampInt(env.DEMO_DELETE_GRACE_DAYS, DEMO_DELETE_GRACE_DAYS_DEFAULT, 0, 30);
+    const demoCutoff = now - demoGraceDays * 86400;
+
+    const expiredDemos = await env.DB.prepare(
+      `SELECT s.id, s.draft_subdomain, s.custom_domain, s.custom_domain_status
+       FROM sites s
+       WHERE s.status = 'draft'
+         AND COALESCE(s.is_prospect_demo, 0) = 1
+         AND s.demo_claimed_at IS NULL
+         AND EXISTS (SELECT 1 FROM preview_tokens pt WHERE pt.site_id = s.id AND pt.purpose = 'demo')
+         AND (SELECT MAX(pt2.expires_at) FROM preview_tokens pt2 WHERE pt2.site_id = s.id AND pt2.purpose = 'demo') <= ?1`
+    ).bind(demoCutoff).all();
+
+    const rows = expiredDemos?.results || [];
+    for (const row of rows) {
+      try {
+        // Belt-and-suspenders: refuse to delete if the site somehow has
+        // payments or addons attached (would only happen from manual DB
+        // tinkering on a demo row) -- log and skip rather than silently
+        // destroying something that turned out not to be a throwaway demo.
+        const hasPayments = await env.DB.prepare(
+          "SELECT 1 FROM payments WHERE site_id=?1 LIMIT 1"
+        ).bind(row.id).first().catch(() => null);
+        const hasAddons = await env.DB.prepare(
+          "SELECT 1 FROM addons WHERE site_id=?1 LIMIT 1"
+        ).bind(row.id).first().catch(() => null);
+        if (hasPayments || hasAddons) {
+          summary.errors.push(`demo cleanup: site ${row.id} has payments/addons, skipped deletion`);
+          continue;
+        }
+
+        if (!dryRun) {
+          await purgeSiteCache(env, row.draft_subdomain, row.custom_domain, row.custom_domain_status);
+          await env.DB.prepare("DELETE FROM preview_tokens WHERE site_id=?1").bind(row.id).run();
+          await env.DB.prepare("DELETE FROM sites WHERE id=?1").bind(row.id).run();
+          summary.cachePurged++;
+        }
+        summary.demoSitesDeleted++;
+      } catch (err) {
+        summary.errors.push(`demo cleanup failed for site ${row.id}: ${err?.message || err}`);
+      }
+    }
+  } catch (err) {
+    const msg = err?.message || String(err);
+    summary.errors.push("demo cleanup sweep: " + msg);
+    console.error("demo cleanup sweep error:", msg);
   }
 
   console.log("renewal sweep complete:", JSON.stringify(summary));

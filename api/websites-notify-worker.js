@@ -1,4 +1,5 @@
 // websites-notify-worker.js
+// v1.2 — Send WhatsApp and email through authenticated service calls.
 // v1.0 — Swappable notification worker. Single responsibility: given a
 // phone number + message, send it via WhatsApp (ManyChat). Callers
 // (bookings-worker today; orders-worker and future reminder/digest cron
@@ -16,18 +17,20 @@
 // owner ping fails to send).
 //
 // Routes:
-//   POST /send { phone, message }  -> best-effort WhatsApp send
+//   POST /send { phone, message }  -> best-effort WhatsApp send (auth required)
 //   GET  /health
 //
 // Bindings: none (stateless).
 // Secrets: MANYCHAT_API_TOKEN (same token already used by auth-worker.js's
 //   sendWhatsApp() -- this worker's implementation matches it verbatim so
 //   behaviour is identical regardless of which worker sends a message).
+//   NOTIFY_SHARED_SECRET (shared with Bookings, Payments and Auth).
+//   AUTH_WORKER service binding for transactional email.
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Notify-Secret",
 };
 
 function json(data, status) {
@@ -78,27 +81,48 @@ function normalizePhone(raw) {
   return null;
 }
 
+function equalSecret(received, expected) {
+  if (received.length !== expected.length) return false;
+  let difference = 0;
+  for (let i = 0; i < received.length; i++) difference |= received.charCodeAt(i) ^ expected.charCodeAt(i);
+  return difference === 0;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS_HEADERS });
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      return json({ ok: true, service: "websites-notify-worker", version: "1.0" });
+      return json({ ok: true, service: "websites-notify-worker", version: "1.2" });
     }
 
     if (url.pathname === "/send" && request.method === "POST") {
-      let body = {};
-      try { body = await request.json(); } catch (e) {}
-
-      const phone = normalizePhone(body.phone);
-      const message = String(body.message || "").trim();
-
-      if (!phone) return json({ ok: false, error: "invalid_phone" }, 400);
+      const provided = request.headers.get("x-notify-secret") || "";
+      if (!env.NOTIFY_SHARED_SECRET || !equalSecret(provided, env.NOTIFY_SHARED_SECRET)) {
+        return json({ ok: false, error: "unauthorized" }, 401);
+      }
+      const body = await request.json().catch(() => null);
+      const message = typeof body?.message === "string" ? body.message.trim().slice(0, 4000) : "";
       if (!message) return json({ ok: false, error: "message_required" }, 400);
 
-      const sent = await sendWhatsApp(env, phone, message);
-      return json({ ok: sent, sent: sent, phone: phone });
+      let sent = false;
+      if (body.channel === "email") {
+        if (env.AUTH_WORKER) {
+          const response = await env.AUTH_WORKER.fetch(new Request("https://internal/internal/notifications/email", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-notify-secret": env.NOTIFY_SHARED_SECRET },
+            body: JSON.stringify({ email: body.email, subject: body.subject, message }),
+          }));
+          sent = response.ok;
+        }
+      } else {
+        const phone = normalizePhone(body.phone);
+        if (!phone) return json({ ok: false, error: "invalid_phone" }, 400);
+        sent = await sendWhatsApp(env, phone, message);
+      }
+      if (!sent) console.warn("Notification delivery unavailable", body.channel === "email" ? "email" : "whatsapp");
+      return json({ ok: sent, sent }, sent ? 200 : 502);
     }
 
     return json({ error: "not_found" }, 404);

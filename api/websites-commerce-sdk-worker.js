@@ -1397,6 +1397,7 @@ function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
   checkoutState.hasPhysical = hasPhysical;
   checkoutState.isCartCheckout = !!isCartCheckout;
   checkoutState.reference = null;
+  checkoutState.attemptKey = crypto.randomUUID();
   checkoutState.orderId = null;
   var sumEl = document.getElementById('wcz-checkout-summary');
   if (sumEl) sumEl.textContent = summaryText || '';
@@ -1492,6 +1493,7 @@ async function submitCheckout() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         site_id: WCZ_SITE_ID,
+        checkout_key: checkoutState.attemptKey,
         items: checkoutState.items,
         customer_name: name,
         customer_phone: phone,
@@ -1539,14 +1541,14 @@ async function pollCheckoutStatus() {
     var data = await resp.json();
     if (data.status === 'paid') {
       stopPolling();
-      onCheckoutPaid();
+      onCheckoutPaid(data);
     } else if (data.status === 'cancelled' || data.status === 'failed') {
       stopPolling();
       onCheckoutFailed('The payment was cancelled or declined.');
     } else if (checkoutState.pollAttempts >= POLL_MAX_ATTEMPTS) {
       stopPolling();
       var sub = document.getElementById('wcz-checkout-waiting-sub');
-      if (sub) sub.textContent = "This is taking a while — you'll get a WhatsApp confirmation once it clears. You can close this.";
+      if (sub) sub.textContent = "This is taking a while. Contact the store with order " + checkoutState.orderId + " if you need help.";
     }
   } catch (err) {
     // transient network error while polling — keep trying rather than
@@ -1554,11 +1556,19 @@ async function pollCheckoutStatus() {
   }
 }
 
-function onCheckoutPaid() {
+function onCheckoutPaid(data) {
   var note = document.getElementById('wcz-checkout-success-note');
-  if (note) note.textContent = checkoutState.hasPhysical
-    ? "We'll confirm your order and arrange delivery."
-    : "Check WhatsApp — your download link is on its way.";
+  if (note) {
+    note.textContent = 'Order ' + (data.order_id || checkoutState.orderId) + '. ';
+    if (data.download_path && data.download_path.startsWith('/store/download/')) {
+      var download = document.createElement('a');
+      download.href = WCZ_CHECKOUT_API + data.download_path;
+      download.textContent = 'Get your downloads';
+      note.appendChild(download);
+    } else {
+      note.append("The store will confirm fulfilment.");
+    }
+  }
   showCheckoutStep('success');
   if (checkoutState.isCartCheckout) { _cart = []; cartRender(); }
 }
@@ -1569,13 +1579,33 @@ function onCheckoutFailed(msg) {
   showCheckoutStep('failed');
 }
 
+function captureWhatsAppOrder(items) {
+  if (!WCZ_ADDON_ACTIVE || !WCZ_SITE_ID || !items.length || window.location.hostname === 'preview.websites.co.zw') return;
+  fetch('/api/store/whatsapp-orders', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({ site_id: WCZ_SITE_ID, items: items }),
+  }).catch(function() {});
+}
+
+document.addEventListener('click', function(event) {
+  if (event.target.closest('#wcz-order-send')) {
+    captureWhatsAppOrder(_cart.map(function(item) {
+      return { product_id: item.productId, name: item.name, variant_id: item.variantId, qty: item.qty };
+    }));
+  } else if (event.target.closest('#wcz-qv-wa') && state.product) {
+    captureWhatsAppOrder([{ product_id: state.product.id, name: state.product.name, variant_id: state.selectedVariantId, qty: state.qty || 1 }]);
+  }
+});
+
 /* Wire checkout modal + Pay online triggers via delegation */
 document.addEventListener('click', function(e) {
   if (e.target.closest('#wcz-checkout-close') || e.target.id === 'wcz-checkout-overlay' || e.target.closest('#wcz-checkout-done')) {
     closeCheckout(); return;
   }
   if (e.target.closest('#wcz-checkout-submit')) { submitCheckout(); return; }
-  if (e.target.closest('#wcz-checkout-retry'))  { showCheckoutStep('form'); return; }
+  if (e.target.closest('#wcz-checkout-retry')) { checkoutState.attemptKey = crypto.randomUUID(); showCheckoutStep('form'); return; }
 
   // Per-product "Pay online now" in the drawer — checks out just this item
   // at whatever variant/qty is currently selected.
@@ -1787,6 +1817,7 @@ document.addEventListener('click', function(e){
       .replace('{variant}', selw.size  || (WCZ_R.variantLabel ? 'Not selected' : ''))
       .replace('{qty}',     '1')
       .replace('{price}',   effPriceW);
+    captureWhatsAppOrder([{ product_id: pw.id, name: pw.name, variant_id: matchw && matchw.variant_id, qty: 1 }]);
     window.open('https://wa.me/' + WCZ_WA + '?text=' + encodeURIComponent(msgW), '_blank');
     return;
   }

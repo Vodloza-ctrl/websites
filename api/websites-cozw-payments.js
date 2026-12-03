@@ -204,7 +204,7 @@ export default {
     try {
       if (request.method === "POST" && pathname === "/pay") return await handlePay(request, env);
       if (request.method === "POST" && pathname === "/paynow/result") return await handleWebhook(request, env);
-      if (request.method === "GET" && pathname === "/pay/status") return await handleStatus(url, env);
+      if (request.method === "GET" && pathname === "/pay/status") return await handleStatus(request, url, env);
       if (request.method === "GET" && pathname === "/pricing") return await handlePricing(env);
       // Generic, read-only, browser-reachable addon status check. Distinct
       // from orders-worker's /addon-check (service-binding only, worker-to-
@@ -219,13 +219,21 @@ export default {
       // connecting Paynow at all. Reuses the existing generic
       // GET /pay/status?ref= for polling (no separate status route needed).
       if (request.method === "POST" && pathname === "/store-payments/purchase") return await handleStorePaymentsPurchase(request, env);
-      if (request.method === "GET" && pathname === "/merchant-credentials/status") return await handleMerchantStatus(url, env);
+      if (request.method === "GET" && pathname === "/merchant-credentials/status") return await handleMerchantStatus(request, url, env);
       if (request.method === "POST" && pathname === "/merchant-credentials/disconnect") return await handleDisconnectMerchant(request, env);
+      if (request.method === "GET" && pathname === "/internal/merchant-currency") {
+        await requireInternal(request, env);
+        const row = await env.DB.prepare("SELECT currency FROM merchant_credentials WHERE site_id=?1 AND status='verified'")
+          .bind(url.searchParams.get("site_id")).first();
+        return json({ connected: !!row, currency: row?.currency || null }, 200, env);
+      }
       if (request.method === "POST" && pathname === "/deposit/charge") return await handleDepositCharge(request, env);
       // Store Payments — customer-facing "Pay online" checkout, called
       // directly from the storefront's browser (Commerce SDK), not from
       // another worker. See handleStoreCheckout for why amounts are always
       // recomputed server-side rather than trusted from the request body.
+      const resend = pathname.match(/^\/store\/orders\/([a-zA-Z0-9_-]+)\/resend$/);
+      if (request.method === "POST" && resend) return await resendStoreReceipt(request, env, resend[1]);
       if (request.method === "POST" && pathname === "/store/checkout") return await handleStoreCheckout(request, env);
       // Digital delivery — capability-link download. The token IS the
       // access control (no login, no site session needed): if you have the
@@ -233,11 +241,33 @@ export default {
       // confirms (token is null until confirmStorePurchasePaid sets it).
       if (request.method === "GET" && pathname.startsWith("/store/download/")) return await handleStoreDownload(request, env, pathname);
     } catch (err) {
-      return json({ error: "internal_error", detail: String(err && err.message || err) }, 500, env);
+      if (err instanceof Response) return err;
+      console.error("Payments request failed", pathname, err?.name);
+      return json({ error: "internal_error" }, 500, env);
     }
     return json({ error: "not_found" }, 404, env);
   },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(reconcilePendingPayments(env));
+  },
 };
+
+async function reconcilePendingPayments(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT reference, id, booking_id, site_id, poll_url, integration, currency, amount, purpose, status, kind,
+            addon_type, addon_tier FROM payments
+      WHERE status='pending' AND poll_url IS NOT NULL AND created_at BETWEEN unixepoch()-7*86400 AND unixepoch()-120
+      ORDER BY created_at DESC LIMIT 20`
+  ).all();
+  for (const payment of results) {
+    try {
+      await pollAndConfirm(env, payment);
+    } catch {
+      console.warn("Pending payment could not be reconciled", payment.kind);
+    }
+  }
+}
 
 /* ========================================================================= *
  * POST /pay  — initiate
@@ -248,10 +278,47 @@ export default {
  * client no longer sends (or can influence) the ZiG amount. See
  * zigAmountFor() below.
  * ========================================================================= */
+async function requireSiteOwner(request, env, siteId) {
+  const token = (request.headers.get("authorization") || "").match(/^Bearer ([a-f0-9]{96})$/i)?.[1];
+  if (!token) throw json({ error: "unauthorized" }, 401, env);
+  const site = await env.DB.prepare(
+    `SELECT s.id FROM sites s JOIN sessions a ON a.owner_id=s.owner_id
+       WHERE s.id=?1 AND a.token=?2 AND a.expires_at>unixepoch()`
+  ).bind(siteId ?? null, token).first();
+  if (!site) throw json({ error: "site_not_found" }, 404, env);
+}
+
+async function requireInternal(request, env) {
+  const provided = request.headers.get("x-internal-secret");
+  if (!env.INTERNAL_SHARED_SECRET || !provided || provided.length > 256) {
+    throw json({ error: "unauthorized" }, 401, env);
+  }
+  const enc = new TextEncoder();
+  const [actual, expected] = await Promise.all(
+    [provided, env.INTERNAL_SHARED_SECRET].map(value => crypto.subtle.digest("SHA-256", enc.encode(value)))
+  );
+  const actualBytes = new Uint8Array(actual);
+  const expectedBytes = new Uint8Array(expected);
+  const equal = typeof crypto.subtle.timingSafeEqual === "function"
+    ? crypto.subtle.timingSafeEqual(actual, expected)
+    : actualBytes.reduce((result, byte, i) => result | (byte ^ expectedBytes[i]), 0) === 0;
+  if (!equal) throw json({ error: "unauthorized" }, 401, env);
+}
+
+async function hasBookingsPro(env, siteId) {
+  const row = await env.DB.prepare(
+    `SELECT 1 FROM addons WHERE site_id=?1 AND addon_type='bookings' AND tier='pro'
+       AND (status='active' AND (expires_at IS NULL OR CAST(expires_at AS INTEGER)>unixepoch())
+         OR status='grace' AND CAST(grace_until AS INTEGER)>unixepoch())`
+  ).bind(siteId).first();
+  return !!row;
+}
+
 async function handlePay(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
 
+  await requireSiteOwner(request, env, body?.site_id);
   const kind = body.kind === "addon" ? "addon" : "site_plan";
   return kind === "addon" ? await handlePayAddon(body, env) : await handlePaySitePlan(body, env);
 }
@@ -527,13 +594,10 @@ async function handleConnectMerchant(request, env) {
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
 
   const { site_id, integration_id, integration_key } = body;
+  await requireSiteOwner(request, env, site_id);
 
-  // Store Payments billing gate — must be exempt or have an active
-  // subscription before connecting Paynow at all. Checked here, not just
-  // in the editor UI, since this route is reachable directly.
-  const subActive = await isStorePaymentsActive(env, site_id);
-  if (!subActive) {
-    return json({ error: "subscription_required", message: "Store Payments requires an active subscription before you can connect Paynow." }, 402, env);
+  if (!await isStorePaymentsActive(env, site_id) && !await hasBookingsPro(env, site_id)) {
+    return json({ error: "subscription_required", message: "Activate Bookings Pro or Store Payments to connect Paynow." }, 402, env);
   }
 
   const phone = formatZimPhone(body.phone);
@@ -648,7 +712,7 @@ async function handleStorePaymentsPurchase(request, env) {
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
 
   const { site_id } = body;
-  if (!site_id) return json({ error: "missing_site_id" }, 400, env);
+  await requireSiteOwner(request, env, site_id);
 
   const phone = formatZimPhone(body.phone);
   if (!phone) return json({ error: "missing_phone" }, 400, env);
@@ -671,7 +735,7 @@ async function handleStorePaymentsPurchase(request, env) {
   await env.DB.prepare(
     `INSERT INTO store_payments_subscriptions (site_id, status, updated_at)
      VALUES (?1, 'pending', unixepoch())
-     ON CONFLICT(site_id) DO UPDATE SET status='pending', updated_at=unixepoch()`
+     ON CONFLICT(site_id) DO NOTHING`
   ).bind(site_id).run();
 
   const fields = {
@@ -713,17 +777,18 @@ async function handleStorePaymentsPurchase(request, env) {
 // Returns connection status only — NEVER the credentials themselves.
 // Also returns subscription state, so the editor can decide in one call
 // whether to show the paywall, the connect form, or the connected view.
-async function handleMerchantStatus(url, env) {
+async function handleMerchantStatus(request, url, env) {
   const site_id = url.searchParams.get("site_id");
-  if (!site_id) return json({ error: "missing_site_id" }, 400, env);
+  await requireSiteOwner(request, env, site_id);
 
+  const bookings_pro = await hasBookingsPro(env, site_id);
   const subscription = await getStorePaymentsSubscriptionSummary(env, site_id);
 
   const row = await env.DB.prepare(
     "SELECT status, currency, email, last_verified_at, updated_at FROM merchant_credentials WHERE site_id = ?1"
   ).bind(site_id).first();
 
-  if (!row) return json({ connected: false, subscription }, 200, env);
+  if (!row) return json({ connected: false, subscription, bookings_pro }, 200, env);
 
   return json({
     connected: true,
@@ -733,6 +798,7 @@ async function handleMerchantStatus(url, env) {
     last_verified_at: row.last_verified_at,
     updated_at: row.updated_at,
     subscription,
+    bookings_pro,
   }, 200, env);
 }
 
@@ -742,7 +808,7 @@ async function handleDisconnectMerchant(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
   const { site_id } = body;
-  if (!site_id) return json({ error: "missing_site_id" }, 400, env);
+  await requireSiteOwner(request, env, site_id);
 
   await env.DB.prepare(
     "UPDATE merchant_credentials SET status='revoked', updated_at=?2 WHERE site_id=?1"
@@ -819,34 +885,33 @@ async function verifyMerchantCredentials(site_id, ownerPhone, ownerEmail, env) {
   return status === "verified" ? { ok: true } : { ok: false, reason };
 }
 
-/* ========================================================================= *
- * v1.6 — POST /deposit/charge  (INTERNAL — service binding from bookings-worker)
- * body: { site_id, booking_id, amount, customer_phone, customer_email? }
- *
- * amount is trusted here because the caller is bookings-worker over a
- * service binding, not a public client — bookings-worker is responsible
- * for computing it server-side from the service's deposit_amount /
- * deposit_percent, never from anything the customer sent.
- *
- * NOTE: this INSERTs into the existing `payments` table with kind='deposit'
- * and a booking_id column. That column doesn't exist yet on `payments` —
- * run this migration once before deploying v1.6:
- *   ALTER TABLE payments ADD COLUMN booking_id TEXT;
- * ========================================================================= */
+// Charge the amount configured for the saved booking, through the internal
+// service binding. The booking's hold must still be active.
 async function handleDepositCharge(request, env) {
-  let body;
-  try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
-
-  const { site_id, booking_id, amount, customer_phone, customer_email } = body;
-  const phone = formatZimPhone(customer_phone);
-  const email = typeof customer_email === "string" && customer_email.trim()
-    ? customer_email.trim()
-    : "receipt@websites.co.zw";
-
+  await requireInternal(request, env);
+  const { site_id, booking_id } = (await request.json().catch(() => ({}))) || {};
   if (!site_id || !booking_id) return json({ error: "missing_site_id_or_booking_id" }, 400, env);
+  if (!await hasBookingsPro(env, site_id)) return json({ error: "bookings_pro_required" }, 402, env);
+  const booking = await env.DB.prepare(
+    `SELECT b.customer_phone, b.customer_email, s.price, s.commitment_level, s.deposit_amount, s.deposit_percent
+       FROM bookings b JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
+      WHERE b.id=?1 AND b.site_id=?2 AND b.status='pending'
+        AND b.payment_status='pending' AND b.hold_expires_at>unixepoch()`
+  ).bind(booking_id, site_id).first();
+  if (!booking) return json({ error: "booking_unavailable" }, 409, env);
+  const phone = formatZimPhone(booking.customer_phone);
   if (!phone) return json({ error: "missing_customer_phone" }, 400, env);
-  const parsedAmount = Number(amount);
-  if (!parsedAmount || parsedAmount <= 0) return json({ error: "bad_amount" }, 400, env);
+  const email = booking.customer_email || "receipt@websites.co.zw";
+  const configuredAmount = booking.commitment_level === "full" ? booking.price
+    : booking.commitment_level === "deposit"
+      ? booking.deposit_amount ?? booking.price * booking.deposit_percent / 100
+      : null;
+  const parsedAmount = Math.round(Number(configuredAmount) * 100) / 100;
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return json({ error: "bad_amount" }, 400, env);
+  const previous = await env.DB.prepare(
+    "SELECT reference, poll_url, status, currency FROM payments WHERE booking_id=?1 AND kind='deposit' ORDER BY created_at DESC LIMIT 1"
+  ).bind(booking_id).first();
+  if (previous) return json(previous, previous.status === "pending" || previous.status === "paid" ? 200 : 409, env);
 
   const credRow = await env.DB.prepare(
     `SELECT integration_id_ciphertext, integration_id_iv,
@@ -943,13 +1008,45 @@ async function handleDepositCharge(request, env) {
  * `payments` with purpose='store_purchase' — both already added by the
  * Phase 1 migrations. No new schema needed here.
  * ========================================================================= */
+async function lookupCheckout(env, siteId, phone, key) {
+  return env.DB.prepare(
+    `SELECT p.reference, p.status, p.currency, p.amount AS total, o.id AS order_id
+       FROM orders o JOIN payments p ON p.id=o.payment_id
+      WHERE o.site_id=?1 AND o.customer_phone=?2 AND o.checkout_key=?3`
+  ).bind(siteId, phone, key).first();
+}
+
+function existingCheckout(order, env) {
+  if (["cancelled", "failed"].includes(order.status)) {
+    return json({ error: "checkout_closed", message: "Start a new checkout to try again." }, 409, env);
+  }
+  return json(order, 200, env);
+}
+
+async function failStorePayment(env, payment, status) {
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE orders SET status='payment_failed', stock_reserved=0, updated_at=CURRENT_TIMESTAMP WHERE payment_id=?1
+        AND status='pending_payment' AND EXISTS (SELECT 1 FROM payments WHERE id=?1 AND status='pending')`
+    ).bind(payment.id),
+    env.DB.prepare("UPDATE payments SET status=?2 WHERE id=?1 AND status='pending'").bind(payment.id, status)
+  ]);
+}
+
 async function handleStoreCheckout(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
 
-  const { site_id, items, customer_name, customer_phone, customer_email, shipping_address } = body;
+  const { site_id, items, customer_name, customer_phone, customer_email, shipping_address } = body || {};
+  const checkoutKey = typeof body?.checkout_key === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(body.checkout_key)
+    ? body.checkout_key : null;
 
   if (!site_id) return json({ error: "missing_site_id" }, 400, env);
+  const liveSite = await env.DB.prepare("SELECT 1 FROM sites WHERE id=?1 AND status IN ('published','grace')")
+    .bind(site_id).first();
+  if (!liveSite || !await isStorePaymentsActive(env, site_id)) {
+    return json({ error: "store_payments_unavailable", message: "Online payment is unavailable for this store." }, 409, env);
+  }
   if (!Array.isArray(items) || !items.length) return json({ error: "empty_cart" }, 400, env);
 
   const phone = formatZimPhone(customer_phone);
@@ -958,6 +1055,11 @@ async function handleStoreCheckout(request, env) {
   const email = typeof customer_email === "string" && customer_email.trim()
     ? customer_email.trim()
     : "receipt@websites.co.zw";
+  const storedEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email !== "receipt@websites.co.zw" ? email : null;
+  if (checkoutKey) {
+    const existing = await lookupCheckout(env, site_id, phone, checkoutKey);
+    if (existing) return existingCheckout(existing, env);
+  }
   const name = typeof customer_name === "string" && customer_name.trim() ? customer_name.trim() : "Customer";
 
   // 1. Owner must have a verified Paynow connection for this site — same
@@ -977,21 +1079,30 @@ async function handleStoreCheckout(request, env) {
   //    cart size defensively — a real storefront cart is never 200 lines.
   if (items.length > 50) return json({ error: "cart_too_large" }, 400, env);
 
+  const cart = new Map();
+  for (const item of items) {
+    const productId = item?.product_id;
+    const variantId = item?.variant_id || null;
+    const quantity = Number(item?.qty);
+    if (typeof productId !== "string" || !productId || productId.length > 100
+      || (variantId !== null && (typeof variantId !== "string" || variantId.length > 100))
+      || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 999) {
+      return json({ error: "bad_line_item" }, 400, env);
+    }
+    const key = JSON.stringify([productId, variantId]);
+    const qty = quantity + (cart.get(key)?.qty || 0);
+    if (qty > 999) return json({ error: "bad_line_item" }, 400, env);
+    cart.set(key, { productId, variantId, qty });
+  }
+
   const lineItems = [];
-  let total = 0;
+  let totalCents = 0;
   let hasPhysical = false;
   let hasDigital = false;
 
-  for (const raw of items) {
-    const productId = raw && raw.product_id;
-    const variantId = raw && raw.variant_id ? String(raw.variant_id) : null;
-    const qty = Number(raw && raw.qty);
-    if (!productId || !qty || qty <= 0 || qty > 999) {
-      return json({ error: "bad_line_item", detail: "each item needs a product_id and a positive qty" }, 400, env);
-    }
-
+  for (const { productId, variantId, qty } of cart.values()) {
     const product = await env.DB.prepare(
-      `SELECT id, site_id, name, product_type, base_price, has_variants, stock, status
+      `SELECT id, site_id, name, product_type, base_price, has_variants, stock, status, digital_asset_key
        FROM products WHERE id = ?1 AND site_id = ?2`
     ).bind(productId, site_id).first();
 
@@ -1020,6 +1131,7 @@ async function handleStoreCheckout(request, env) {
       unitPrice = product.base_price + (variant.price_delta || 0);
       variantSku = variant.sku || null;
     } else {
+      if (variantId !== null) return json({ error: "variant_unavailable" }, 409, env);
       // No variants — stock may be untracked (NULL means "don't gate on it",
       // matching the adapter's own convention from render-worker).
       if (product.stock !== null && product.stock !== undefined && product.stock < qty) {
@@ -1042,16 +1154,23 @@ async function handleStoreCheckout(request, env) {
       unitPrice = converted;
     }
 
-    if (product.product_type === "digital") hasDigital = true;
-    else hasPhysical = true;
-
-    total += unitPrice * qty;
+    const unitCents = Math.round(Number(unitPrice) * 100);
+    if (!Number.isSafeInteger(unitCents) || unitCents < 0) return json({ error: "invalid_price" }, 409, env);
+    if (product.product_type === "digital") {
+      if (!product.digital_asset_key || !env.DIGITAL_ASSETS || !await env.DIGITAL_ASSETS.head(product.digital_asset_key)) {
+        return json({ error: "digital_item_unavailable", message: "This download is temporarily unavailable." }, 409, env);
+      }
+      hasDigital = true;
+    } else {
+      hasPhysical = true;
+    }
+    totalCents += unitCents * qty;
     lineItems.push({
       product_id: productId,
       variant_id: variantId,
       sku: variantSku,
       name: product.name,
-      unit_price: Math.round(unitPrice * 100) / 100,
+      unit_price: unitCents / 100,
       qty,
       product_type: product.product_type,
     });
@@ -1067,11 +1186,12 @@ async function handleStoreCheckout(request, env) {
     return json({ error: "mixed_cart_not_supported", message: "Please check out digital and physical items separately." }, 400, env);
   }
 
-  if (!total || total <= 0) return json({ error: "empty_total" }, 400, env);
+  if (!Number.isSafeInteger(totalCents) || totalCents <= 0) return json({ error: "empty_total" }, 400, env);
 
   // Digital delivery is only ever allowed behind a real payment — that's
   // already guaranteed here since this whole route requires a verified
   // owner_direct connection. Physical items need somewhere to go.
+  const total = totalCents / 100;
   const shipAddr = typeof shipping_address === "string" ? shipping_address.trim() : "";
   if (hasPhysical && !shipAddr) {
     return json({ error: "missing_shipping_address" }, 400, env);
@@ -1110,19 +1230,28 @@ async function handleStoreCheckout(request, env) {
   const orderId = "order_" + crypto.randomUUID().replace(/-/g, "");
   const nowIso = new Date().toISOString();
 
-  await env.DB.prepare(
-    `INSERT INTO payments (id, site_id, reference, integration, currency, amount, purpose, status, kind, created_at)
-     VALUES (?1, ?2, ?3, 'owner_direct', ?4, ?5, 'store_purchase', 'pending', 'store_purchase', unixepoch())`
-  ).bind(paymentId, site_id, reference, currency, total).run();
-
-  await env.DB.prepare(
-    `INSERT INTO orders (id, site_id, status, customer_name, customer_phone, items_json, total_usd, wa_message,
-                          created_at, updated_at, created_epoch, payment_id, fulfillment_type, shipping_address)
-     VALUES (?1, ?2, 'pending_payment', ?3, ?4, ?5, ?6, ?7, ?8, ?8, unixepoch(), ?9, ?10, ?11)`
-  ).bind(
-    orderId, site_id, name, phone, JSON.stringify(lineItems), total,
-    `Online payment order — ${reference}`, nowIso, paymentId, fulfillmentType, shipAddr || null
-  ).run();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO payments (id, site_id, reference, integration, currency, amount, purpose, status, kind, created_at)
+         VALUES (?1, ?2, ?3, 'owner_direct', ?4, ?5, 'store_purchase', 'pending', 'store_purchase', unixepoch())`
+      ).bind(paymentId, site_id, reference, currency, total),
+      env.DB.prepare(
+        `INSERT INTO orders (id, site_id, status, customer_name, customer_phone, items_json, total_usd, wa_message,
+                              created_at, updated_at, created_epoch, payment_id, fulfillment_type, shipping_address,
+                              checkout_key, stock_reserved, customer_email, delivery_method)
+         VALUES (?1, ?2, 'pending_payment', ?3, ?4, ?5, ?6, ?7, ?8, ?8, unixepoch(), ?9, ?10, ?11,
+                 ?12, 1, ?13, ?14)`
+      ).bind(orderId, site_id, name.slice(0, 120), phone, JSON.stringify(lineItems), total, "Online payment order",
+        nowIso, paymentId, fulfillmentType, shipAddr.slice(0, 400) || null, checkoutKey, storedEmail,
+        hasPhysical ? "delivery" : null)
+    ]);
+  } catch (error) {
+    const existing = checkoutKey ? await lookupCheckout(env, site_id, phone, checkoutKey) : null;
+    if (existing) return existingCheckout(existing, env);
+    if (String(error?.message).includes("insufficient_stock")) return json({ error: "insufficient_stock" }, 409, env);
+    throw error;
+  }
 
   const fields = {
     resulturl: resultUrl,
@@ -1138,24 +1267,28 @@ async function handleStoreCheckout(request, env) {
   };
   const hash = await generateFieldsHash(fields, integrationKey);
 
-  const pnResp = await fetch(PAYNOW_REMOTE_URL, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ...fields, hash }).toString(),
-  });
+  let pnResp;
+  try {
+    pnResp = await fetch(PAYNOW_REMOTE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ ...fields, hash }).toString(),
+    });
+  } catch {
+    await env.DB.prepare("UPDATE orders SET needs_review=1 WHERE id=?1").bind(orderId).run();
+    return json({ reference, order_id: orderId, status: "pending", currency, total }, 202, env);
+  }
   const parsed = parseForm(await pnResp.text());
 
   if ((parsed.get("status") || "").toLowerCase() !== "ok") {
-    await markPayment(env, reference, "failed");
-    await env.DB.prepare("UPDATE orders SET status='payment_failed', updated_at=?2 WHERE id=?1").bind(orderId, new Date().toISOString()).run();
+    await failStorePayment(env, { id: paymentId, reference }, "failed");
     return json({ error: "paynow_error", detail: parsed.get("error") || "initiate failed" }, 502, env);
   }
 
   const pollUrl = parsed.get("pollurl");
   if (!pollUrl) {
-    await markPayment(env, reference, "failed");
-    await env.DB.prepare("UPDATE orders SET status='payment_failed', updated_at=?2 WHERE id=?1").bind(orderId, new Date().toISOString()).run();
-    return json({ error: "paynow_error", detail: "Paynow did not return a poll_url" }, 502, env);
+    await env.DB.prepare("UPDATE orders SET needs_review=1 WHERE id=?1").bind(orderId).run();
+    return json({ reference, order_id: orderId, status: "pending", currency, total }, 202, env);
   }
   await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE reference=?1").bind(reference, pollUrl).run();
 
@@ -1191,7 +1324,7 @@ async function handleStoreDownload(request, env, pathname) {
 
   // Deliberately vague on failure — don't distinguish "no such token" from
   // "order not paid yet" to anyone probing URLs.
-  if (!order || order.status !== 'paid') {
+  if (!order || !["paid", "delivered"].includes(order.status)) {
     return new Response('This download link is not valid.', { status: 404 });
   }
 
@@ -1216,7 +1349,7 @@ async function handleStoreDownload(request, env, pathname) {
       `<!doctype html><html><head><meta charset="utf-8"><title>Your downloads</title></head>
        <body style="font-family:sans-serif;max-width:480px;margin:60px auto;padding:0 20px">
        <h2>Your downloads</h2><ul>${links}</ul></body></html>`,
-      { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+      { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', 'x-robots-tag': 'noindex' } }
     );
   }
 
@@ -1243,6 +1376,8 @@ async function handleStoreDownload(request, env, pathname) {
   object.writeHttpMetadata(headers);
   headers.set('content-disposition', `attachment; filename="${(product.name || 'download').replace(/[^\w.\- ]/g, '')}"`);
   headers.set('cache-control', 'private, no-store');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('x-robots-tag', 'noindex');
   return new Response(object.body, { status: 200, headers });
 }
 
@@ -1307,6 +1442,15 @@ async function handleWebhook(request, env) {
   const payment = await loadPayment(env, reference);
   if (!payment) return new Response("unknown reference", { status: 404 });
 
+  if (!payment.poll_url && payment.status === "pending") {
+    const creds = payment.integration === "owner_direct"
+      ? await ownerCredsForSite(payment.site_id, env) : integrationByKind(payment.integration, env);
+    const providerPollUrl = form.get("pollurl");
+    if (creds && allowedPollUrl(providerPollUrl) && await verifyPaynowHash(form, creds.key)) {
+      await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE id=?1 AND poll_url IS NULL").bind(payment.id, providerPollUrl).run();
+      payment.poll_url = providerPollUrl;
+    }
+  }
   await pollAndConfirm(env, payment);
   return new Response("ok", { status: 200 });
 }
@@ -1314,18 +1458,30 @@ async function handleWebhook(request, env) {
 /* ========================================================================= *
  * GET /pay/status?ref=...  — poll fallback
  * ========================================================================= */
-async function handleStatus(url, env) {
+async function handleStatus(request, url, env) {
   const reference = url.searchParams.get("ref");
   if (!reference) return json({ error: "missing_ref" }, 400, env);
 
   const payment = await loadPayment(env, reference);
   if (!payment) return json({ error: "unknown_reference" }, 404, env);
 
-  if (payment.status !== "pending") {
-    return json({ reference, status: payment.status, site_id: payment.site_id, purpose: payment.purpose }, 200, env);
+  if (payment.kind !== "store_purchase" && payment.kind !== "deposit") {
+    await requireSiteOwner(request, env, payment.site_id);
   }
-  const result = await pollAndConfirm(env, payment);
-  return json({ reference, status: result, site_id: payment.site_id, purpose: payment.purpose }, 200, env);
+  const status = payment.status === "pending" ? await pollAndConfirm(env, payment) : payment.status;
+  const details = { reference, status, site_id: payment.site_id, purpose: payment.purpose };
+  if (status === "paid" && payment.kind === "store_purchase") {
+    const order = await env.DB.prepare(
+      "SELECT id, digital_download_token FROM orders WHERE payment_id=?1"
+    ).bind(payment.id).first();
+    details.order_id = order?.id;
+    if (order?.digital_download_token) details.download_path = "/store/download/" + order.digital_download_token;
+  }
+  if (status === "paid" && payment.kind === "deposit") {
+    const booking = await env.DB.prepare("SELECT status FROM bookings WHERE id=?1").bind(payment.booking_id).first();
+    details.booking_status = booking?.status;
+  }
+  return json(details, 200, env);
 }
 
 /* ========================================================================= *
@@ -1335,8 +1491,19 @@ async function handleStatus(url, env) {
  * own credentials, not the platform's — so polling/hash verification for
  * those must use the same owner credentials, not integrationByKind().
  * ========================================================================= */
+function allowedPollUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ["www.paynow.co.zw", "paynow.co.zw"].includes(url.hostname)
+      && !url.username && !url.password && !url.port;
+  } catch {
+    return false;
+  }
+}
+
 async function pollAndConfirm(env, payment) {
-  if (!payment.poll_url) return "pending";
+  if (payment.status !== "pending") return payment.status;
+  if (!allowedPollUrl(payment.poll_url)) return "pending";
 
   let creds;
   if (payment.kind === "deposit" || payment.kind === "store_purchase") {
@@ -1346,10 +1513,15 @@ async function pollAndConfirm(env, payment) {
   }
   if (!creds) return "pending";
 
-  const resp = await fetch(payment.poll_url, { method: "POST" });
+  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "error" });
   const fields = parseForm(await resp.text());
 
   if (!(await verifyPaynowHash(fields, creds.key))) return "pending";
+
+  const reference = fields.get("reference");
+  const amount = fields.get("amount");
+  if (reference && reference !== payment.reference) return "pending";
+  if (amount && Math.round(Number(amount) * 100) !== Math.round(payment.amount * 100)) return "pending";
 
   const status = (fields.get("status") || "").toLowerCase();
 
@@ -1358,7 +1530,20 @@ async function pollAndConfirm(env, payment) {
     return "paid";
   }
   if (DEAD_STATUSES.has(status)) {
-    await markPayment(env, payment.reference, "cancelled");
+    if (payment.kind === "store_purchase") {
+      await failStorePayment(env, payment, "cancelled");
+    } else if (payment.kind === "deposit") {
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE bookings SET status='cancelled', payment_status='failed'
+            WHERE id=?1 AND status='pending' AND payment_status IN ('pending','unpaid')
+              AND EXISTS (SELECT 1 FROM payments WHERE id=?2 AND status='pending')`
+        ).bind(payment.booking_id, payment.id),
+        env.DB.prepare("UPDATE payments SET status='cancelled' WHERE id=?1 AND status='pending'").bind(payment.id)
+      ]);
+    } else {
+      await markPayment(env, payment.reference, "cancelled");
+    }
     if (payment.purpose === "publish") await revertToDraft(env, payment.site_id);
     return "cancelled";
   }
@@ -1389,6 +1574,9 @@ async function ownerCredsForSite(site_id, env) {
  * v1.5: Added domain registration handling after successful payment.
  */
 async function confirmPaid(env, payment) {
+  if (payment.kind === "deposit") return confirmDepositPaid(env, payment);
+  if (payment.kind === "store_purchase") return confirmStorePurchasePaid(env, payment);
+  if (payment.kind === "store_payments_subscription") return confirmStorePaymentsSubscriptionPaid(env, payment);
   const res = await env.DB.prepare(
     "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending'"
   ).bind(payment.reference).run();
@@ -1400,19 +1588,6 @@ async function confirmPaid(env, payment) {
     await confirmPaidAddon(env, payment);
     return;
   }
-  if (payment.kind === "deposit") {
-    await confirmDepositPaid(env, payment);
-    return;
-  }
-  if (payment.kind === "store_purchase") {
-    await confirmStorePurchasePaid(env, payment);
-    return;
-  }
-  if (payment.kind === "store_payments_subscription") {
-    await confirmStorePaymentsSubscriptionPaid(env, payment);
-    return;
-  }
-
   // Publish (or renew). published_at is set once; expires_at extends from the
   // later of "now" and the current expiry, then +1 year.
   await env.DB.prepare(
@@ -1522,18 +1697,27 @@ async function confirmPaid(env, payment) {
 // confirmPaid above) and pings the owner via notify-worker.
 async function confirmDepositPaid(env, payment) {
   const currency = payment.currency === "ZIG" ? "ZIG" : "USD";
-  const amountLabel = currency === "ZIG" ? `ZiG ${Number(payment.amount).toFixed(2)}` : `$${Number(payment.amount).toFixed(2)}`;
-  try {
-    const site = await env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(payment.site_id).first();
-    const owner = site ? await env.DB.prepare("SELECT phone FROM owners WHERE id=?1").bind(site.owner_id).first() : null;
-    if (owner?.phone) {
-      const message = `💰 Deposit received!\n\nA customer just paid a ${amountLabel} deposit for booking ${payment.booking_id}. Check your Bookings tab to confirm.`;
-      await sendWhatsApp(env, owner.phone, message);
-    }
-  } catch (err) {
-    console.error('Deposit confirmation notify error:', err);
-  }
-
+  const booking = await env.DB.prepare(
+    `SELECT b.status, s.commitment_level FROM bookings b LEFT JOIN booking_services s ON s.id=b.service_id
+      WHERE b.id=?1 AND b.site_id=?2`
+  ).bind(payment.booking_id, payment.site_id).first();
+  if (!booking) throw new Error("Booking payment requires reconciliation");
+  const result = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE bookings SET payment_status='paid', payment_reference=?2, amount=?3, currency=?4,
+         status=CASE WHEN status='pending' AND hold_expires_at IS NOT NULL AND hold_expires_at<=unixepoch()
+                     THEN 'cancelled' ELSE status END,
+         hold_expires_at=NULL
+        WHERE id=?1 AND EXISTS (SELECT 1 FROM payments WHERE id=?5 AND status='pending')`
+    ).bind(payment.booking_id, payment.reference, payment.amount, currency, payment.id),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO booking_payments (id,booking_id,type,amount,currency,recorded_by,created_at)
+       SELECT ?1,?2,?3,?4,?5,'paynow',unixepoch() FROM payments WHERE id=?6 AND status='pending'`
+    ).bind("paynow_" + payment.id, payment.booking_id, booking.commitment_level === "full" ? "full" : "deposit",
+      payment.amount, currency, payment.id),
+    env.DB.prepare("UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE id=?1 AND status='pending'").bind(payment.id)
+  ]);
+  if (result[2].meta.changes !== 1) return;
   if (env.BOOKINGS_WORKER) {
     try {
       await env.BOOKINGS_WORKER.fetch('https://internal/deposit-confirmed', {
@@ -1557,67 +1741,49 @@ async function confirmDepositPaid(env, payment) {
 // (2) flip the order to 'paid' and notify the owner.
 async function confirmStorePurchasePaid(env, payment) {
   const order = await env.DB.prepare(
-    "SELECT id, site_id, items_json, fulfillment_type, customer_phone FROM orders WHERE payment_id = ?1"
+    "SELECT id, site_id, items_json, stock_reserved, customer_phone, customer_email FROM orders WHERE payment_id=?1"
   ).bind(payment.id).first();
+  if (!order) throw new Error("Store payment requires reconciliation");
 
-  if (!order) {
-    console.error('confirmStorePurchasePaid: no order found for payment_id', payment.id);
-    return;
-  }
-
-  let lineItems = [];
-  try { lineItems = JSON.parse(order.items_json || '[]'); } catch { lineItems = []; }
-
-  for (const item of lineItems) {
-    try {
-      if (item.variant_id) {
-        const res = await env.DB.prepare(
-          "UPDATE product_variants SET stock = stock - ?2 WHERE id = ?1 AND stock >= ?2"
-        ).bind(item.variant_id, item.qty).run();
-        if (!res.meta || res.meta.changes !== 1) {
-          console.warn('Stock guard missed on variant', item.variant_id, '- oversold or race, needs manual review. Order:', order.id);
-        }
-      } else {
-        await env.DB.prepare(
-          "UPDATE products SET stock = stock - ?2 WHERE id = ?1 AND stock IS NOT NULL AND stock >= ?2"
-        ).bind(item.product_id, item.qty).run();
-      }
-    } catch (err) {
-      console.error('Stock decrement failed for item', item, err);
-    }
-  }
-
-  const hasDigital = lineItems.some(i => i.product_type === 'digital');
+  const lineItems = JSON.parse(order.items_json);
+  const hasDigital = lineItems.some(item => item.product_type === "digital");
   const downloadToken = hasDigital ? crypto.randomUUID() : null;
-
-  await env.DB.prepare(
-    "UPDATE orders SET status='paid', digital_download_token=?2, updated_at=?3 WHERE id=?1"
-  ).bind(order.id, downloadToken, new Date().toISOString()).run();
+  const result = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE orders SET status='paid', digital_download_token=?2, stock_reserved=0, updated_at=CURRENT_TIMESTAMP,
+           needs_review=CASE WHEN stock_reserved=0 THEN 1 ELSE 0 END
+         WHERE payment_id=?1 AND EXISTS (SELECT 1 FROM payments WHERE id=?1 AND status='pending')`
+    ).bind(payment.id, downloadToken),
+    env.DB.prepare("UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE id=?1 AND status='pending'").bind(payment.id)
+  ]);
+  if (result[1].meta.changes !== 1) return;
 
   try {
     const currency = payment.currency === "ZIG" ? "ZIG" : "USD";
     const amountLabel = currency === "ZIG" ? `ZiG ${Number(payment.amount).toFixed(2)}` : `$${Number(payment.amount).toFixed(2)}`;
     const site = await env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(order.site_id).first();
-    const owner = site ? await env.DB.prepare("SELECT phone FROM owners WHERE id=?1").bind(site.owner_id).first() : null;
-    if (owner?.phone) {
+    const owner = site ? await env.DB.prepare("SELECT phone, email FROM owners WHERE id=?1").bind(site.owner_id).first() : null;
+    if (owner?.phone || owner?.email) {
       const itemLines = lineItems.map(i => `• ${i.qty}× ${i.name}${i.sku ? ' (' + i.sku + ')' : ''}`).join('\n');
       const message = `💳 Online payment received!\n\n${itemLines}\n\nTotal: ${amountLabel}\n\nCheck your Store orders to fulfil.`;
-      await sendWhatsApp(env, owner.phone, message);
+      if (!await sendWhatsApp(env, owner.phone, message) && owner.email) {
+        await sendPaymentNotification(env, { channel: "email", email: owner.email, subject: "New paid store order", message });
+      }
     }
   } catch (err) {
     console.error('Store purchase confirmation notify error:', err);
   }
 
-  if (hasDigital && downloadToken && order.customer_phone) {
-    try {
-      const base = env.STORE_DOWNLOAD_BASE_URL || "https://api.websites.co.zw";
-      const downloadUrl = `${base}/store/download/${downloadToken}`;
-      const itemNames = lineItems.map(i => i.name).join(', ');
-      const message = `✅ Payment received — thank you!\n\nYour download is ready:\n${itemNames}\n\n${downloadUrl}\n\nThis link is yours — please don't share it.`;
-      await sendWhatsApp(env, order.customer_phone, message);
-    } catch (err) {
-      console.error('Digital delivery WhatsApp send failed:', err);
-    }
+  const downloadUrl = hasDigital && downloadToken
+    ? "https://api.websites.co.zw/store/download/" + downloadToken : null;
+  const receipt = `Payment received for order ${order.id}.
+
+` +
+    (downloadUrl ? "Your downloads: " + downloadUrl : "Contact the store to arrange delivery.");
+  if (order.customer_email) {
+    await sendPaymentNotification(env, { channel: "email", email: order.customer_email, subject: "Your order receipt", message: receipt });
+  } else if (downloadUrl && order.customer_phone) {
+    await sendWhatsApp(env, order.customer_phone, receipt);
   }
 
   // v1.17 — cache purge so the storefront reflects the just-decremented
@@ -1636,12 +1802,19 @@ async function confirmStorePurchasePaid(env, payment) {
 
 // Store Payments subscription confirmed paid — activate for 30 days.
 async function confirmStorePaymentsSubscriptionPaid(env, payment) {
-  const periodEnd = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
-  await env.DB.prepare(
-    `INSERT INTO store_payments_subscriptions (site_id, status, current_period_end, updated_at)
-     VALUES (?1, 'active', ?2, unixepoch())
-     ON CONFLICT(site_id) DO UPDATE SET status='active', current_period_end=?2, updated_at=unixepoch()`
-  ).bind(payment.site_id, periodEnd).run();
+  const result = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO store_payments_subscriptions (site_id, status, current_period_end, updated_at)
+       SELECT ?1, 'active', unixepoch()+2592000, unixepoch()
+        FROM payments WHERE id=?2 AND status='pending'
+       ON CONFLICT(site_id) DO UPDATE SET status='active',
+         current_period_end=MAX(unixepoch(), COALESCE(store_payments_subscriptions.current_period_end,0))+2592000,
+         updated_at=unixepoch()`
+    ).bind(payment.site_id, payment.id),
+    env.DB.prepare("UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE id=?1 AND status='pending'")
+      .bind(payment.id)
+  ]);
+  if (result[1].meta.changes !== 1) return;
 
   try {
     const site = await env.DB.prepare("SELECT owner_id, site_name FROM sites WHERE id=?1").bind(payment.site_id).first();
@@ -1654,47 +1827,39 @@ async function confirmStorePaymentsSubscriptionPaid(env, payment) {
   }
 }
 
-async function sendWhatsApp(env, phone, message) {
-  const normalizedPhone = normalizePhone(phone);
-  if (!normalizedPhone) return false;
+async function resendStoreReceipt(request, env, orderId) {
+  const body = await request.json().catch(() => null);
+  await requireSiteOwner(request, env, body?.site_id);
+  const order = await env.DB.prepare(
+    "SELECT id, customer_email, customer_phone, digital_download_token FROM orders WHERE id=?1 AND site_id=?2 AND status IN ('paid','delivered')"
+  ).bind(orderId, body.site_id).first();
+  if (!order) return json({ error: "order_not_found" }, 404, env);
+  const path = order.digital_download_token ? "/store/download/" + order.digital_download_token : null;
+  const message = "Payment received for order " + order.id + (path ? ". Your downloads: https://api.websites.co.zw" + path : ".");
+  const sent = order.customer_email
+    ? await sendPaymentNotification(env, { channel: "email", email: order.customer_email, subject: "Your order receipt", message })
+    : await sendWhatsApp(env, order.customer_phone, message);
+  return json({ ok: sent }, sent ? 200 : 502, env);
+}
 
-  if (env.NOTIFY_WORKER) {
-    try {
-      const response = await env.NOTIFY_WORKER.fetch('https://internal/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: normalizedPhone, message })
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.ok) return true;
-      }
-    } catch (e) {
-      console.warn('Notify worker unavailable:', e.message);
-    }
-  }
-
-  if (!env.MANYCHAT_API_TOKEN) return false;
+async function sendPaymentNotification(env, payload) {
+  if (!env.NOTIFY_WORKER || !env.NOTIFY_SHARED_SECRET) return false;
   try {
-    const find = await fetch(
-      "https://api.manychat.com/fb/subscriber/findBySystemField?phone=" + encodeURIComponent(normalizedPhone),
-      { headers: { Authorization: "Bearer " + env.MANYCHAT_API_TOKEN } }
-    );
-    const found = await find.json().catch(() => ({}));
-    const subId = found?.data?.id;
-    if (!subId) return false;
-    const r = await fetch("https://api.manychat.com/fb/sending/sendContent", {
+    const response = await env.NOTIFY_WORKER.fetch(new Request("https://internal/send", {
       method: "POST",
-      headers: { Authorization: "Bearer " + env.MANYCHAT_API_TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        subscriber_id: subId,
-        data: { version: "v2", content: { messages: [{ type: "text", text: message }] } },
-      }),
-    });
-    return r.ok;
-  } catch (e) {
+      headers: { "content-type": "application/json", "x-notify-secret": env.NOTIFY_SHARED_SECRET },
+      body: JSON.stringify(payload),
+    }));
+    return response.ok && Boolean((await response.json()).ok);
+  } catch {
+    console.warn("Notification service unavailable");
     return false;
   }
+}
+
+async function sendWhatsApp(env, phone, message) {
+  const normalized = normalizePhone(phone);
+  return normalized ? sendPaymentNotification(env, { phone: normalized, message, channel: "whatsapp" }) : false;
 }
 
 function normalizePhone(raw) {
@@ -2113,15 +2278,7 @@ async function verifyPaynowHash(fields, key) {
  * HTTP helpers (CORS + form/JSON)
  * ========================================================================= */
 function corsHeaders(env) {
-  // Deliberately always "*", not env.ALLOWED_ORIGIN — this worker's public
-  // routes (/store/checkout, /pay, /pay/status, etc.) must be callable from
-  // every tenant storefront, on every subdomain and custom domain, not one
-  // fixed origin. Restricting this to a single origin would silently break
-  // every storefront's checkout while adding no real protection anyway:
-  // none of these routes check auth server-side, so CORS was never a real
-  // security boundary here — it only ever blocked *browser* requests,
-  // never a direct server-to-server call. If admin-only routes need real
-  // protection later, that has to be a server-side auth check, not CORS.
+  // Tenant storefronts may check out from their own domain. Owner routes use bearer authentication.
   return {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -2138,7 +2295,7 @@ function preflight(env) {
 function json(obj, status, env) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", ...corsHeaders(env) },
+    headers: { "content-type": "application/json; charset=utf-8", ...corsHeaders(env), "cache-control": "no-store" },
   });
 }
 
