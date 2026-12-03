@@ -174,6 +174,26 @@ async function handleGenerate(request, env, origin) {
   return json({ theme, content, usage: { input_tokens: inTok, output_tokens: outTok, cost_usd: round6(cost), model }, budget: { used: nowUsed, limit, remaining: Math.max(0, limit - nowUsed), tier } }, 200, origin);
 }
 
+function recommendFromDescription(industry, businessName, description) {
+  const text = [industry, businessName, description].filter(Boolean).join(" ").toLowerCase();
+  const matches = [
+    ["beauty-salon", /\b(salon|barber|braid|hair|beauty|nails|spa)\b/],
+    ["hospitality-inn", /\b(lodge|hotel|inn|resort|guesthouse)\b/],
+    ["grill-house", /\b(restaurant|café|cafe|takeaway|grill|catering|food)\b/],
+    ["creative-studio", /\b(photography|photographer|creative studio|videographer|design studio|music)\b/],
+    ["fashion-retail", /\b(boutique|fashion|clothing|apparel|streetwear|merch)\b/],
+    ["medical-clinic", /\b(clinic|dental|dentist|medical|doctor|healthcare)\b/],
+    ["school-institution", /\b(school|college|academy|tuition)\b/],
+    ["property-estate", /\b(property|real estate|realty|estate agent)\b/],
+    ["hardware-store", /\b(hardware|building supplies|tools)\b/],
+    ["grocery-fmcg", /\b(grocery|groceries|supermarket|food supplies)\b/],
+    ["church", /\b(church|ministry|parish)\b/],
+    ["advisory-firm", /\b(consulting|advisory|accounting|law firm)\b/],
+  ];
+  const templateId = matches.find(([, pattern]) => pattern.test(text))?.[0] || "bold-retail";
+  return { template_id: templateId, confidence: 0.4, premium_match: null, source: "standard" };
+}
+
 async function handleRecommendTemplate(request, env, origin) {
   const ownerId = await resolveOwnerId(request, env);
   if (!ownerId) return json({ error: "unauthorized" }, 401, origin);
@@ -183,7 +203,8 @@ async function handleRecommendTemplate(request, env, origin) {
   const businessName = clampStr(body.business_name, 120);
   const description  = clampStr(body.description, 300);
   if (!industry && !description) return json({ error: "missing_input" }, 400, origin);
-  if (!env.ANTHROPIC_API_KEY) return json({ error: "ai_not_configured" }, 503, origin);
+  const fallback = () => json(recommendFromDescription(industry, businessName, description), 200, origin);
+  if (!env.ANTHROPIC_API_KEY) return fallback();
   const catalogueText = TEMPLATE_CATALOGUE.map(t => `- ${t.id}: ${t.desc}`).join("\n");
   const premiumText = Object.entries(PREMIUM_CATALOGUE).map(([baseId, variants]) =>
     variants.map(v => `- ${v.id} (premium variant of ${baseId}): ${v.desc}`).join("\n")
@@ -211,10 +232,13 @@ async function handleRecommendTemplate(request, env, origin) {
     const res = await fetch(base+"/v1/messages", { method:"POST", headers:{"x-api-key":env.ANTHROPIC_API_KEY,"anthropic-version":ANTHROPIC_VERSION,"content-type":"application/json"}, body:JSON.stringify({model,max_tokens:200,temperature:0.3,system:sys,messages:[{role:"user",content:userLines.join("\n")}]}) });
     if (!res.ok) { const t=await res.text().catch(()=>""); throw new Error("anthropic_"+res.status+(t?": "+t.slice(0,150):"")); }
     data = await res.json();
-  } catch (e) { return json({ error:"recommend_failed", detail:String(e?.message) }, 502, origin); }
+  } catch {
+    console.warn("Template recommendation provider unavailable");
+    return fallback();
+  }
   const text = (data.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("");
   let parsed;
-  try { parsed = extractJson(text); } catch { return json({ error:"bad_model_output" }, 502, origin); }
+  try { parsed = extractJson(text); } catch { return fallback(); }
   const validIds = new Set(TEMPLATE_CATALOGUE.map(t=>t.id));
   const templateId = validIds.has(parsed.template_id) ? parsed.template_id : "bold-retail";
   const confidence  = (typeof parsed.confidence==="number"&&parsed.confidence>=0&&parsed.confidence<=1) ? parsed.confidence : 0.5;

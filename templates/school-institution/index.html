@@ -483,12 +483,6 @@ ul{list-style:none}
     });
   }
 
-  function inj(id,h){var el=document.getElementById(id);if(el&&h)el.innerHTML=h;}
-  inj('siProgrammes', '<!--WCZ:si_programmes_json-->' ? JSON.parse(<!--WCZ:si_programmes_json-->) : '');
-  inj('siTeam', '<!--WCZ:si_team_json-->' ? JSON.parse(<!--WCZ:si_team_json-->) : '');
-  inj('siEvents', '<!--WCZ:si_events_json-->' ? JSON.parse(<!--WCZ:si_events_json-->) : '');
-  inj('siGallery', '<!--WCZ:si_gallery_json-->' ? JSON.parse(<!--WCZ:si_gallery_json-->) : '');
-  inj('siTestimonials', '<!--WCZ:si_testi_json-->' ? JSON.parse(<!--WCZ:si_testi_json-->) : '');
 
   // Shop category filters
   var filterBar = document.getElementById('shopFilters');
