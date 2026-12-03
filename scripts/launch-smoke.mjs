@@ -185,6 +185,15 @@ const checkOut = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10);
 const book = (path, body) => bookings.fetch(request(path, body), environment);
 const stay = { site_id: 'site', resource_id: 'room', start_date: roomDate, end_date: checkOut,
   customer_name: 'Test guest', customer_email: 'guest@example.test' };
+sqlite.exec(`
+  INSERT INTO owners(id,phone,is_demo) VALUES('salon-demo-owner','email-only:salon-demo-owner',1);
+  INSERT INTO sites(id,owner_id,site_name,draft_subdomain,status) VALUES('salon-demo','salon-demo-owner','Sample Salon','demo-salon','published');
+  INSERT INTO resources(id,site_id,name,created_at) VALUES('salon-demo-staff','salon-demo','Demo stylist',unixepoch());
+`);
+const demoRoster = await book('/resources?site_id=salon-demo');
+assert.equal(demoRoster.status, 200);
+assert.equal((await demoRoster.json()).resources[0].id, 'salon-demo-staff');
+assert.equal((await book('/resources?site_id=other-site')).status, 402);
 const roomReservation = await book('/bookings', stay);
 assert.equal(roomReservation.status, 201);
 const roomBooking = await roomReservation.json();

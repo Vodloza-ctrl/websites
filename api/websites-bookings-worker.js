@@ -809,7 +809,7 @@ async function getResourceSiteId(DB, resourceId) {
 
 // Public: storefront needs resource names to render booking UI.
 async function listResourcesPublic(DB, siteId) {
-  await requireBookingsAddon(DB, siteId, "basic");
+  if (!await isBookingsDemo(DB, siteId)) await requireBookingsAddon(DB, siteId, "basic");
   const rows = await DB.prepare(
     `SELECT id, name FROM resources WHERE site_id = ? AND active = 1 ORDER BY created_at ASC`
   ).bind(siteId).all();
