@@ -1201,7 +1201,7 @@ async function availabilityHandler(DB, url) {
   }
   const siteId = await getResourceSiteId(DB, resourceId);
   if (!siteId) return err("resource not found", 404);
-  await requireBookingsAddon(DB, siteId, "basic");
+  if (!await isBookingsDemo(DB, siteId)) await requireBookingsAddon(DB, siteId, "basic");
   const booked = await getBookedRanges(DB, resourceId, from, to);
   return json({ resource_id: resourceId, booked_ranges: booked });
 }
@@ -1265,7 +1265,8 @@ async function createBooking(DB, env, body) {
   // Gate before touching resources/bookings at all -- a lapsed or
   // never-purchased bookings addon must not be able to take a live
   // booking, regardless of whether the resource itself is valid.
-  await requireBookingsAddon(DB, siteId, "basic");
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
 
   // 'whatsapp' = created via the ManyChat handoff flow, 'web' = the
   // original in-page calendar form. Anything else falls back to 'web'
@@ -1276,6 +1277,8 @@ async function createBooking(DB, env, body) {
   const resource = await DB.prepare(`SELECT id FROM resources WHERE id = ? AND site_id = ? AND active = 1`)
     .bind(resourceId, siteId).first();
   if (!resource) return err("resource not found or inactive", 404);
+
+  if (demo) return json({ booking: { status: "demo", start_date: startDate, end_date: endDate }, demo: true }, 200);
 
   const { id, inserted } = await insertBookingAtomic(DB, {
     siteId: siteId, resourceId: resourceId, startDate: startDate, endDate: endDate,
@@ -1469,14 +1472,28 @@ async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
 // Deliberately never mixes the two in one response -- a shared-catalog
 // browse should never show a specific operator's owned pricing mixed in,
 // and an operator's profile should never show services that aren't theirs.
-async function listServicesPublic(DB, siteId, resourceId) {
-  await requireBookingsAddon(DB, siteId, "basic");
-  const sql = resourceId
-    ? `SELECT id, resource_id, name, duration_min, price, staff_mode, commitment_level, deposit_amount, deposit_percent FROM booking_services WHERE site_id = ? AND resource_id = ? AND active = 1 ORDER BY created_at ASC`
-    : `SELECT id, resource_id, name, duration_min, price, staff_mode, commitment_level, deposit_amount, deposit_percent FROM booking_services WHERE site_id = ? AND resource_id IS NULL AND active = 1 ORDER BY created_at ASC`;
-  const stmt = resourceId ? DB.prepare(sql).bind(siteId, resourceId) : DB.prepare(sql).bind(siteId);
-  const rows = await stmt.all();
-  return json({ services: rows.results || [] });
+async function isBookingsDemo(DB, siteId) {
+  const demo = await DB.prepare(
+    `SELECT 1 FROM sites s JOIN owners o ON o.id=s.owner_id
+      WHERE s.id=? AND s.status='published' AND o.is_demo=1
+        AND s.draft_subdomain IN ('demo-salon','demo-lodge')`
+  ).bind(siteId).first();
+  return !!demo;
+}
+
+async function listServicesPublic(DB, siteId, resourceId, includeStaff) {
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
+  const columns = `b.id, b.resource_id, b.name, b.duration_min, b.price, b.staff_mode, b.commitment_level,
+    b.deposit_amount, b.deposit_percent, r.name AS staff_name`;
+  const base = `SELECT ${columns} FROM booking_services b LEFT JOIN resources r ON r.id=b.resource_id
+     WHERE b.site_id=? AND b.active=1 AND (b.resource_id IS NULL OR r.active=1)`;
+  const order = " ORDER BY b.created_at ASC";
+  const rows = resourceId
+    ? await DB.prepare(base + " AND b.resource_id=?" + order).bind(siteId, resourceId).all()
+    : await DB.prepare(base + (includeStaff ? "" : " AND b.resource_id IS NULL") + order).bind(siteId).all();
+  const services = demo ? rows.results.map(row => ({ ...row, commitment_level: "none" })) : rows.results;
+  return json({ services, demo });
 }
 
 const STAFF_MODES = ["any", "choose"];
@@ -1706,7 +1723,7 @@ async function availableSlotsHandler(DB, url) {
 
   const siteId = resourceId ? await getResourceSiteId(DB, resourceId) : siteIdParam;
   if (!siteId) return err("resource not found", 404);
-  await requireBookingsAddon(DB, siteId, "basic");
+  if (!await isBookingsDemo(DB, siteId)) await requireBookingsAddon(DB, siteId, "basic");
 
   const service = await DB.prepare(`SELECT id, site_id, duration_min, staff_mode, resource_id, active FROM booking_services WHERE id = ?`)
     .bind(serviceId).first();
@@ -1902,7 +1919,8 @@ async function createSlotBooking(DB, env, body) {
     return err("site_id, service_id, date (YYYY-MM-DD), start_time (HH:MM) required");
   }
 
-  await requireBookingsAddon(DB, siteId, "basic");
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
 
   if (!await DB.prepare("SELECT 1 FROM sites WHERE id=? AND status IN ('published','grace')").bind(siteId).first()) {
     return err("This site is not accepting bookings.", 409);
@@ -1926,6 +1944,7 @@ async function createSlotBooking(DB, env, body) {
     return err("Choose an available time within opening hours.", 409);
   }
 
+  if (demo) return json({ booking: { status: "demo", date, start_time: startTime }, demo: true }, 200);
   const commitmentLevel = service.commitment_level || "none";
   let depositAmount = null;
 
@@ -2448,7 +2467,7 @@ export default {
         const siteId = url.searchParams.get("site_id");
         if (!siteId) return err("site_id required");
         const resourceId = url.searchParams.get("resource_id") || null;
-        return await listServicesPublic(DB, siteId, resourceId);
+        return await listServicesPublic(DB, siteId, resourceId, url.searchParams.get("include_staff") === "1");
       }
       if (path === "/available-slots" && method === "GET") {
         return await availableSlotsHandler(DB, url);

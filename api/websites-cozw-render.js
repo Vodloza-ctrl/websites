@@ -7472,20 +7472,20 @@ function renderServiceBrowseStep(){
   // first render of the browse list already shows the right symbol, rather
   // than USD flashing before a re-render.
   ensureCurrency(function(){
-  fetch(WCZ_SB_API + '/services?site_id=' + encodeURIComponent(WCZ_SB_SITE_ID))
-    .then(function(r){ return r.json(); })
+  fetch(WCZ_SB_API + '/services?include_staff=1&site_id=' + encodeURIComponent(WCZ_SB_SITE_ID))
+    .then(function(r){ if (!r.ok) throw new Error("Could not load services"); return r.json(); })
     .then(function(data){
       var services = (data && data.services) ? data.services : [];
       if (!services.length) {
         body.innerHTML = '<div class="wcz-sb-empty">No bookable services yet \\u2014 please contact us directly.</div>';
         return;
       }
-      var html = '<div class="wcz-sb-crumb">Choose a service</div><div class="wcz-sb-grid">';
+      var html = '<div class="wcz-sb-crumb">' + (data.demo ? 'Try an appointment · Demo' : 'Choose a service') + '</div><div class="wcz-sb-grid">';
       services.forEach(function(s){
         var priceLabel = s.price ? ' \\u00b7 ' + s.price : '';
         var depositLabel = depositLabelFor({ commitmentLevel: s.commitment_level, depositAmount: s.deposit_amount, depositPercent: s.deposit_percent, price: s.price });
-        html += '<div class="wcz-sb-svc-card" data-sid="' + s.id + '" data-sname="' + s.name + '" data-sdur="' + s.duration_min + '" data-sprice="' + (s.price || '') + '" data-smode="' + s.staff_mode + '" data-scommit="' + (s.commitment_level || 'none') + '" data-sdepamt="' + (s.deposit_amount || '') + '" data-sdeppct="' + (s.deposit_percent || '') + '">' +
-          '<div><div class="wcz-sb-svc-name">' + s.name + '</div><div class="wcz-sb-svc-meta">' + s.duration_min + ' min' + priceLabel + (depositLabel ? ' \\u00b7 ' + depositLabel : '') + '</div></div>' +
+        html += '<div class="wcz-sb-svc-card" data-sid="' + h(s.id) + '" data-staff="' + h(s.resource_id || '') + '" data-sname="' + h(s.name) + '" data-sdur="' + s.duration_min + '" data-sprice="' + (s.price || '') + '" data-smode="' + s.staff_mode + '" data-scommit="' + (s.commitment_level || 'none') + '" data-sdepamt="' + (s.deposit_amount || '') + '" data-sdeppct="' + (s.deposit_percent || '') + '">' +
+          '<div><div class="wcz-sb-svc-name">' + h(s.name) + '</div><div class="wcz-sb-svc-meta">' + (s.staff_name ? h(s.staff_name) + ' · ' : '') + s.duration_min + ' min' + priceLabel + (depositLabel ? ' \\u00b7 ' + depositLabel : '') + '</div></div>' +
           '</div>';
       });
       html += '</div>';
@@ -7494,6 +7494,7 @@ function renderServiceBrowseStep(){
         card.addEventListener('click', function(){
           sb.service = {
             id: card.getAttribute('data-sid'),
+            staffId: card.getAttribute('data-staff'),
             name: card.getAttribute('data-sname'),
             durationMin: parseInt(card.getAttribute('data-sdur'), 10) || 30,
             price: card.getAttribute('data-sprice') || '',
@@ -7524,6 +7525,11 @@ function closeBooking(){
 function resolveStaffStep(){
   var body = document.getElementById('wcz-sb-body');
   body.innerHTML = '<div class="wcz-sb-loading">Loading\\u2026</div>';
+  if (sb.service.staffId) {
+    sb.resourceId = sb.service.staffId;
+    renderDateStep();
+    return;
+  }
   if (sb.service.staffMode === 'any') {
     sb.resourceId = null;
     renderDateStep();
@@ -7726,7 +7732,7 @@ function submitBooking(){
       renderPayWaitStep(res.data.payment.reference, phone);
       return;
     }
-    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = 'Request sent. The business will contact you to confirm.'; }
+    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = res.data.demo ? 'Demo complete. No booking was saved or charged.' : 'Request sent. The business will contact you to confirm.'; }
     submitBtn.textContent = 'Requested \\u2713';
   }).catch(function(){
     if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'Network error \\u2014 please try again.'; }
