@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { Script } from 'node:vm';
 
@@ -8,7 +9,18 @@ import auth from '../api/websites-cozw-auth.js';
 import bookings from '../api/websites-bookings-worker.js';
 import commerce from '../api/websites-commerce-sdk-worker.js';
 import orders from '../api/websites-orders-worker.js';
-import payments from '../api/websites-cozw-payments.js';
+import renewal from '../api/websites-cozw-renewal-cron.js';
+
+const runtime = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') {
+      return { url: 'data:text/javascript,export class WorkerEntrypoint {constructor(ctx, env) {this.env = env}}', shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { default: payments, PaymentReconciler } = await import('../api/websites-cozw-payments.js');
+runtime.deregister();
 
 const sqlite = new DatabaseSync(':memory:');
 const baseline = await readFile(new URL('../api/schema.sql', import.meta.url), 'utf8');
@@ -226,4 +238,20 @@ for (const value of Object.values(await storefront.json())) {
   if (typeof value !== 'string') continue;
   for (const script of value.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Script(script[1]);
 }
+const abandonedCheckout = await pay('/store/checkout', {
+  ...checkout, customer_phone: '0772999000', checkout_key: 'fixture-cron-cancelled-cart',
+});
+assert.equal(abandonedCheckout.status, 200);
+const { reference: missedReference } = await abandonedCheckout.json();
+sqlite.prepare("UPDATE payments SET created_at=unixepoch()-360 WHERE reference=?").run(missedReference);
+provider.get(missedReference).status = 'Cancelled';
+const reconciler = new PaymentReconciler({}, environment);
+const waiters = [];
+await renewal.scheduled({ cron: '*/15 * * * *', scheduledTime: Date.parse('2030-01-01T01:15:00Z') },
+  { ...environment, PAYMENTS_MAINTENANCE: reconciler }, { waitUntil: work => waiters.push(work) });
+assert.equal(waiters.length, 1, 'Quarter-hour checks must not repeat daily renewal tasks');
+await Promise.all(waiters);
+assert.equal(sqlite.prepare("SELECT status FROM payments WHERE reference=?").get(missedReference).status, 'cancelled');
+assert.equal(sqlite.prepare("SELECT stock FROM products WHERE id='one'").get().stock, 1);
+
 console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlaps and deposits, appointment deposit and ledger.');

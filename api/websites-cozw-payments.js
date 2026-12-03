@@ -143,6 +143,8 @@
  *           Cloudflare "Encrypt" secret — never a plain var, never logged)
  */
 
+import { WorkerEntrypoint } from "cloudflare:workers";
+
 const PAYNOW_INITIATE_URL = "https://www.paynow.co.zw/interface/initiatetransaction";
 const PAYNOW_REMOTE_URL = "https://www.paynow.co.zw/interface/remotetransaction";
 const YEAR_SECONDS = 365 * 24 * 60 * 60;
@@ -254,6 +256,12 @@ export default {
   },
 };
 
+export class PaymentReconciler extends WorkerEntrypoint {
+  async reconcile() {
+    return reconcilePendingPayments(this.env);
+  }
+}
+
 async function reconcilePendingPayments(env) {
   const { results } = await env.DB.prepare(
     `SELECT reference, id, booking_id, site_id, poll_url, integration, currency, amount, purpose, status, kind,
@@ -268,6 +276,7 @@ async function reconcilePendingPayments(env) {
       console.warn("Pending payment could not be reconciled", payment.kind);
     }
   }
+  return { checked: results.length };
 }
 
 /* ========================================================================= *
