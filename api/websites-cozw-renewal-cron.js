@@ -94,11 +94,24 @@ const ADDON_DISPLAY_NAME = {
 export default {
   // ── Cron trigger ─────────────────────────────────────────────────────────
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      runRenewalSweep(env, { trigger: "cron" }).catch((err) => {
-        console.error("renewal sweep failed:", err?.stack || err);
-      })
-    );
+    if (env.PAYMENTS_MAINTENANCE) {
+      ctx.waitUntil(
+        Promise.resolve().then(async () => {
+          const { checked } = await env.PAYMENTS_MAINTENANCE.reconcile();
+          if (checked) console.log("Checked pending payments:", checked);
+        }).catch((err) => console.error("payment reconciliation failed:", err?.name))
+      );
+    }
+
+    const scheduled = new Date(event.scheduledTime);
+    const dailyRenewal = scheduled.getUTCHours() === 2 && scheduled.getUTCMinutes() === 0;
+    if (event.cron === "0 2 * * *" || dailyRenewal) {
+      ctx.waitUntil(
+        runRenewalSweep(env, { trigger: "cron" }).catch((err) => {
+          console.error("renewal sweep failed:", err?.stack || err);
+        })
+      );
+    }
   },
 
   // ── Manual trigger for testing ────────────────────────────────────────────
