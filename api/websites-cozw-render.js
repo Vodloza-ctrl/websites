@@ -130,6 +130,21 @@ async function handleRequest(request, env) {
     return handleLivePreview(request, env);
   }
 
+  if (url.pathname === '/api/store/whatsapp-orders' && request.method === 'POST') {
+    if (!env.ORDERS_WORKER) return new Response(null, { status: 503 });
+    const tenant = host.endsWith('.websites.co.zw')
+      ? await getSiteBySlug(env.DB, host.split('.')[0]) : await getSiteByDomain(env.DB, host);
+    const body = await request.json().catch(() => null);
+    if (!tenant || body?.site_id !== tenant.id || !['published', 'grace'].includes(tenant.status)) {
+      return new Response(null, { status: 404 });
+    }
+    return env.ORDERS_WORKER.fetch(new Request('https://internal/api/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ site_id: tenant.id, items: body.items }),
+    }));
+  }
+
   if (url.pathname === '/api/reviews/submit') {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -1450,7 +1465,7 @@ async function checkStorePaymentsEnabled(env, siteId) {
     if (sub.billing_exempt) return true;
     if (sub.status !== 'active') return false;
     const now = Math.floor(Date.now() / 1000);
-    if (sub.current_period_end !== null && sub.current_period_end < now) return false;
+    if (!sub.current_period_end || Number(sub.current_period_end) <= now) return false;
     return true;
   } catch (err) {
     console.error('Store Payments check failed, failing closed:', err);
@@ -7145,6 +7160,7 @@ function updateSummary(){
     sum.innerHTML = '<strong>'+bookState.selStart+'</strong> \u2192 <strong>'+bookState.selEnd+'</strong> \u00b7 ' + nights + ' night' + (nights===1?'':'s');
     sum.classList.add('show');
     form.classList.add('show');
+    refreshRoomQuote(false);
   } else if (bookState.selStart) {
     sum.innerHTML = 'Check-in: <strong>'+bookState.selStart+'</strong> \u2014 now pick a check-out date';
     sum.classList.add('show');
@@ -7153,6 +7169,63 @@ function updateSummary(){
     sum.classList.remove('show');
     form.classList.remove('show');
   }
+}
+
+function refreshRoomQuote(force) {
+  var quoteKey = [bookState.resourceId, bookState.selStart, bookState.selEnd].join(':');
+  var summary = document.getElementById('wcz-book-summary');
+  var button = document.getElementById('wcz-book-submit');
+  if (!force && bookState.quoteKey === quoteKey && bookState.quote) {
+    appendRoomQuote(summary, bookState.quote);
+    return;
+  }
+  bookState.quoteKey = quoteKey;
+  bookState.quote = null;
+  if (button) button.disabled = true;
+  var query = new URLSearchParams({ site_id: WCZ_BOOK_SITE_ID, resource_id: bookState.resourceId,
+    start_date: bookState.selStart, end_date: bookState.selEnd });
+  fetch(WCZ_BOOK_API + '/bookings/room-quote?' + query.toString())
+    .then(async function(response) {
+      var quote = await response.json();
+      if (bookState.quoteKey !== quoteKey || !bookState.selEnd) return;
+      if (!response.ok) throw new Error(quote.error || 'Could not quote those dates.');
+      bookState.quote = quote;
+      appendRoomQuote(summary, quote);
+      if (button) { button.disabled = false; button.textContent = quote.deposit_amount ? 'Pay deposit with EcoCash' : 'Request booking'; }
+    })
+    .catch(function(error) {
+      if (bookState.quoteKey === quoteKey && summary) summary.append(' · ' + error.message);
+    });
+}
+
+function appendRoomQuote(summary, quote) {
+  if (!summary) return;
+  if (quote.total != null) summary.append(' · ' + quote.currency + ' ' + Number(quote.total).toFixed(2) + ' total');
+  if (quote.deposit_amount) summary.append(' · ' + quote.currency + ' ' + Number(quote.deposit_amount).toFixed(2) + ' deposit');
+}
+
+function pollRoomPayment(reference, attempt) {
+  var message = document.getElementById('wcz-book-msg');
+  if (!message || bookState.paymentReference !== reference) return;
+  if (attempt >= 35) {
+    message.textContent = 'Payment is still pending. Contact the property with reference ' + reference + ' for help.';
+    return;
+  }
+  fetch(WCZ_BOOK_API + '/bookings/deposit-status?ref=' + encodeURIComponent(reference))
+    .then(function(response) { return response.json(); })
+    .then(function(data) {
+      if (data.status === 'paid') {
+        message.className = 'wcz-book-msg ok show';
+        message.textContent = data.booking_status === 'cancelled'
+          ? 'Payment arrived after the hold expired. Contact the property with reference ' + reference + '.'
+          : 'Deposit received. The property will confirm your booking request.';
+      } else if (['failed','cancelled'].includes(data.status)) {
+        message.className = 'wcz-book-msg err show';
+        message.textContent = 'Payment was not completed. Choose your dates to try again.';
+      } else {
+        setTimeout(function() { pollRoomPayment(reference, attempt + 1); }, 3000);
+      }
+    }).catch(function() { setTimeout(function() { pollRoomPayment(reference, attempt + 1); }, 3000); });
 }
 
 function handleDayClick(dateStr){
@@ -7178,6 +7251,7 @@ function handleDayClick(dateStr){
 }
 
 function submitBooking(){
+  if (!bookState.quote) return;
   var nameEl = document.getElementById('wcz-book-name');
   var phoneEl = document.getElementById('wcz-book-phone');
   var msg = document.getElementById('wcz-book-msg');
@@ -7200,7 +7274,7 @@ function submitBooking(){
       start_date: bookState.selStart,
       end_date: bookState.selEnd,
       customer_name: name,
-      customer_phone: phone
+      customer_phone: phone, expected_deposit: bookState.quote.deposit_amount, expected_currency: bookState.quote.currency
     })
   }).then(function(r){
     return r.json().then(function(data){ return { ok: r.ok, status: r.status, data: data }; });
@@ -7217,7 +7291,21 @@ function submitBooking(){
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Request booking'; }
       return;
     }
+    if (res.data.payment && res.data.payment.reference) {
+      bookState.paymentReference = res.data.payment.reference;
+      if (msg) { msg.className='wcz-book-msg ok show'; msg.textContent='Approve the EcoCash prompt on your phone.'; }
+      pollRoomPayment(bookState.paymentReference, 0);
+      return;
+    }
     if (msg) { msg.className='wcz-book-msg ok show'; msg.textContent='Request sent! We will confirm your booking shortly \u2014 keep an eye on WhatsApp.'; }
+    if (msg && res.data.demo) msg.textContent = 'Demo complete. No booking was saved or charged.';
+    if (msg && res.data.manage_path && res.data.manage_path.startsWith('/manage-booking?')) {
+      var manage = document.createElement('a');
+      manage.href = WCZ_BOOK_API + res.data.manage_path;
+      manage.textContent = 'Manage this booking';
+      msg.append(' ', manage);
+    }
+    if (res.data.demo) { if (submitBtn) submitBtn.disabled = false; return; }
     if (submitBtn) { submitBtn.textContent = 'Requested \u2713'; }
     var range = bookState.cache[bookState.resourceId] || [];
     range.push({ start_date: bookState.selStart, end_date: bookState.selEnd });
@@ -7457,20 +7545,20 @@ function renderServiceBrowseStep(){
   // first render of the browse list already shows the right symbol, rather
   // than USD flashing before a re-render.
   ensureCurrency(function(){
-  fetch(WCZ_SB_API + '/services?site_id=' + encodeURIComponent(WCZ_SB_SITE_ID))
-    .then(function(r){ return r.json(); })
+  fetch(WCZ_SB_API + '/services?include_staff=1&site_id=' + encodeURIComponent(WCZ_SB_SITE_ID))
+    .then(function(r){ if (!r.ok) throw new Error("Could not load services"); return r.json(); })
     .then(function(data){
       var services = (data && data.services) ? data.services : [];
       if (!services.length) {
         body.innerHTML = '<div class="wcz-sb-empty">No bookable services yet \\u2014 please contact us directly.</div>';
         return;
       }
-      var html = '<div class="wcz-sb-crumb">Choose a service</div><div class="wcz-sb-grid">';
+      var html = '<div class="wcz-sb-crumb">' + (data.demo ? 'Try an appointment · Demo' : 'Choose a service') + '</div><div class="wcz-sb-grid">';
       services.forEach(function(s){
         var priceLabel = s.price ? ' \\u00b7 ' + s.price : '';
         var depositLabel = depositLabelFor({ commitmentLevel: s.commitment_level, depositAmount: s.deposit_amount, depositPercent: s.deposit_percent, price: s.price });
-        html += '<div class="wcz-sb-svc-card" data-sid="' + s.id + '" data-sname="' + s.name + '" data-sdur="' + s.duration_min + '" data-sprice="' + (s.price || '') + '" data-smode="' + s.staff_mode + '" data-scommit="' + (s.commitment_level || 'none') + '" data-sdepamt="' + (s.deposit_amount || '') + '" data-sdeppct="' + (s.deposit_percent || '') + '">' +
-          '<div><div class="wcz-sb-svc-name">' + s.name + '</div><div class="wcz-sb-svc-meta">' + s.duration_min + ' min' + priceLabel + (depositLabel ? ' \\u00b7 ' + depositLabel : '') + '</div></div>' +
+        html += '<div class="wcz-sb-svc-card" data-sid="' + h(s.id) + '" data-staff="' + h(s.resource_id || '') + '" data-sname="' + h(s.name) + '" data-sdur="' + s.duration_min + '" data-sprice="' + (s.price || '') + '" data-smode="' + s.staff_mode + '" data-scommit="' + (s.commitment_level || 'none') + '" data-sdepamt="' + (s.deposit_amount || '') + '" data-sdeppct="' + (s.deposit_percent || '') + '">' +
+          '<div><div class="wcz-sb-svc-name">' + h(s.name) + '</div><div class="wcz-sb-svc-meta">' + (s.staff_name ? h(s.staff_name) + ' · ' : '') + s.duration_min + ' min' + priceLabel + (depositLabel ? ' \\u00b7 ' + depositLabel : '') + '</div></div>' +
           '</div>';
       });
       html += '</div>';
@@ -7479,6 +7567,7 @@ function renderServiceBrowseStep(){
         card.addEventListener('click', function(){
           sb.service = {
             id: card.getAttribute('data-sid'),
+            staffId: card.getAttribute('data-staff'),
             name: card.getAttribute('data-sname'),
             durationMin: parseInt(card.getAttribute('data-sdur'), 10) || 30,
             price: card.getAttribute('data-sprice') || '',
@@ -7509,6 +7598,11 @@ function closeBooking(){
 function resolveStaffStep(){
   var body = document.getElementById('wcz-sb-body');
   body.innerHTML = '<div class="wcz-sb-loading">Loading\\u2026</div>';
+  if (sb.service.staffId) {
+    sb.resourceId = sb.service.staffId;
+    renderDateStep();
+    return;
+  }
   if (sb.service.staffMode === 'any') {
     sb.resourceId = null;
     renderDateStep();
@@ -7621,12 +7715,12 @@ function renderConfirmStep(){
   var submitLabel = depositLabel ? 'Continue to payment' : 'Request booking';
   body.innerHTML =
     '<button type="button" class="wcz-sb-back" id="wcz-sb-back-2">&#8249; Back</button>' +
-    '<div class="wcz-sb-summary"><strong>' + sb.service.name + '</strong><br>With ' + withWhom + '<br>' + sb.date + ' at ' + sb.time + '</div>' +
+    '<div class="wcz-sb-summary"><strong>' + h(sb.service.name) + '</strong><br>With ' + h(withWhom) + '<br>' + sb.date + ' at ' + sb.time + '</div>' +
     (depositLabel ? '<div class="wcz-sb-deposit-badge">' + depositLabel + '</div>' : '') +
     '<div class="wcz-sb-form">' +
       '<input type="text" id="wcz-sb-name" placeholder="Your full name" maxlength="80">' +
       '<input type="tel" id="wcz-sb-phone" placeholder="' + (depositLabel ? 'EcoCash / WhatsApp number' : 'WhatsApp / phone number') + '" maxlength="30">' +
-      (depositLabel ? '<input type="email" id="wcz-sb-email" placeholder="Email (for your payment receipt)" maxlength="120">' : '') +
+      '<input type="email" id="wcz-sb-email" placeholder="' + (depositLabel ? 'Email for your payment receipt' : 'Email for confirmation (optional)') + '" maxlength="120">' +
       '<button type="button" class="wcz-sb-submit" id="wcz-sb-submit">' + submitLabel + '</button>' +
     '</div>' +
     '<div class="wcz-sb-msg" id="wcz-sb-msg"></div>';
@@ -7680,7 +7774,7 @@ function submitBooking(){
     return r.json().then(function(data){ return { ok: r.ok, status: r.status, data: data }; });
   }).then(function(res){
     if (!res.ok) {
-      if (res.status === 409) {
+      if (res.status === 409 && res.data && res.data.error === 'that time slot is no longer available') {
         if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'That time was just taken \\u2014 pick another.'; }
         sb.time = null;
         renderDateStep();
@@ -7711,7 +7805,13 @@ function submitBooking(){
       renderPayWaitStep(res.data.payment.reference, phone);
       return;
     }
-    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = 'Request sent! We will confirm shortly on WhatsApp.'; }
+    if (msg) { msg.className = 'wcz-sb-msg ok show'; msg.textContent = res.data.demo ? 'Demo complete. No booking was saved or charged.' : 'Request sent. The business will contact you to confirm.'; }
+    if (msg && res.data.manage_path && res.data.manage_path.startsWith('/manage-booking?')) {
+      var manage = document.createElement('a');
+      manage.href = WCZ_SB_API + res.data.manage_path;
+      manage.textContent = 'Manage this booking';
+      msg.append(' ', manage);
+    }
     submitBtn.textContent = 'Requested \\u2713';
   }).catch(function(){
     if (msg) { msg.className = 'wcz-sb-msg err show'; msg.textContent = 'Network error \\u2014 please try again.'; }
@@ -7745,7 +7845,9 @@ function pollPaymentStatus(reference, manual){
       var status = data && data.status;
       if (status === 'paid') {
         if (sbPollTimer) { clearInterval(sbPollTimer); sbPollTimer = null; }
-        showPayResult(true, 'Payment confirmed! Your booking is in \\u2014 we will confirm shortly on WhatsApp.');
+        showPayResult(true, data.booking_status === 'cancelled' || data.booking_status === 'declined'
+          ? 'Payment received after the booking closed. Contact the business with reference ' + reference + ' to resolve it.'
+          : 'Payment received. The business will review and confirm your request.');
         return;
       }
       if (status === 'cancelled' || status === 'failed') {
@@ -7780,7 +7882,7 @@ function showPayResult(ok, text){
   var body = document.getElementById('wcz-sb-body');
   body.innerHTML =
     '<div class="wcz-sb-pay-wait">' +
-      '<h4>' + (ok ? '\\u2705 Booked' : '\\u26a0\\ufe0f Payment not completed') + '</h4>' +
+      '<h4>' + (ok ? 'Payment received' : '\\u26a0\\ufe0f Payment not completed') + '</h4>' +
       '<p>' + h(text) + '</p>' +
     '</div>';
 }
@@ -8431,3 +8533,4 @@ function buildHospHoursHtml(hours) {
     const time = slot.closed ? 'Closed' : `${slot.open || '?'} - ${slot.close || '?'}`;
     return `<div class="hours-row${isToday ? ' today' : ''}"><span class="hours-day">${labels[d]}${isToday ? '<span class="today-pill">Today</span>' : ''}</span><span class="hours-time">${esc(time)}</span></div>`;
   }).filter(Boolean).join('');
+}

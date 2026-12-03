@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { Script } from 'node:vm';
+
+import auth from '../api/websites-cozw-auth.js';
+import bookings from '../api/websites-bookings-worker.js';
+import commerce from '../api/websites-commerce-sdk-worker.js';
+import orders from '../api/websites-orders-worker.js';
+import payments from '../api/websites-cozw-payments.js';
+
+const sqlite = new DatabaseSync(':memory:');
+const baseline = await readFile(new URL('../api/schema.sql', import.meta.url), 'utf8');
+sqlite.exec(baseline);
+sqlite.exec(baseline);
+sqlite.exec(await readFile(new URL('../api/migrations/001_launch_transactions.sql', import.meta.url), 'utf8'));
+
+const db = {
+  prepare(sql) {
+    const build = (args) => {
+      let numbered = false;
+      const values = [];
+      const statement = sqlite.prepare(sql.replace(/\?(\d+)/g, (_, index) => {
+        numbered = true;
+        values.push(args[Number(index) - 1]);
+        return '?';
+      }));
+      return { statement, values: numbered ? values : args };
+    };
+    const bind = (...args) => ({
+      first: async () => { const { statement, values } = build(args); return statement.get(...values) || null; },
+      all: async () => { const { statement, values } = build(args); return { results: statement.all(...values) }; },
+      run: async () => { const { statement, values } = build(args); return { success: true, meta: { changes: statement.run(...values).changes } }; },
+    });
+    return { bind, ...bind() };
+  },
+  async batch(statements) {
+    sqlite.exec('BEGIN');
+    try {
+      const result = [];
+      for (const statement of statements) result.push(await statement.run());
+      sqlite.exec('COMMIT');
+      return result;
+    } catch (error) {
+      sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  },
+};
+const key = Buffer.alloc(32, 1).toString('base64');
+const providerKey = 'fixture-merchant-signing-key';
+const ownerToken = 'a'.repeat(96);
+const otherToken = 'b'.repeat(96);
+const headers = { authorization: 'Bearer ' + ownerToken };
+const merchantKey = await webcrypto.subtle.importKey('raw', Buffer.from(key, 'base64'), 'AES-GCM', false, ['encrypt']);
+async function encrypt(value) {
+  const iv = webcrypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, merchantKey, Buffer.from(value));
+  return [Buffer.from(ciphertext).toString('base64'), Buffer.from(iv).toString('base64')];
+}
+const merchant = [...await encrypt('fixture-merchant'), ...await encrypt(providerKey)];
+sqlite.exec(`
+  INSERT INTO owners(id,phone,email) VALUES('owner','email-only:owner','merchant@example.test'),('other','email-only:other','other@example.test');
+  INSERT INTO sites(id,owner_id,site_name,status,plan,content) VALUES
+    ('site','owner','Test Store','published','starter','{}'),('other-site','other','Other','published','starter','{}');
+  INSERT INTO sessions(token,owner_id,created_at,expires_at)
+    VALUES('${ownerToken}','owner',unixepoch(),unixepoch()+3600),('${otherToken}','other',unixepoch(),unixepoch()+3600);
+  INSERT INTO store_payments_subscriptions(site_id,status,current_period_end) VALUES ('site','active',unixepoch()+1200);
+  INSERT INTO addons(id,site_id,addon_type,status,price_usd,billing_cycle,tier,created_at,updated_at)
+    VALUES ('wa','site','whatsapp_store','active',0,'monthly',NULL,'now','now'),('book','site','bookings','active',25,'monthly','pro','now','now');
+  INSERT INTO products(id,site_id,name,base_price,stock) VALUES ('one','site','Only item',10,1);
+  INSERT INTO products(id,site_id,name,base_price,stock,product_type,digital_asset_key)
+    VALUES ('digital','site','Digital item',5,NULL,'digital','private/test.pdf');
+  INSERT INTO resources(id,site_id,name,created_at) VALUES ('staff','site','Staff',unixepoch()),('room','site','Room',unixepoch());
+  INSERT INTO booking_services(id,site_id,name,duration_min,active,created_at,staff_mode)
+    VALUES ('service','site','Consultation',30,1,unixepoch(),'any');
+  INSERT INTO booking_services(id,site_id,name,duration_min,price,active,created_at,staff_mode,commitment_level,deposit_amount)
+    VALUES ('deposit','site','Paid consultation',30,10,1,unixepoch(),'any','deposit',3);
+`);
+sqlite.prepare(`INSERT INTO merchant_credentials
+  (id,site_id,integration_id_ciphertext,integration_id_iv,integration_key_ciphertext,integration_key_iv,status,email,currency,created_at,updated_at)
+  VALUES ('merchant','site',?,?,?,?,'verified','merchant@example.test','USD',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).run(...merchant);
+
+const provider = new Map();
+globalThis.fetch = async (input, options) => {
+  const url = new URL(input);
+  assert.equal(url.hostname, 'www.paynow.co.zw');
+  if (url.pathname === '/interface/remotetransaction') {
+    const body = new URLSearchParams(options.body);
+    const reference = body.get('reference');
+    provider.set(reference, { amount: body.get('amount'), status: 'Awaiting Payment' });
+    return new Response(new URLSearchParams({
+      status: 'Ok', pollurl: 'https://www.paynow.co.zw/paynow/test/' + reference,
+    }).toString());
+  }
+  const reference = url.pathname.split('/').at(-1);
+  const transaction = provider.get(reference);
+  assert.ok(transaction);
+  const fields = new URLSearchParams({ reference, amount: transaction.amount, status: transaction.status });
+  const hash = createHash('sha512').update([...fields.values()].join('') + providerKey).digest('hex').toUpperCase();
+  fields.set('hash', hash);
+  return new Response(fields.toString());
+};
+
+const environment = {
+  DB: db,
+  MERCHANT_CREDENTIALS_MASTER_KEY: key,
+  INTERNAL_SHARED_SECRET: 'fixture-shared-secret',
+  PAYNOW_USD_ID: 'platform',
+  PAYNOW_USD_KEY: providerKey,
+  DIGITAL_ASSETS: {
+    head: async () => ({}),
+    get: async () => ({ body: 'download', writeHttpMetadata() {} }),
+  },
+};
+function request(path, body, extraHeaders = {}, method = body === undefined ? 'GET' : 'POST') {
+  return new Request('https://stage.example.test' + path, {
+    method,
+    headers: { ...extraHeaders, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+environment.PAYMENTS_WORKER = { fetch: input => payments.fetch(input, environment) };
+environment.BOOKINGS_WORKER = { fetch: (input, options) => bookings.fetch(new Request(input, options), environment) };
+environment.ORDERS_WORKER = { fetch: input => orders.fetch(input, environment) };
+const pay = (path, body, authHeaders) => payments.fetch(request(path, body, authHeaders), environment);
+
+assert.equal((await pay('/pricing')).status, 200);
+assert.equal((await pay('/merchant-credentials/status?site_id=site', undefined, headers)).status, 200);
+assert.equal((await pay('/merchant-credentials/status?site_id=site')).status, 401);
+assert.equal((await pay('/merchant-credentials/status?site_id=site', undefined, { authorization: 'Bearer ' + otherToken })).status, 404);
+const purchase = await pay('/store-payments/purchase', { site_id: 'site', phone: '0772000000' }, headers);
+assert.equal(purchase.status, 200);
+assert.equal(sqlite.prepare("SELECT status FROM store_payments_subscriptions WHERE site_id='site'").get().status, 'active');
+
+const checkout = { site_id: 'site', items: [{ product_id: 'one', qty: 1 }], customer_phone: '0772000001',
+  customer_name: 'Test customer', checkout_key: 'fixture-cart-identifier-1', shipping_address: 'Fixture address' };
+sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({
+  content: { store_fulfilment: { delivery_fee_usd: 2, pickup_enabled: true, pickup_instructions: 'Front desk' } },
+}));
+const quote = await (await pay('/store/quote', { site_id: 'site', items: checkout.items })).json();
+assert.equal(quote.total, 12);
+assert.equal(quote.delivery_fee, 2);
+assert.equal(quote.pickup_enabled, true);
+const pickup = await (await pay('/store/quote', { site_id: 'site', items: checkout.items, delivery_method: 'pickup' })).json();
+assert.equal(pickup.total, 10);
+const placed = await pay('/store/checkout', { ...checkout, expected_total: quote.total, expected_currency: quote.currency });
+assert.equal(placed.status, 200);
+const placedOrder = await placed.json();
+assert.equal((await (await pay('/store/checkout', checkout)).json()).reference, placedOrder.reference);
+assert.equal((await pay('/store/checkout', { ...checkout, customer_phone: '0772000002', checkout_key: 'fixture-cart-identifier-2' })).status, 409);
+assert.equal(sqlite.prepare("SELECT stock FROM products WHERE id='one'").get().stock, 0);
+provider.get(placedOrder.reference).status = 'Cancelled';
+assert.equal((await (await pay('/pay/status?ref=' + placedOrder.reference)).json()).status, 'cancelled');
+assert.equal(sqlite.prepare("SELECT status FROM orders WHERE id=?").get(placedOrder.order_id).status, 'payment_failed');
+assert.equal(sqlite.prepare("SELECT stock FROM products WHERE id='one'").get().stock, 1);
+
+const delivered = await (await pay('/store/checkout', {
+  ...checkout, items: [{ product_id: 'digital', qty: 1 }], checkout_key: 'fixture-cart-identifier-3', customer_email: 'buyer@example.test',
+})).json();
+assert.equal(delivered.status, 'pending');
+provider.get(delivered.reference).status = 'Paid';
+const paid = await (await pay('/pay/status?ref=' + delivered.reference)).json();
+assert.equal(paid.status, 'paid');
+assert.ok(paid.download_path);
+assert.equal(await (await pay(paid.download_path)).text(), 'download');
+assert.equal((await orders.fetch(request('/api/orders/' + delivered.order_id, { status: 'delivered' }, headers, 'PATCH'), environment)).status, 200);
+assert.equal(await (await pay(paid.download_path)).text(), 'download');
+
+const roomDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+const checkOut = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10);
+const book = (path, body) => bookings.fetch(request(path, body), environment);
+const stay = { site_id: 'site', resource_id: 'room', start_date: roomDate, end_date: checkOut,
+  customer_name: 'Test guest', customer_email: 'guest@example.test' };
+const roomReservation = await book('/bookings', stay);
+assert.equal(roomReservation.status, 201);
+const roomBooking = await roomReservation.json();
+assert.ok(roomBooking.manage_path);
+assert.equal((await bookings.fetch(request(roomBooking.manage_path), environment)).status, 200);
+assert.equal((await book('/bookings', stay)).status, 409);
+const cancelled = await bookings.fetch(new Request('https://stage.example.test/manage-booking', {
+  method: 'POST',
+  body: new URLSearchParams({ token: new URL(roomBooking.manage_path, 'https://stage.example.test').searchParams.get('token'), action: 'cancel' }),
+}), environment);
+assert.equal(cancelled.status, 200);
+assert.equal(sqlite.prepare("SELECT status FROM bookings WHERE id=?").get(roomBooking.booking.id).status,'cancelled');
+sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({
+  content: { rooms: [{ resource_id: 'room', booking_policy: { min_nights: 2, nightly_amount: 30, deposit_percent: 25 } }] },
+}));
+assert.equal((await book('/bookings', stay)).status, 409);
+const stayEnd = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10);
+const longerStay = { ...stay, end_date: stayEnd, customer_phone: '0772000004' };
+const roomQuote = await (await book('/bookings/room-quote?' + new URLSearchParams({
+  site_id: 'site', resource_id: 'room', start_date: roomDate, end_date: stayEnd,
+}).toString())).json();
+assert.equal(roomQuote.total, 60);
+assert.equal(roomQuote.deposit_amount, 15);
+const roomDeposit = await (await book('/bookings', {
+  ...longerStay, expected_deposit: roomQuote.deposit_amount, expected_currency: 'USD',
+})).json();
+assert.ok(roomDeposit.payment?.reference, JSON.stringify(roomDeposit));
+provider.get(roomDeposit.payment.reference).status = 'Paid';
+assert.equal((await (await pay('/pay/status?ref=' + roomDeposit.payment.reference)).json()).status, 'paid');
+assert.equal(sqlite.prepare("SELECT amount FROM booking_payments WHERE booking_id=?").get(roomDeposit.booking.id).amount, 15);
+const slot = { site_id: 'site', service_id: 'deposit', date: roomDate, start_time: '10:00',
+  customer_name: 'Test guest', customer_phone: '0772000003', customer_email: 'guest@example.test' };
+const held = await (await book('/bookings/slot', slot)).json();
+assert.equal(held.booking?.payment_status, 'pending', JSON.stringify(held));
+assert.equal(provider.get(held.payment.reference).amount, '3.00');
+provider.get(held.payment.reference).status = 'Paid';
+assert.equal((await (await pay('/pay/status?ref=' + held.payment.reference)).json()).status, 'paid');
+assert.equal(sqlite.prepare("SELECT amount FROM booking_payments WHERE booking_id=?").get(held.booking.id).amount, 3);
+await pay('/pay/status?ref=' + held.payment.reference);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM booking_payments WHERE booking_id=?").get(held.booking.id).n, 1);
+
+const list = await auth.fetch(request('/api/orders?site_id=site', undefined, headers), environment);
+assert.equal(list.status, 200);
+assert.equal((await list.json()).orders.length, 2);
+const storefront = await commerce.fetch(request('/commerce', {
+  products: [{ id: 'one', name: 'Product', price: '$10' }], templateId: 'boutique-fashion',
+  ctx: { siteId: 'site', waNum: '263772000001', storePaymentsEnabled: true },
+}));
+assert.equal(storefront.status, 200);
+for (const value of Object.values(await storefront.json())) {
+  if (typeof value !== 'string') continue;
+  for (const script of value.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Script(script[1]);
+}
+console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlaps and deposits, appointment deposit and ledger.');

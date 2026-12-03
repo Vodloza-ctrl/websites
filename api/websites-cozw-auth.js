@@ -299,6 +299,10 @@ export default {
     if (path === "/health")
       return respond({ ok: true, service: "websites-cozw-auth", version: "5.12" }, 200, origin);
 
+    if (path === "/internal/notifications/email" && method === "POST") {
+      return sendTransactionEmail(request, env);
+    }
+
     // ── Sitemap index -- one URL covering every published tenant site ────────
     // www.websites.co.zw is bound straight to the Pages project (static files,
     // no D1 access), so a dynamic domain-wide index can't live there. This
@@ -408,6 +412,19 @@ export default {
       const mPreviewTok = path.match(/^\/api\/sites\/([^/]+)\/preview-token$/);
       if (mPreviewTok && method === "GET")
         return await getPreviewToken(request, env, origin, mPreviewTok[1]);
+
+      if ((path === "/api/orders" && method === "GET")
+          || (/^\/api\/orders\/[a-zA-Z0-9_-]+$/.test(path) && method === "PATCH")) {
+        const token = resolveToken(request);
+        if (!token) return jsonResp({ error: "unauthorized" }, 401, origin);
+        if (!env.ORDERS_WORKER) return jsonResp({ error: "orders_unavailable" }, 503, origin);
+        const response = await env.ORDERS_WORKER.fetch(new Request("https://internal" + path + url.search, {
+          method,
+          headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+          body: method === "PATCH" ? await request.text() : undefined,
+        }));
+        return jsonResp(await response.json(), response.status, origin);
+      }
 
       // AI template recommendation
       if (path === "/api/recommend-template" && method === "POST")
@@ -1646,10 +1663,10 @@ function paymentsApiBase(env) {
   return (env.PAYMENTS_API_URL || "https://api.websites.co.zw").replace(/\/+$/, "");
 }
 
-async function delegateToPaymentsWorker(env, origin, siteId, currency, purpose, email, phone, domainData) {
+async function delegateToPaymentsWorker(request, env, origin, siteId, currency, purpose, email, phone, domainData) {
   const payload = {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + resolveToken(request) },
     body: JSON.stringify({
       site_id: siteId,
       currency,
@@ -1752,7 +1769,7 @@ async function publishSite(request, env, origin, id) {
     choices: domainData?.choices || null
   };
 
-  return delegateToPaymentsWorker(env, origin, id, currency, "publish", email, phone, paymentDomainData);
+  return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData);
 }
 
 // TRIAL_DAYS: the free trial window. Kept as one named constant since the
@@ -1906,7 +1923,7 @@ async function renewSite(request, env, origin, id) {
     "UPDATE owners SET email=?2 WHERE id=?1 AND (email IS NULL OR email='')"
   ).bind(ownerId, email).run().catch(() => {});
 
-  return delegateToPaymentsWorker(env, origin, id, currency, "renewal", email, phone);
+  return delegateToPaymentsWorker(request, env, origin, id, currency, "renewal", email, phone);
 }
 
 async function notifyAdminForDomainRegistration(env, siteId, choices) {
@@ -2003,10 +2020,15 @@ async function autoRegisterComDomainIfPending(env, siteId) {
 async function pollPayment(request, env, origin, ref) {
   const ownerId = await resolveOwner(request, env);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
+  const ownedPayment = await env.DB.prepare(
+    "SELECT 1 FROM payments p JOIN sites s ON s.id=p.site_id WHERE p.reference=?1 AND s.owner_id=?2"
+  ).bind(ref, ownerId).first();
+  if (!ownedPayment) return jsonResp({ error: "unknown_reference" }, 404, origin);
   try {
+    const headers = { Authorization: "Bearer " + resolveToken(request) };
     const resp = env.PAYMENTS_WORKER
-      ? await env.PAYMENTS_WORKER.fetch(new Request("https://internal/pay/status?ref=" + encodeURIComponent(ref)))
-      : await fetch(paymentsApiBase(env) + "/pay/status?ref=" + encodeURIComponent(ref));
+      ? await env.PAYMENTS_WORKER.fetch(new Request("https://internal/pay/status?ref=" + encodeURIComponent(ref), { headers }))
+      : await fetch(paymentsApiBase(env) + "/pay/status?ref=" + encodeURIComponent(ref), { headers });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) return jsonResp(data, resp.status, origin);
 
@@ -2077,7 +2099,7 @@ async function recommendTemplate(request, env, origin) {
       ? await env.AI_WORKER.fetch(new Request("https://internal/recommend-template", payload))
       : await fetch(env.AI_WORKER_URL.replace(/\/+$/, "") + "/recommend-template", payload);
     const data = await aiResp.json().catch(() => ({}));
-    if (!aiResp.ok) return jsonResp({ error: "recommend_failed", detail: data }, 502, origin);
+    if (!aiResp.ok) return jsonResp({ error: "recommend_unavailable" }, 503, origin);
     return jsonResp(data, 200, origin);
   } catch (e) {
     return jsonResp({ error: "ai_worker_unreachable", detail: String(e?.message) }, 502, origin);
@@ -2495,6 +2517,31 @@ async function sendWhatsApp(env, phone, code) {
   } catch { return false; }
 }
 
+async function sendTransactionEmail(request, env) {
+  const secret = request.headers.get("x-notify-secret") || "";
+  if (!env.NOTIFY_SHARED_SECRET || !timingSafe(secret, env.NOTIFY_SHARED_SECRET)) {
+    return new Response(null, { status: 401 });
+  }
+  const body = await request.json().catch(() => null);
+  const to = typeof body?.email === "string" ? body.email.trim().slice(0, 254) : "";
+  const subject = typeof body?.subject === "string" ? body.subject.replace(/[\r\n]+/g, " ").trim().slice(0, 160) : "";
+  const message = typeof body?.message === "string" ? body.message.trim().slice(0, 4000) : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) || !subject || !message) return new Response(null, { status: 400 });
+  if (!env.RESEND_API_KEY) return new Response(null, { status: 503 });
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + env.RESEND_API_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ from: env.RESEND_FROM || "websites.co.zw <login@mail.websites.co.zw>", to, subject, text: message }),
+    });
+    if (response.ok) return new Response(null, { status: 204 });
+    console.warn("Transactional email failed", response.status);
+  } catch {
+    console.warn("Transactional email provider unavailable");
+  }
+  return new Response(null, { status: 502 });
+}
+
 async function sendEmail(env, email, code) {
   if (!env.RESEND_API_KEY) return false;
   if (!email) return false;
@@ -2808,7 +2855,7 @@ function applyCors(h, origin) {
   ];
   const useOrigin = (origin && allowed.includes(origin)) ? origin : allowed[0];
   h.set("Access-Control-Allow-Origin",      useOrigin);
-  h.set("Access-Control-Allow-Methods",     "GET, POST, PUT, DELETE, OPTIONS");
+  h.set("Access-Control-Allow-Methods",     "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   h.set("Access-Control-Allow-Headers",     "Content-Type, Authorization");
   h.set("Access-Control-Allow-Credentials", "true");
   h.set("Vary",                             "Origin");

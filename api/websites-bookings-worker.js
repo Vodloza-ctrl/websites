@@ -167,7 +167,7 @@
 //     concept interval bookings never needed: a fixed DURATION tied to
 //     what's being booked. `resources` needed no schema change at all --
 //     a stylist, consultant, listing, or restaurant table is already
-//     exactly "a named thing that gets booked," same as a hospitality room.
+//     exactly "a named thing that gets booked."
 //   - New bookings.service_id column (nullable, slot-only) -- links a
 //     booking to what was actually booked, since a service's duration/
 //     price can change later without retroactively affecting past bookings.
@@ -495,6 +495,15 @@
 // -- in a future pass, not this one -- also notify the GUEST via the same
 // notify-worker, which was previously impossible. That's intentionally not
 // built here; this pass only adds the plumbing that makes it possible.
+//
+// v1.18 — sendNotifyChannel() now sends X-Internal-Secret to notify-worker,
+// matching notify-worker v1.1's new auth requirement on /send (that route
+// had no auth at all before -- anyone with the URL could trigger a real
+// WhatsApp send to any subscriber). Reuses the SAME INTERNAL_SHARED_SECRET
+// this worker already has configured for /deposit-confirmed -- no new
+// secret needed, just sending it on an outbound call it wasn't sent on
+// before. Deploy notify-worker v1.1 and this file together (or this file
+// first) so a legitimate call is never rejected mid-rollout.
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -755,7 +764,11 @@ async function getBookingsTier(DB, siteId) {
   if (!siteId) return null;
   try {
     const row = await DB.prepare(
-      `SELECT status, tier FROM addons WHERE site_id = ? AND addon_type = 'bookings' LIMIT 1`
+      `SELECT status, tier FROM addons
+         WHERE site_id=? AND addon_type='bookings'
+           AND (status='active' AND (expires_at IS NULL OR CAST(expires_at AS INTEGER)>unixepoch())
+             OR status='grace' AND CAST(grace_until AS INTEGER)>unixepoch())
+         LIMIT 1`
     ).bind(siteId).first();
     if (!row) return null;
     if (row.status !== "active" && row.status !== "grace") return null;
@@ -847,19 +860,23 @@ async function deleteResource(DB, ownerId, resourceId) {
 // changelog. sms is a recognized value here too (so this code doesn't need
 // touching again once a provider exists) but notify-worker currently
 // always returns ok:false for it.
+//
+// v1.18 -- now sends X-Internal-Secret (env.INTERNAL_SHARED_SECRET),
+// matching notify-worker v1.1's new auth gate on /send. Reuses the exact
+// same secret this worker already has configured for /deposit-confirmed --
+// no new secret to add.
 // ---------------------------------------------------------------------------
 
 async function sendNotifyChannel(env, payloadBody) {
-  if (!env.NOTIFY_WORKER && !env.NOTIFY_WORKER_URL) return false;
+  if (!env.NOTIFY_WORKER || !env.NOTIFY_SHARED_SECRET) return false;
   const payload = {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Notify-Secret": env.NOTIFY_SHARED_SECRET || "",
+      "X-Internal-Secret": env.INTERNAL_SHARED_SECRET || "" },
     body: JSON.stringify(payloadBody),
   };
   try {
-    const resp = env.NOTIFY_WORKER
-      ? await env.NOTIFY_WORKER.fetch(new Request("https://internal/send", payload))
-      : await fetch(env.NOTIFY_WORKER_URL.replace(/\/+$/, "") + "/send", payload);
+    const resp = await env.NOTIFY_WORKER.fetch(new Request("https://internal/send", payload));
     const data = await resp.json().catch(function () { return {}; });
     return !!data.ok;
   } catch (e) {
@@ -1015,14 +1032,16 @@ function harareDateString(utcMs, dayOffset) {
 // is guest-facing courtesy on an already-confirmed booking, not a new
 // paid action, so it runs regardless of current addon status.
 async function runCheckinReminders(DB, env) {
+  const today = harareDateString(Date.now(), 0);
   const tomorrow = harareDateString(Date.now(), 1);
+  const dayAfter = harareDateString(Date.now(), 2);
   const rows = await DB.prepare(
     `SELECT * FROM bookings
-       WHERE booking_type = 'interval'
-         AND status = 'confirmed'
-         AND start_date = ?
-         AND checkin_reminder_sent_at IS NULL`
-  ).bind(tomorrow).all();
+       WHERE status='confirmed' AND checkin_reminder_sent_at IS NULL
+         AND (booking_type='interval' AND start_date BETWEEN ?1 AND ?2
+           OR booking_type='slot' AND start_ts>=?3 AND start_ts<?4)
+       ORDER BY COALESCE(start_ts, unixepoch(start_date)) LIMIT 100`
+  ).bind(today, tomorrow, nowSec(), harareLocalToUtcSec(dayAfter, "00:00")).all();
 
   const bookings = rows.results || [];
   let sentCount = 0;
@@ -1037,15 +1056,14 @@ async function runCheckinReminders(DB, env) {
     const siteName = (site && site.site_name) || "us";
     const roomName = (resource && resource.name) || "your room";
 
-    const message =
-      "Reminder: your check-in at " + siteName + " is tomorrow (" + b.start_date + ").\n\n" +
-      roomName + "\n\n" +
-      "We look forward to hosting you!";
-
-    // Both channels, not fallback -- this is the notification most likely
-    // to fall outside WhatsApp's 24-hour session window (see v1.5), so it
-    // gets the most aggressive delivery strategy available.
-    const ok = await sendNotifyBothChannels(env, b.customer_phone, b.customer_email, message, "Check-in reminder \u2014 " + siteName);
+    const appointment = b.booking_type === "slot";
+    const date = appointment ? harareDateString(b.start_ts * 1000, 0) : b.start_date;
+    const relative = date === tomorrow ? "tomorrow" : "today";
+    const time = appointment ? " at " + utcSecToHarareTimeString(b.start_ts) : "";
+    const subject = (appointment ? "Appointment reminder" : "Check-in reminder") + " — " + siteName;
+    const message = "Reminder: your " + (appointment ? "appointment" : "check-in") + " at " + siteName +
+      " is " + relative + " (" + date + ")" + time + ".\n\n" + roomName;
+    const ok = await sendNotifyWithFallback(env, b.customer_phone, b.customer_email, message, subject);
     if (ok) {
       await DB.prepare(`UPDATE bookings SET checkin_reminder_sent_at = ? WHERE id = ?`)
         .bind(nowSec(), b.id).run();
@@ -1069,7 +1087,7 @@ async function releaseExpiredHolds(DB) {
   const now = nowSec();
   const res = await DB.prepare(
     `UPDATE bookings SET status = 'cancelled', payment_status = 'failed'
-       WHERE booking_type = 'slot' AND status = 'pending' AND payment_status = 'pending'
+       WHERE booking_type IN ('slot','interval') AND status = 'pending' AND payment_status IN ('pending','unpaid')
          AND hold_expires_at IS NOT NULL AND hold_expires_at < ?`
   ).bind(now).run();
   const released = res.meta && res.meta.changes ? res.meta.changes : 0;
@@ -1167,6 +1185,7 @@ async function getBookedRanges(DB, resourceId, fromDate, toDate) {
   const sql = `SELECT start_date, end_date FROM bookings
      WHERE resource_id = ? AND booking_type IN ('interval','block')
        AND status IN (${placeholders})
+       AND (hold_expires_at IS NULL OR hold_expires_at > unixepoch())
        AND start_date < ? AND end_date > ?
      ORDER BY start_date ASC`;
   const binds = [resourceId, ...BLOCKING_STATUSES, toDate, fromDate];
@@ -1183,7 +1202,7 @@ async function availabilityHandler(DB, url) {
   }
   const siteId = await getResourceSiteId(DB, resourceId);
   if (!siteId) return err("resource not found", 404);
-  await requireBookingsAddon(DB, siteId, "basic");
+  if (!await isBookingsDemo(DB, siteId)) await requireBookingsAddon(DB, siteId, "basic");
   const booked = await getBookedRanges(DB, resourceId, from, to);
   return json({ resource_id: resourceId, booked_ranges: booked });
 }
@@ -1208,23 +1227,58 @@ async function insertBookingAtomic(DB, params) {
   // race-safe SQL to keep in sync.
   const sql = `
     INSERT INTO bookings (id, site_id, resource_id, booking_type, start_date, end_date,
-                           customer_name, customer_phone, customer_email, status, source, block_reason, created_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                           customer_name, customer_phone, customer_email, status, source, block_reason, created_at, hold_expires_at, payment_status, amount, currency)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE NOT EXISTS (
       SELECT 1 FROM bookings
         WHERE resource_id = ? AND booking_type IN ('interval','block')
           AND status IN (${placeholders})
+       AND (hold_expires_at IS NULL OR hold_expires_at > unixepoch())
           AND start_date < ? AND end_date > ?
     )`;
   const binds = [
     id, params.siteId, params.resourceId, bookingType, params.startDate, params.endDate,
     params.customerName || null, params.customerPhone || null, params.customerEmail || null,
     params.status, params.source || "owner", params.blockReason || null, nowSec(),
+    params.holdExpiresAt || null, params.holdExpiresAt ? "pending" : "unpaid", params.amount ?? null, params.currency || null,
     params.resourceId, ...BLOCKING_STATUSES, params.endDate, params.startDate,
   ];
   const result = await DB.prepare(sql).bind(...binds).run();
   const inserted = result.meta && result.meta.changes ? result.meta.changes : 0;
   return { id: id, inserted: !!inserted };
+}
+
+async function roomQuote(DB, env, siteId, resourceId, startDate, endDate) {
+  if (!isValidISODate(startDate) || !isValidISODate(endDate) || startDate < harareDateString(Date.now(), 0)) {
+    throw err("Choose a valid current or future check-in date.", 400);
+  }
+  const nights = (Date.parse(endDate) - Date.parse(startDate)) / 86400000;
+  if (!Number.isSafeInteger(nights) || nights < 1 || nights > 90) throw err("Choose between 1 and 90 nights.", 400);
+  const row = await DB.prepare(
+    `SELECT s.content FROM sites s JOIN resources r ON r.site_id=s.id
+      WHERE s.id=?1 AND r.id=?2 AND r.active=1 AND s.status IN ('published','grace')`
+  ).bind(siteId, resourceId).first();
+  if (!row) throw err("Room unavailable.", 404);
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
+  const saved = JSON.parse(row.content || "{}");
+  const roomList = (saved.content || saved).rooms;
+  const room = Array.isArray(roomList) ? roomList.find(item => item.resource_id === resourceId || item.id === resourceId) : null;
+  const policy = room?.booking_policy || {};
+  const minNights = Math.max(1, Math.min(90, Math.floor(Number(policy.min_nights) || 1)));
+  if (nights < minNights) throw err("This room requires at least " + minNights + " nights.", 409);
+  const rate = Math.round(Number(policy.nightly_amount) * 100);
+  const total = Number.isSafeInteger(rate) && rate > 0 ? rate * nights / 100 : null;
+  const percent = Math.max(0, Math.min(100, Number(policy.deposit_percent) || 0));
+  const amount = demo || total === null || !percent ? 0 : Math.round(total * percent) / 100;
+  if (!demo && percent && !amount) throw err("Room deposits are unavailable. Contact the property to book.", 409);
+  let currency = "USD";
+  if (amount) {
+    await requireBookingsAddon(DB, siteId, "pro");
+    if (!await ownerPaynowConnected(env, siteId)) throw err("Online deposits are unavailable. Contact the property to book.", 409);
+    currency = await ownerPaynowCurrency(env, siteId);
+  }
+  return { nights, total, deposit_amount: amount, currency, demo };
 }
 
 async function createBooking(DB, env, body) {
@@ -1236,11 +1290,18 @@ async function createBooking(DB, env, body) {
     return err("site_id, resource_id, start_date, end_date (YYYY-MM-DD) required");
   }
   if (startDate >= endDate) return err("start_date must be before end_date");
+  if (startDate < harareDateString(Date.now(), 0)) return err("Choose a current or future check-in date.");
+  if (!String(body.customer_name || "").trim() || (!body.customer_phone && !body.customer_email)) {
+    return err("Customer name and phone or email are required.");
+  }
+  if (!await DB.prepare("SELECT 1 FROM sites WHERE id=? AND status IN ('published','grace')").bind(siteId).first()) {
+    return err("This site is not accepting bookings.", 409);
+  }
 
-  // Gate before touching resources/bookings at all -- a lapsed or
-  // never-purchased bookings addon must not be able to take a live
-  // booking, regardless of whether the resource itself is valid.
-  await requireBookingsAddon(DB, siteId, "basic");
+  const quote = await roomQuote(DB, env, siteId, resourceId, startDate, endDate);
+  if (quote.deposit_amount && (!body.customer_phone || Number(body.expected_deposit) !== quote.deposit_amount || body.expected_currency !== quote.currency)) {
+    return err("Review the updated deposit quote before starting payment.", 409);
+  }
 
   // 'whatsapp' = created via the ManyChat handoff flow, 'web' = the
   // original in-page calendar form. Anything else falls back to 'web'
@@ -1248,16 +1309,28 @@ async function createBooking(DB, env, body) {
   // notifications + future reporting), not a security boundary.
   const source = body.source === "whatsapp" ? "whatsapp" : "web";
 
-  const resource = await DB.prepare(`SELECT id FROM resources WHERE id = ? AND site_id = ? AND active = 1`)
-    .bind(resourceId, siteId).first();
-  if (!resource) return err("resource not found or inactive", 404);
+  if (quote.demo) return json({ booking: { status: "demo", start_date: startDate, end_date: endDate }, demo: true }, 200);
 
   const { id, inserted } = await insertBookingAtomic(DB, {
     siteId: siteId, resourceId: resourceId, startDate: startDate, endDate: endDate,
     customerName: body.customer_name, customerPhone: body.customer_phone, customerEmail: body.customer_email,
     status: "pending", source: source,
+    holdExpiresAt: quote.deposit_amount ? nowSec() + HOLD_TTL_SECONDS : null,
+    amount: quote.deposit_amount || null, currency: quote.currency,
   });
   if (!inserted) return err("those dates are no longer available for this resource", 409);
+
+  if (quote.deposit_amount) {
+    const charge = await callPaymentsWorker(env, "/deposit/charge", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ site_id: siteId, booking_id: id }),
+    });
+    if (!charge.ok) {
+      await DB.prepare("UPDATE bookings SET status='cancelled',payment_status='failed' WHERE id=? AND payment_status='pending'").bind(id).run();
+      return json(charge.data?.error ? charge.data : { error: "deposit_charge_failed" }, charge.status || 502);
+    }
+    return json({ booking: { id, status: "pending", start_date: startDate, end_date: endDate }, payment: charge.data }, 201);
+  }
 
   // Best-effort owner notification. Never blocks or fails the booking
   // response itself -- a notify failure (worker unreachable, owner not a
@@ -1276,7 +1349,8 @@ async function createBooking(DB, env, body) {
     console.error("Owner notify failed (non-fatal):", e && e.message);
   }
 
-  return json({ booking: { id: id, status: "pending", start_date: startDate, end_date: endDate, source: source } }, 201);
+  return json({ booking: { id: id, status: "pending", start_date: startDate, end_date: endDate, source: source },
+    manage_path: await guestBookingPath(env, id) }, 201);
 }
 
 // ---------------------------------------------------------------------------
@@ -1383,7 +1457,8 @@ async function listBookings(DB, ownerId, siteId) {
   await assertSiteOwnership(DB, siteId, ownerId);
   await requireBookingsAddon(DB, siteId, "basic");
   const rows = await DB.prepare(
-    `SELECT * FROM bookings WHERE site_id = ? ORDER BY created_at DESC LIMIT 200`
+    `SELECT b.*, r.name AS resource_name FROM bookings b LEFT JOIN resources r ON r.id=b.resource_id
+       WHERE b.site_id=? ORDER BY b.created_at DESC LIMIT 200`
   ).bind(siteId).all();
   return json({ bookings: rows.results || [] });
 }
@@ -1395,7 +1470,13 @@ async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
   if (!existing) return err("booking not found", 404);
   await assertSiteOwnership(DB, existing.site_id, ownerId);
   await requireBookingsAddon(DB, existing.site_id, "basic");
-  await DB.prepare(`UPDATE bookings SET status = ? WHERE id = ?`).bind(newStatus, bookingId).run();
+  if (!["pending", "confirmed"].includes(existing.status) || existing.status === newStatus
+      || (newStatus === "confirmed" && existing.payment_status === "pending")) {
+    return err("This booking cannot move to that status.", 409);
+  }
+  const update = await DB.prepare("UPDATE bookings SET status=? WHERE id=? AND status=?")
+    .bind(newStatus, bookingId, existing.status).run();
+  if (update.meta.changes !== 1) return err("Booking status changed. Refresh and try again.", 409);
 
   // Best-effort guest notification -- never blocks or fails this response.
   // Same fail-open discipline as the owner notification in createBooking().
@@ -1405,8 +1486,9 @@ async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
       resource_id: existing.resource_id,
       customer_phone: existing.customer_phone,
       customer_email: existing.customer_email,
-      start_date: existing.start_date,
+      start_date: existing.start_date || (existing.start_ts ? harareDateString(existing.start_ts * 1000, 0) : ""),
       end_date: existing.end_date,
+      start_time: existing.start_ts ? utcSecToHarareTimeString(existing.start_ts) : null,
       status: newStatus,
     });
   } catch (e) {
@@ -1437,14 +1519,28 @@ async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
 // Deliberately never mixes the two in one response -- a shared-catalog
 // browse should never show a specific operator's owned pricing mixed in,
 // and an operator's profile should never show services that aren't theirs.
-async function listServicesPublic(DB, siteId, resourceId) {
-  await requireBookingsAddon(DB, siteId, "basic");
-  const sql = resourceId
-    ? `SELECT id, resource_id, name, duration_min, price, staff_mode, commitment_level, deposit_amount, deposit_percent FROM booking_services WHERE site_id = ? AND resource_id = ? AND active = 1 ORDER BY created_at ASC`
-    : `SELECT id, resource_id, name, duration_min, price, staff_mode, commitment_level, deposit_amount, deposit_percent FROM booking_services WHERE site_id = ? AND resource_id IS NULL AND active = 1 ORDER BY created_at ASC`;
-  const stmt = resourceId ? DB.prepare(sql).bind(siteId, resourceId) : DB.prepare(sql).bind(siteId);
-  const rows = await stmt.all();
-  return json({ services: rows.results || [] });
+async function isBookingsDemo(DB, siteId) {
+  const demo = await DB.prepare(
+    `SELECT 1 FROM sites s JOIN owners o ON o.id=s.owner_id
+      WHERE s.id=? AND s.status='published' AND o.is_demo=1
+        AND s.draft_subdomain IN ('demo-salon','demo-lodge')`
+  ).bind(siteId).first();
+  return !!demo;
+}
+
+async function listServicesPublic(DB, siteId, resourceId, includeStaff) {
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
+  const columns = `b.id, b.resource_id, b.name, b.duration_min, b.price, b.staff_mode, b.commitment_level,
+    b.deposit_amount, b.deposit_percent, r.name AS staff_name`;
+  const base = `SELECT ${columns} FROM booking_services b LEFT JOIN resources r ON r.id=b.resource_id
+     WHERE b.site_id=? AND b.active=1 AND (b.resource_id IS NULL OR r.active=1)`;
+  const order = " ORDER BY b.created_at ASC";
+  const rows = resourceId
+    ? await DB.prepare(base + " AND b.resource_id=?" + order).bind(siteId, resourceId).all()
+    : await DB.prepare(base + (includeStaff ? "" : " AND b.resource_id IS NULL") + order).bind(siteId).all();
+  const services = demo ? rows.results.map(row => ({ ...row, commitment_level: "none" })) : rows.results;
+  return json({ services, demo });
 }
 
 const STAFF_MODES = ["any", "choose"];
@@ -1674,12 +1770,18 @@ async function availableSlotsHandler(DB, url) {
 
   const siteId = resourceId ? await getResourceSiteId(DB, resourceId) : siteIdParam;
   if (!siteId) return err("resource not found", 404);
-  await requireBookingsAddon(DB, siteId, "basic");
+  if (!await isBookingsDemo(DB, siteId)) await requireBookingsAddon(DB, siteId, "basic");
 
-  const service = await DB.prepare(`SELECT id, site_id, duration_min, staff_mode, active FROM booking_services WHERE id = ?`)
+  const service = await DB.prepare(`SELECT id, site_id, duration_min, staff_mode, resource_id, active FROM booking_services WHERE id = ?`)
     .bind(serviceId).first();
   if (!service || service.site_id !== siteId || !service.active) {
     return err("service not found or inactive", 404);
+  }
+  if (resourceId && service.resource_id && resourceId !== service.resource_id) {
+    return err("This staff member does not provide that service.", 409);
+  }
+  if (!resourceId && (service.resource_id || service.staff_mode === "choose")) {
+    return err("Choose a staff member for this service.", 400);
   }
   const durationSec = service.duration_min * 60;
   // Explicit resource_id always wins (e.g. a "choose" service where the
@@ -1790,8 +1892,8 @@ async function insertSlotBookingAtomic(DB, params) {
   // "inserting a new booking" either.
   const sql = `
     INSERT INTO bookings (id, site_id, resource_id, service_id, booking_type, start_ts, end_ts,
-                           customer_name, customer_phone, customer_email, status, source, block_reason, hold_expires_at, created_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                           customer_name, customer_phone, customer_email, status, source, block_reason, hold_expires_at, created_at, payment_status)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE NOT EXISTS (
       SELECT 1 FROM bookings
         WHERE resource_id = ? AND booking_type IN ('slot','block')
@@ -1802,7 +1904,7 @@ async function insertSlotBookingAtomic(DB, params) {
   const binds = [
     id, params.siteId, params.resourceId, params.serviceId || null, bookingType, params.startTs, params.endTs,
     params.customerName || null, params.customerPhone || null, params.customerEmail || null,
-    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now,
+    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now, params.holdExpiresAt ? "pending" : "unpaid",
     params.resourceId, ...BLOCKING_STATUSES, now, params.endTs, params.startTs,
   ];
   const result = await DB.prepare(sql).bind(...binds).run();
@@ -1817,9 +1919,9 @@ async function insertSlotBookingAtomic(DB, params) {
 // misconfigured (or never-connected) owner account fails with a clear
 // message instead of creating a hold nobody can ever actually pay off.
 async function ownerPaynowConnected(env, siteId) {
-  const r = await callPaymentsWorker(env, "/merchant-credentials/status?site_id=" + encodeURIComponent(siteId), { method: "GET" });
+  const r = await callPaymentsWorker(env, "/internal/merchant-currency?site_id=" + encodeURIComponent(siteId), { method: "GET" });
   if (!r.ok || !r.data) return false;
-  return !!(r.data.connected && r.data.status === "verified");
+  return !!(r.data.connected);
 }
 
 // v1.18 -- GUEST-facing currency lookup (see GET /bookings/currency route
@@ -1830,7 +1932,7 @@ async function ownerPaynowConnected(env, siteId) {
 // Defaults to USD when nothing is connected yet or the lookup fails, since
 // that's the safer assumption for a service that hasn't been fully set up.
 async function ownerPaynowCurrency(env, siteId) {
-  const r = await callPaymentsWorker(env, "/merchant-credentials/status?site_id=" + encodeURIComponent(siteId), { method: "GET" });
+  const r = await callPaymentsWorker(env, "/internal/merchant-currency?site_id=" + encodeURIComponent(siteId), { method: "GET" });
   if (!r.ok || !r.data || !r.data.connected) return "USD";
   return r.data.currency === "ZIG" ? "ZIG" : "USD";
 }
@@ -1860,20 +1962,41 @@ async function createSlotBooking(DB, env, body) {
   const serviceId = body.service_id;
   const date = body.date;
   const startTime = body.start_time;
-  if (!siteId || !serviceId || !isValidISODate(date) || !startTime) {
+  if (!siteId || !serviceId || !isValidISODate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime || "")) {
     return err("site_id, service_id, date (YYYY-MM-DD), start_time (HH:MM) required");
   }
 
-  await requireBookingsAddon(DB, siteId, "basic");
+  const demo = await isBookingsDemo(DB, siteId);
+  if (!demo) await requireBookingsAddon(DB, siteId, "basic");
 
-  const service = await DB.prepare(`SELECT id, duration_min, price, commitment_level, deposit_amount, deposit_percent FROM booking_services WHERE id = ? AND site_id = ? AND active = 1`)
+  if (!await DB.prepare("SELECT 1 FROM sites WHERE id=? AND status IN ('published','grace')").bind(siteId).first()) {
+    return err("This site is not accepting bookings.", 409);
+  }
+  if (!String(body.customer_name || "").trim() || (!body.customer_phone && !body.customer_email)) {
+    return err("Customer name and phone or email are required.");
+  }
+  const service = await DB.prepare(`SELECT id, duration_min, price, commitment_level, deposit_amount, deposit_percent, resource_id, staff_mode FROM booking_services WHERE id = ? AND site_id = ? AND active = 1`)
     .bind(serviceId, siteId).first();
   if (!service) return err("service not found or inactive", 404);
 
+  if ((service.resource_id && resourceId !== service.resource_id) || (!resourceId && service.staff_mode === "choose")) {
+    return err("Choose an eligible staff member for this service.", 400);
+  }
+  const hours = await getSiteHours(DB, siteId);
+  const dayHours = hours ? hours[dayKeyForDate(date)] : DEFAULT_DAY_HOURS;
+  const startTs = harareLocalToUtcSec(date, startTime);
+  const endTs = startTs + service.duration_min * 60;
+  if (!dayHours || dayHours.closed || !dayHours.open || !dayHours.close || startTs < nowSec()
+    || startTs < harareLocalToUtcSec(date, dayHours.open) || endTs > harareLocalToUtcSec(date, dayHours.close)) {
+    return err("Choose an available time within opening hours.", 409);
+  }
+
+  if (demo) return json({ booking: { status: "demo", date, start_time: startTime }, demo: true }, 200);
   const commitmentLevel = service.commitment_level || "none";
   let depositAmount = null;
 
   if (commitmentLevel !== "none") {
+    await requireBookingsAddon(DB, siteId, "pro");
     if (!body.customer_phone) {
       return err("customer_phone required -- this service needs a " + (commitmentLevel === "full" ? "full payment" : "deposit") + " to book");
     }
@@ -1897,8 +2020,6 @@ async function createSlotBooking(DB, env, body) {
     }
   }
 
-  const startTs = harareLocalToUtcSec(date, startTime);
-  const endTs = startTs + service.duration_min * 60;
   const source = body.source === "whatsapp" ? "whatsapp" : "web";
 
   let candidateResourceIds;
@@ -1938,7 +2059,7 @@ async function createSlotBooking(DB, env, body) {
     } catch (e) {
       console.error("Owner notify failed (non-fatal):", e && e.message);
     }
-    return json({ booking: { id: bookingId, status: "pending", date: date, start_time: startTime, source: source, resource_id: assignedResourceId, payment_status: "not_required" } }, 201);
+    return json({ booking: { id: bookingId, status: "pending", date: date, start_time: startTime, source: source, resource_id: assignedResourceId, payment_status: "not_required" }, manage_path: await guestBookingPath(env, bookingId) }, 201);
   }
 
   // Deposit/full required -- charge now via payments-worker, using the
@@ -1951,8 +2072,7 @@ async function createSlotBooking(DB, env, body) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      site_id: siteId, booking_id: bookingId, amount: depositAmount,
-      customer_phone: body.customer_phone, customer_email: body.customer_email,
+      site_id: siteId, booking_id: bookingId,
     }),
   });
 
@@ -1995,7 +2115,8 @@ async function notifySlotBookingOwner(DB, env, siteId, info) {
     ? (paidCurrency === "ZIG" ? "ZiG " + Number(info.amountPaid).toFixed(2) : "$" + Number(info.amountPaid).toFixed(2))
     : "";
   const paidLine = info.amountPaid != null ? ("Amount paid: " + paidLabel + "\n") : "";
-  const headline = info.amountPaid != null ? "\uD83D\uDCB0 Deposit paid \u2014 new booking request" : "New booking request";
+  const headline = info.latePayment ? "Payment received for a closed booking — action needed"
+    : info.amountPaid != null ? "Booking payment received" : "New booking request";
 
   const message =
     headline + " \u2014 " + (site.site_name || "your site") + "\n\n" +
@@ -2178,6 +2299,14 @@ async function getBookingsTierForOwner(DB, ownerId, siteId) {
 const PURCHASE_TIERS = ["basic", "pro"];
 
 async function callPaymentsWorker(env, path, opts) {
+  if (path === "/deposit/charge" || path.startsWith("/internal/")) {
+    if (!env.PAYMENTS_WORKER || !env.INTERNAL_SHARED_SECRET) {
+      return { ok: false, status: 503, data: { error: "payments_worker_unavailable" } };
+    }
+    const headers = new Headers(opts.headers);
+    headers.set("X-Internal-Secret", env.INTERNAL_SHARED_SECRET);
+    opts = { ...opts, headers };
+  }
   if (!env.PAYMENTS_WORKER && !env.PAYMENTS_WORKER_URL) {
     return { ok: false, status: 0, data: { error: "payments_worker_unavailable" } };
   }
@@ -2201,7 +2330,7 @@ async function callPaymentsWorker(env, path, opts) {
 // approves a USSD prompt on their phone, and the caller polls
 // GET /bookings/purchase/status with the returned reference until it's
 // confirmed.
-async function purchaseBookingsAddon(DB, env, ownerId, body) {
+async function purchaseBookingsAddon(DB, env, ownerId, body, token) {
   const siteId = body.site_id;
   const tier = body.tier;
   const phone = body.phone;
@@ -2226,7 +2355,7 @@ async function purchaseBookingsAddon(DB, env, ownerId, body) {
 
   const r = await callPaymentsWorker(env, "/pay", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify(payload),
   });
   if (!r.ok) {
@@ -2242,9 +2371,9 @@ async function purchaseBookingsAddon(DB, env, ownerId, body) {
 // security model -- this isn't the load-bearing check, just consistent
 // with every other route in this file gating through assertSiteOwnership()
 // wherever a site_id is available).
-async function purchaseStatus(DB, env, ownerId, siteId, reference) {
+async function purchaseStatus(DB, env, ownerId, siteId, reference, token) {
   if (siteId) await assertSiteOwnership(DB, siteId, ownerId);
-  const r = await callPaymentsWorker(env, "/pay/status?ref=" + encodeURIComponent(reference), { method: "GET" });
+  const r = await callPaymentsWorker(env, "/pay/status?ref=" + encodeURIComponent(reference), { method: "GET", headers: { Authorization: "Bearer " + token } });
   if (!r.ok) {
     return json(Object.keys(r.data || {}).length ? r.data : { error: "status_check_failed" }, r.status || 502);
   }
@@ -2303,17 +2432,22 @@ async function handleDepositConfirmed(DB, env, request) {
   const booking = await DB.prepare(`SELECT * FROM bookings WHERE id = ?`).bind(bookingId).first();
   if (!booking) return err("booking not found", 404);
 
-  const amount = body.amount != null ? body.amount : booking.amount;
-  // v1.18 -- payments-worker v1.8 now forwards the actual currency of the
-  // owner's connected Paynow account (USD or ZIG) instead of this route
-  // silently assuming USD. Falls back to USD only if an older
-  // payments-worker (pre-v1.8) calls this without the field.
-  const currency = body.currency === "ZIG" ? "ZIG" : "USD";
-
-  await DB.prepare(
-    `UPDATE bookings SET payment_status = 'paid', payment_reference = ?, amount = ?, currency = ?, hold_expires_at = NULL WHERE id = ?`
-  ).bind(body.reference || null, amount, currency, bookingId).run();
-
+  if (booking.payment_status !== "paid" || booking.payment_reference !== body.reference) {
+    return err("Booking payment has not been reconciled.", 409);
+  }
+  const amount = booking.amount;
+  const currency = booking.currency === "ZIG" ? "ZIG" : "USD";
+  if (booking.booking_type === "interval") {
+    const owner = await DB.prepare(
+      "SELECT o.phone,o.email FROM sites s JOIN owners o ON o.id=s.owner_id WHERE s.id=?"
+    ).bind(booking.site_id).first();
+    if (owner) {
+      const status = booking.status === "cancelled" ? "The room hold had expired. Please contact the guest." : "Review the room request in Bookings.";
+      await sendNotifyWithFallback(env, owner.phone, owner.email, "Room deposit received: " + currency + " " + amount +
+        " for " + booking.id + ". " + status, "Room booking deposit");
+    }
+    return json({ ok: true });
+  }
   try {
     await notifySlotBookingOwner(DB, env, booking.site_id, {
       resourceId: booking.resource_id,
@@ -2323,6 +2457,7 @@ async function handleDepositConfirmed(DB, env, request) {
       customerName: booking.customer_name,
       customerPhone: booking.customer_phone,
       amountPaid: amount,
+      latePayment: ["cancelled", "declined"].includes(booking.status),
       currency: currency,
     });
   } catch (e) {
@@ -2330,6 +2465,118 @@ async function handleDepositConfirmed(DB, env, request) {
   }
 
   return json({ ok: true });
+}
+
+async function signGuestBooking(env, id, expires) {
+  const secret = env.GUEST_BOOKING_SECRET || env.INTERNAL_SHARED_SECRET;
+  if (!secret) return null;
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode("guest-booking:" + id + "." + expires)));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function guestBookingPath(env, id) {
+  const expires = nowSec() + 90 * 86400;
+  const signature = await signGuestBooking(env, id, expires);
+  return signature ? "/manage-booking?token=" + encodeURIComponent(id + "." + expires + "." + signature) : null;
+}
+
+function bookingPage(title, content, status = 200) {
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${title}</title><body><main><h1>${title}</h1>${content}</main></body></html>`, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
+      "x-robots-tag": "noindex", "content-security-policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'" },
+  });
+}
+
+async function manageGuestBooking(request, env, url) {
+  const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
+  const token = form?.get("token") || url.searchParams.get("token") || "";
+  const parts = String(token).match(/^(bk_[a-zA-Z0-9_-]{1,80})\.(\d{10})\.([a-f0-9]{64})$/);
+  if (!parts || Number(parts[2]) < nowSec()) return bookingPage("Booking link expired", "<p>Contact the business to manage your booking.</p>", 404);
+  const [, id, expires, signature] = parts;
+  const expected = await signGuestBooking(env, id, expires);
+  const valid = expected && Array.from(expected).reduce((diff, value, i) => diff | (value.charCodeAt(0) ^ signature.charCodeAt(i)), 0) === 0;
+  if (!valid) return bookingPage("Booking link expired", "<p>Contact the business to manage your booking.</p>", 404);
+  const DB = env.DB;
+  const booking = await DB.prepare("SELECT * FROM bookings WHERE id=? AND booking_type IN ('slot','interval')").bind(id).first();
+  if (!booking || !["pending", "confirmed"].includes(booking.status)) {
+    return bookingPage("This booking is closed", "<p>Contact the business if you need help.</p>");
+  }
+  if (booking.payment_status === "paid" || booking.payment_status === "pending") {
+    return bookingPage("Contact the business to change your booking", "<p>Your booking has a payment. The business can agree changes and handle any refund.</p>");
+  }
+  if (booking.start_ts ? booking.start_ts <= nowSec() : booking.start_date <= harareDateString(Date.now(), 0)) {
+    return bookingPage("This booking cannot be changed online", "<p>Contact the business for help.</p>");
+  }
+  if (request.method === "GET") {
+    const fields = booking.booking_type === "slot"
+      ? '<p><label>New date <input type="date" name="date"></label> <label>New time (Harare) <input type="time" name="time"></label></p>'
+      : '<p><label>New check-in <input type="date" name="date"></label> <label>New check-out <input type="date" name="end_date"></label></p>';
+    return bookingPage("Manage your booking", '<p>Request a new time with the same staff member or room. The business will review the new request.</p>' +
+      '<form method="post" action="/manage-booking"><input type="hidden" name="token" value="' + token + '">' +
+      fields + '<button name="action" value="reschedule">Request new dates or time</button></form>' +
+      '<form method="post" action="/manage-booking"><input type="hidden" name="token" value="' + token + '">' +
+      '<p><button name="action" value="cancel">Cancel this booking</button></p></form>');
+  }
+
+  const action = form?.get("action");
+  let result;
+  if (action === "cancel") {
+    result = await DB.prepare(
+      "UPDATE bookings SET status='cancelled' WHERE id=? AND status=? AND payment_status=?"
+    ).bind(id, booking.status, booking.payment_status).run();
+  } else if (action === "reschedule") {
+    const date = form.get("date");
+    if (!isValidISODate(date) || date < harareDateString(Date.now(), 0)) {
+      return bookingPage("Choose a valid future date", '<p>Go back and choose another date.</p>', 400);
+    }
+    if (booking.booking_type === "slot") {
+      const hours = await getSiteHours(DB, booking.site_id);
+      const opening = hours ? hours[dayKeyForDate(date)] : DEFAULT_DAY_HOURS;
+      const time = form.get("time");
+      const start = /^([01]\d|2[0-3]):[0-5]\d$/.test(time || "") ? harareLocalToUtcSec(date, time) : NaN;
+      const end = start + booking.end_ts - booking.start_ts;
+      if (!Number.isFinite(start) || start <= nowSec() || !opening || opening.closed ||
+        start < harareLocalToUtcSec(date, opening.open) || end > harareLocalToUtcSec(date, opening.close)) {
+        return bookingPage("Choose a time within opening hours", '<p>Go back and choose another time.</p>', 400);
+      }
+      result = await DB.prepare(
+        `UPDATE bookings SET start_ts=?1,end_ts=?2,status='pending',checkin_reminder_sent_at=NULL
+           WHERE id=?3 AND status=?4 AND payment_status=?5
+             AND EXISTS(SELECT 1 FROM resources WHERE id=?6 AND active=1)
+             AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.resource_id=?6 AND other.id<>?3
+               AND other.status IN ('pending','confirmed') AND (other.hold_expires_at IS NULL OR other.hold_expires_at>unixepoch())
+               AND other.start_ts<?2 AND other.end_ts>?1)`
+      ).bind(start,end,id,booking.status,booking.payment_status,booking.resource_id).run();
+    } else {
+      const endDate = form.get("end_date");
+      if (!isValidISODate(endDate) || endDate <= date) {
+        return bookingPage("Choose a check-out date after check-in", '<p>Go back and choose another date.</p>', 400);
+      }
+      result = await DB.prepare(
+        `UPDATE bookings SET start_date=?1,end_date=?2,status='pending',checkin_reminder_sent_at=NULL
+           WHERE id=?3 AND status=?4 AND payment_status=?5
+             AND EXISTS(SELECT 1 FROM resources WHERE id=?6 AND active=1)
+             AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.resource_id=?6 AND other.id<>?3
+               AND other.status IN ('pending','confirmed') AND other.start_date<?2 AND other.end_date>?1)`
+      ).bind(date,endDate,id,booking.status,booking.payment_status,booking.resource_id).run();
+    }
+  } else {
+    return bookingPage("Choose a booking action", "<p>Go back to manage your booking.</p>", 400);
+  }
+  if (!result?.meta?.changes) return bookingPage("The booking could not be changed", "<p>The requested time may be unavailable or the booking has just changed.</p>", 409);
+  const owner = await DB.prepare(
+    "SELECT o.phone,o.email FROM sites s JOIN owners o ON o.id=s.owner_id WHERE s.id=?"
+  ).bind(booking.site_id).first();
+  if (owner) {
+    const change = action === "cancel" ? "cancelled their booking" : "requested a different date or time";
+    await sendNotifyWithFallback(env, owner.phone, owner.email, "A guest " + change + ". View booking " + id + " in your dashboard.", "Booking changed");
+  }
+  return action === "cancel" ? bookingPage("Booking cancelled", "<p>Your original reservation has been released.</p>")
+    : bookingPage("Change requested", "<p>The business will review the new dates or time.</p>");
 }
 
 // ---------------------------------------------------------------------------
@@ -2345,18 +2592,11 @@ export default {
     const method = request.method;
 
     try {
-      // Utility — safe to leave in prod, no-ops after first successful run.
       if (path === "/admin/migrate" && method === "POST") {
+        const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+        if (!env.CRON_SECRET || token !== env.CRON_SECRET) return err("unauthorized", 401);
         return json(await migrateBookingTables(DB));
       }
-      // Manual trigger for the check-in reminder sweep -- lets this be
-      // tested before the wrangler.toml Cron Trigger exists, and gives a
-      // way to force a re-run later if ever needed. Gated behind
-      // CRON_SECRET, matching websites-cozw-renewal-cron.js's /run
-      // endpoint exactly (Authorization: Bearer <token>, 401 otherwise) --
-      // unlike /admin/migrate above, this one sends real WhatsApp messages
-      // to real guests on every successful call, so it doesn't get the
-      // same unauthenticated treatment.
       if (path === "/admin/run-reminders" && method === "POST") {
         const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
         if (!env.CRON_SECRET || token !== env.CRON_SECRET) {
@@ -2375,6 +2615,10 @@ export default {
         return json(await releaseExpiredHolds(DB));
       }
 
+      if (path === "/manage-booking" && ["GET", "POST"].includes(method)) {
+        return await manageGuestBooking(request, env, url);
+      }
+
       // Public, storefront-facing
       if (path === "/resources" && method === "GET") {
         const siteId = url.searchParams.get("site_id");
@@ -2383,6 +2627,11 @@ export default {
       }
       if (path === "/availability" && method === "GET") {
         return await availabilityHandler(DB, url);
+      }
+      if (path === "/bookings/room-quote" && method === "GET") {
+        const quote = await roomQuote(DB, env, url.searchParams.get("site_id"), url.searchParams.get("resource_id"),
+          url.searchParams.get("start_date"), url.searchParams.get("end_date"));
+        return json(quote);
       }
       if (path === "/booking-intent" && method === "GET") {
         return await bookingIntentHandler(DB, url);
@@ -2397,7 +2646,7 @@ export default {
         const siteId = url.searchParams.get("site_id");
         if (!siteId) return err("site_id required");
         const resourceId = url.searchParams.get("resource_id") || null;
-        return await listServicesPublic(DB, siteId, resourceId);
+        return await listServicesPublic(DB, siteId, resourceId, url.searchParams.get("include_staff") === "1");
       }
       if (path === "/available-slots" && method === "GET") {
         return await availableSlotsHandler(DB, url);
@@ -2519,20 +2768,21 @@ export default {
       if (path === "/bookings/purchase" && method === "POST") {
         const { owner_id } = await verifyOwner(request, env);
         const body = await request.json().catch(function () { return {}; });
-        return await purchaseBookingsAddon(DB, env, owner_id, body);
+        return await purchaseBookingsAddon(DB, env, owner_id, body, resolveToken(request));
       }
       if (path === "/bookings/purchase/status" && method === "GET") {
         const { owner_id } = await verifyOwner(request, env);
         const siteId = url.searchParams.get("site_id");
         const reference = url.searchParams.get("ref");
         if (!reference) return err("ref required");
-        return await purchaseStatus(DB, env, owner_id, siteId, reference);
+        return await purchaseStatus(DB, env, owner_id, siteId, reference, resolveToken(request));
       }
 
       return err("not found", 404);
     } catch (e) {
       if (e instanceof Response) return e; // verifyOwner/requireBookingsAddon throw Response directly
-      return err("internal error: " + (e && e.message ? e.message : String(e)), 500);
+      console.error("Booking request failed", e?.name);
+      return err("Booking request could not be completed", 500);
     }
   },
 

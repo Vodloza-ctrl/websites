@@ -1,0 +1,19 @@
+name: Launch checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          for worker in api/*.js; do node --input-type=module --check < "$worker" || exit 1; done
+          python3 scripts/check-inline.py
+          node scripts/launch-smoke.mjs
