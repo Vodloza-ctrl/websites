@@ -17,3 +17,5 @@ jobs:
           for worker in api/*.js; do node --input-type=module --check < "$worker" || exit 1; done
           python3 scripts/check-inline.py
           node scripts/launch-smoke.mjs
+      - run: npm ci
+      - run: npm run test:staging

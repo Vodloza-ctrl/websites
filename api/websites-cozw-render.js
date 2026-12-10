@@ -186,6 +186,13 @@ async function handleRequest(request, env) {
     return serveAsset(request, env, url.pathname.replace('/assets/', ''));
   }
 
+  if (env.TENANT_PATH_PREFIX && url.pathname.startsWith(env.TENANT_PATH_PREFIX)) {
+    const tenant = url.pathname.slice(env.TENANT_PATH_PREFIX.length).match(/^([a-z0-9-]{1,63})\/(.*)$/);
+    if (!tenant) return render404();
+    url.pathname = '/' + tenant[2];
+    return handlePublic(new Request(url, request), env, tenant[1]);
+  }
+
   const parts = host.split('.');
   if (parts.length >= 3 && parts[1] === 'websites' && parts[2] === 'co') {
     return handlePublic(request, env, parts[0]);
@@ -225,9 +232,10 @@ async function getTemplate(templateId, env) {
   const origin = (env.PAGES_ORIGIN || 'https://www.websites.co.zw').replace(/\/$/, '');
   const base = `${origin}/templates/${templateId}`;
 
+  const get = url => env.PAGES_WORKER ? env.PAGES_WORKER.fetch(url) : fetch(url);
   const [htmlRes, configRes] = await Promise.all([
-    fetch(`${base}/index.html?v=4`),
-    fetch(`${base}/config.json?v=4`),
+    get(`${base}/index.html?v=4`),
+    get(`${base}/config.json?v=4`),
   ]);
 
   if (!htmlRes.ok) throw new Error(`Template HTML not found: ${templateId}`);
@@ -595,13 +603,13 @@ async function handlePublic(request, env, slug, customDomain) {
         if (hospAssets.js) out = out.replace('</body>', hospAssets.js + '</body>');
       }
       if (DAY_BOOKING_TEMPLATE_IDS.has(templateId)) {
-        const bookingAssets = buildBookingWidgetAssets(site);
+        const bookingAssets = buildBookingWidgetAssets(site, env.BOOKINGS_API_BASE);
         if (bookingAssets.css) out = out.replace('</head>', bookingAssets.css + '</head>');
         if (bookingAssets.js) out = out.replace('</body>', bookingAssets.js + '</body>');
       }
       if (SLOT_BOOKING_TEMPLATE_IDS.has(templateId)) {
         const slotConfig = SLOT_BOOKING_CONFIG[templateId] || { accentColor: '#7c3aed', resourceLabel: 'provider' };
-        const slotAssets = buildSlotBookingWidgetAssets(site, slotConfig);
+        const slotAssets = buildSlotBookingWidgetAssets(site, slotConfig, env.BOOKINGS_API_BASE);
         if (slotAssets.css) out = out.replace('</head>', slotAssets.css + '</head>');
         if (slotAssets.js) out = out.replace('</body>', slotAssets.js + '</body>');
       }
@@ -6928,7 +6936,7 @@ document.addEventListener('keydown',function(e){
 }
 
 // Booking-engine step 2: customer-facing calendar widget
-function buildBookingWidgetAssets(site) {
+function buildBookingWidgetAssets(site, apiBase = "https://bookings.websites.co.zw") {
   const siteIdJson = JSON.stringify((site && site.id) || '');
 
   const css = `<style>
@@ -6982,7 +6990,7 @@ function buildBookingWidgetAssets(site) {
 
   const js = `<script>(function(){
 'use strict';
-var WCZ_BOOK_API = "https://bookings.websites.co.zw";
+var WCZ_BOOK_API = ${JSON.stringify(apiBase)};
 var WCZ_BOOK_SITE_ID = ${siteIdJson};
 
 var MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -7265,11 +7273,17 @@ function submitBooking(){
   if (!bookState.selStart || !bookState.selEnd) return;
   if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending\u2026'; }
   if (msg) { msg.className='wcz-book-msg'; msg.textContent=''; }
+  var fingerprint = JSON.stringify([bookState.resourceId, bookState.selStart, bookState.selEnd, name, phone]);
+  if (bookState.requestFingerprint !== fingerprint) {
+    bookState.requestFingerprint = fingerprint;
+    bookState.requestKey = crypto.randomUUID();
+  }
   fetch(WCZ_BOOK_API + '/bookings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       site_id: WCZ_BOOK_SITE_ID,
+      request_key: bookState.requestKey,
       resource_id: bookState.resourceId,
       start_date: bookState.selStart,
       end_date: bookState.selEnd,
@@ -7355,7 +7369,7 @@ document.addEventListener('keydown', function(e){
 }
 
 // Slot booking widget
-function buildSlotBookingWidgetAssets(site, options) {
+function buildSlotBookingWidgetAssets(site, options, apiBase = "https://bookings.websites.co.zw") {
   options = options || {};
   const accent = options.accentColor || '#7c3aed';
   const resourceLabel = options.resourceLabel || 'provider';
@@ -7422,7 +7436,7 @@ function buildSlotBookingWidgetAssets(site, options) {
 
   const js = `<script>(function(){
 'use strict';
-var WCZ_SB_API = "https://bookings.websites.co.zw";
+var WCZ_SB_API = ${JSON.stringify(apiBase)};
 var WCZ_SB_SITE_ID = ${siteIdJson};
 var WCZ_SB_LABEL = ${resourceLabelJson};
 var DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -7766,6 +7780,12 @@ function submitBooking(){
   };
   if (email) payload.customer_email = email;
   if (sb.resourceId) payload.resource_id = sb.resourceId;
+  var fingerprint = JSON.stringify(payload);
+  if (sb.requestFingerprint !== fingerprint) {
+    sb.requestFingerprint = fingerprint;
+    sb.requestKey = crypto.randomUUID();
+  }
+  payload.request_key = sb.requestKey;
   fetch(WCZ_SB_API + '/bookings/slot', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -1,0 +1,12 @@
+{
+  "name": "websites-cozw-launch-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node scripts/launch-smoke.mjs",
+    "test:staging": "node scripts/stage-smoke.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0"
+  }
+}

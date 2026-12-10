@@ -207,6 +207,16 @@ export default {
       if (request.method === "POST" && pathname === "/pay") return await handlePay(request, env);
       if (request.method === "POST" && pathname === "/paynow/result") return await handleWebhook(request, env);
       if (request.method === "GET" && pathname === "/pay/status") return await handleStatus(request, url, env);
+      if (request.method === "GET" && pathname === "/pay/exceptions") {
+        const siteId = url.searchParams.get("site_id");
+        await requireSiteOwner(request, env, siteId);
+        const records = await env.DB.prepare(
+          `SELECT reference, booking_id, kind, amount, currency, status, reconciliation_issue, created_at
+             FROM payments WHERE site_id=? AND reconciliation_issue IS NOT NULL
+             ORDER BY created_at DESC LIMIT 100`
+        ).bind(siteId).all();
+        return json({ payments: records.results }, 200, env);
+      }
       if (request.method === "GET" && pathname === "/pricing") return await handlePricing(env);
       // Generic, read-only, browser-reachable addon status check. Distinct
       // from orders-worker's /addon-check (service-binding only, worker-to-
@@ -263,15 +273,25 @@ export class PaymentReconciler extends WorkerEntrypoint {
 }
 
 async function reconcilePendingPayments(env) {
+  await env.DB.prepare(
+    `UPDATE payments SET reconciliation_issue='missing_provider_poll'
+       WHERE status='pending' AND poll_url IS NULL AND reconciliation_issue IS NULL
+         AND created_at<=unixepoch()-1800`
+  ).run();
   const { results } = await env.DB.prepare(
     `SELECT reference, id, booking_id, site_id, poll_url, integration, currency, amount, purpose, status, kind,
             addon_type, addon_tier FROM payments
-      WHERE status='pending' AND poll_url IS NOT NULL AND created_at BETWEEN unixepoch()-7*86400 AND unixepoch()-120
-      ORDER BY created_at DESC LIMIT 20`
+      WHERE status='pending' AND poll_url IS NOT NULL AND created_at<=unixepoch()-120
+        AND (last_reconcile_attempt_at IS NULL OR last_reconcile_attempt_at<=unixepoch()-600)
+      ORDER BY last_reconcile_attempt_at, created_at, id LIMIT 20`
   ).all();
   for (const payment of results) {
     try {
-      await pollAndConfirm(env, payment);
+      const claim = await env.DB.prepare(
+        `UPDATE payments SET last_reconcile_attempt_at=unixepoch() WHERE id=? AND status='pending'
+           AND (last_reconcile_attempt_at IS NULL OR last_reconcile_attempt_at<=unixepoch()-600)`
+      ).bind(payment.id).run();
+      if (claim.meta.changes) await pollAndConfirm(env, payment);
     } catch {
       console.warn("Pending payment could not be reconciled", payment.kind);
     }
@@ -1490,7 +1510,7 @@ async function handleWebhook(request, env) {
       ? await ownerCredsForSite(payment.site_id, env) : integrationByKind(payment.integration, env);
     const providerPollUrl = form.get("pollurl");
     if (creds && allowedPollUrl(providerPollUrl) && await verifyPaynowHash(form, creds.key)) {
-      await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE id=?1 AND poll_url IS NULL").bind(payment.id, providerPollUrl).run();
+      await env.DB.prepare("UPDATE payments SET poll_url=?2, reconciliation_issue=NULL WHERE id=?1 AND poll_url IS NULL").bind(payment.id, providerPollUrl).run();
       payment.poll_url = providerPollUrl;
     }
   }
@@ -1556,7 +1576,8 @@ async function pollAndConfirm(env, payment) {
   }
   if (!creds) return "pending";
 
-  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "error" });
+  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "manual" });
+  if (!resp.ok) return "pending";
   const fields = parseForm(await resp.text());
 
   if (!(await verifyPaynowHash(fields, creds.key))) return "pending";
@@ -1620,29 +1641,21 @@ async function confirmPaid(env, payment) {
   if (payment.kind === "deposit") return confirmDepositPaid(env, payment);
   if (payment.kind === "store_purchase") return confirmStorePurchasePaid(env, payment);
   if (payment.kind === "store_payments_subscription") return confirmStorePaymentsSubscriptionPaid(env, payment);
-  const res = await env.DB.prepare(
-    "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending'"
-  ).bind(payment.reference).run();
-
-  // changes === 0 means someone already confirmed it -> do nothing.
-  if (!res.meta || res.meta.changes !== 1) return;
-
-  if (payment.kind === "addon") {
-    await confirmPaidAddon(env, payment);
-    return;
-  }
-  // Publish (or renew). published_at is set once; expires_at extends from the
-  // later of "now" and the current expiry, then +1 year.
-  await env.DB.prepare(
-    `UPDATE sites SET
-       status = 'published',
-       published_at = COALESCE(published_at, unixepoch()),
-       expires_at = (CASE WHEN expires_at IS NOT NULL AND expires_at > unixepoch()
-                          THEN expires_at ELSE unixepoch() END) + ?2,
-       ai_generations_used = CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
-       updated_at = unixepoch()
-     WHERE id = ?1`
-  ).bind(payment.site_id, YEAR_SECONDS).run();
+  const entitlement = payment.kind === "addon"
+    ? prepareAddonActivation(env, payment)
+    : env.DB.prepare(
+      `UPDATE sites SET status='published', published_at=COALESCE(published_at, unixepoch()),
+         expires_at=MAX(COALESCE(expires_at, 0), unixepoch()) + ?2,
+         ai_generations_used=CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
+         updated_at=unixepoch()
+       WHERE id=?1 AND EXISTS (SELECT 1 FROM payments WHERE id=?3 AND status='pending')`
+    ).bind(payment.site_id, YEAR_SECONDS, payment.id);
+  const [, claimed] = await env.DB.batch([
+    entitlement,
+    env.DB.prepare("UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE id=? AND status='pending'")
+      .bind(payment.id),
+  ]);
+  if (claimed.meta.changes !== 1 || payment.kind === "addon") return;
 
   // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
   // payment.domain_name / payment.domain_type are NOT reliable — the
@@ -1758,7 +1771,13 @@ async function confirmDepositPaid(env, payment) {
        SELECT ?1,?2,?3,?4,?5,'paynow',unixepoch() FROM payments WHERE id=?6 AND status='pending'`
     ).bind("paynow_" + payment.id, payment.booking_id, booking.commitment_level === "full" ? "full" : "deposit",
       payment.amount, currency, payment.id),
-    env.DB.prepare("UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE id=?1 AND status='pending'").bind(payment.id)
+    env.DB.prepare(
+      `UPDATE payments SET status='paid', confirmed_at=unixepoch(),
+         reconciliation_issue=CASE WHEN EXISTS (
+           SELECT 1 FROM bookings WHERE id=?2 AND status IN ('cancelled','declined')
+         ) THEN 'paid_without_reservation' END
+       WHERE id=?1 AND status='pending'`
+    ).bind(payment.id, payment.booking_id)
   ]);
   if (result[2].meta.changes !== 1) return;
   if (env.BOOKINGS_WORKER) {
@@ -2179,51 +2198,24 @@ function buildDnsInstructions(hostname, cf) {
 // it's simply invisible to the sweep from the moment it's written.
 // Recurring addon types (bookings) are completely unaffected -- same
 // 30-day unixepoch()+2592000 path as before.
-async function confirmPaidAddon(env, payment) {
+function prepareAddonActivation(env, payment) {
+  const oneTime = payment.addon_type.startsWith("template:");
   const price = ADDON_USD_PRICE[payment.addon_type]?.[payment.addon_tier];
-  const isOneTime = payment.addon_type.startsWith("template:");
-
-  if (isOneTime) {
-    await env.DB.prepare(
-      `INSERT INTO addons (id, site_id, addon_type, tier, status, price_usd, billing_cycle,
-                            activated_at, expires_at, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, 'active', ?5, 'one_time',
-               unixepoch(), NULL, unixepoch(), unixepoch())
-       ON CONFLICT(site_id, addon_type) DO UPDATE SET
-         tier = excluded.tier,
-         status = 'active',
-         price_usd = excluded.price_usd,
-         billing_cycle = 'one_time',
-         activated_at = unixepoch(),
-         expires_at = NULL,
-         updated_at = unixepoch()`
-    ).bind(
-      `addon_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-      payment.site_id, payment.addon_type, payment.addon_tier, price
-    ).run();
-    return;
-  }
-
-  await env.DB.prepare(
+  return env.DB.prepare(
     `INSERT INTO addons (id, site_id, addon_type, tier, status, price_usd, billing_cycle,
-                          activated_at, expires_at, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, 'active', ?5, 'monthly',
-             unixepoch(), unixepoch() + 2592000, unixepoch(), unixepoch())
+                         activated_at, expires_at, created_at, updated_at)
+     SELECT ?1, ?2, ?3, ?4, 'active', ?5, ?6, unixepoch(),
+            CASE WHEN ?6='monthly' THEN unixepoch()+2592000 END, unixepoch(), unixepoch()
+       FROM payments WHERE id=?7 AND status='pending'
      ON CONFLICT(site_id, addon_type) DO UPDATE SET
-       tier = excluded.tier,
-       status = 'active',
-       price_usd = excluded.price_usd,
-       billing_cycle = 'monthly',
-       activated_at = unixepoch(),
-       expires_at = unixepoch() + 2592000,
-       updated_at = unixepoch()`
-  ).bind(
-    `addon_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-    payment.site_id, payment.addon_type, payment.addon_tier, price
-  ).run();
+       tier=excluded.tier, status='active', price_usd=excluded.price_usd,
+       billing_cycle=excluded.billing_cycle, activated_at=unixepoch(), grace_until=NULL,
+       expires_at=CASE WHEN excluded.billing_cycle='monthly'
+         THEN MAX(unixepoch(), COALESCE(CAST(addons.expires_at AS INTEGER), 0))+2592000 END,
+       updated_at=unixepoch()`
+  ).bind("addon_" + crypto.randomUUID(), payment.site_id, payment.addon_type, payment.addon_tier,
+    price, oneTime ? "one_time" : "monthly", payment.id);
 }
-// 2592000 = 30 days in seconds, computed entirely in SQL as an INTEGER --
-// no TEXT round-trip via date('now','+30 days') anymore.
 
 async function handleAddonStatus(url, env) {
   const site_id = url.searchParams.get("site_id");

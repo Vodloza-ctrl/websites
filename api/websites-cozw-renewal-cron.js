@@ -317,14 +317,17 @@ async function runRenewalSweep(env, opts = {}) {
     // a real ADDON_USD_PRICE), so it's excluded here even if expires_at was
     // ever accidentally left non-NULL on one.
     const addonsExpiring = await queryAddons(env,
-      "a.status='active' AND a.price_usd > 0 AND a.expires_at IS NOT NULL AND a.expires_at <= ?1",
+      "a.status='active' AND a.price_usd > 0 AND a.expires_at IS NOT NULL AND COALESCE(unixepoch(a.expires_at), CAST(a.expires_at AS INTEGER)) <= ?1",
       [now]
     );
-    if (addonsExpiring.length && !dryRun) {
+    if (!dryRun) {
       await env.DB.prepare(
-        "UPDATE addons SET status='grace', updated_at=unixepoch() " +
-        "WHERE status='active' AND price_usd > 0 AND expires_at IS NOT NULL AND expires_at <= ?1"
-      ).bind(now).run();
+        `UPDATE addons SET status='grace',
+            grace_until=COALESCE(unixepoch(expires_at), CAST(expires_at AS INTEGER))+?2, updated_at=unixepoch()
+          WHERE price_usd > 0 AND expires_at IS NOT NULL
+            AND (status='active' AND COALESCE(unixepoch(expires_at), CAST(expires_at AS INTEGER)) <= ?1
+              OR status='grace' AND grace_until IS NULL)`
+      ).bind(now, addonGraceWindow).run();
     }
     summary.addonsExpiredToGrace = addonsExpiring.length;
     for (const addon of addonsExpiring) {
@@ -335,16 +338,15 @@ async function runRenewalSweep(env, opts = {}) {
       }
     }
 
-    const addonCutoff = now - addonGraceWindow;
     const addonsGracing = await queryAddons(env,
-      "a.status='grace' AND a.price_usd > 0 AND a.expires_at IS NOT NULL AND a.expires_at <= ?1",
-      [addonCutoff]
+      "a.status='grace' AND a.price_usd > 0 AND a.expires_at IS NOT NULL AND COALESCE(CAST(a.grace_until AS INTEGER), COALESCE(unixepoch(a.expires_at), CAST(a.expires_at AS INTEGER))+?2) <= ?1",
+      [now, addonGraceWindow]
     );
     if (addonsGracing.length && !dryRun) {
       await env.DB.prepare(
         "UPDATE addons SET status='suspended', updated_at=unixepoch() " +
-        "WHERE status='grace' AND price_usd > 0 AND expires_at IS NOT NULL AND expires_at <= ?1"
-      ).bind(addonCutoff).run();
+        "WHERE status='grace' AND price_usd > 0 AND expires_at IS NOT NULL AND CAST(grace_until AS INTEGER) <= ?1"
+      ).bind(now).run();
     }
     summary.addonsGraceToSuspended = addonsGracing.length;
     for (const addon of addonsGracing) {

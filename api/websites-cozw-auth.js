@@ -745,7 +745,7 @@ async function generateContent(request, env, origin, id) {
   ).bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (row.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  if (!env.AI_WORKER_URL || !env.AI_SERVICE_SECRET)
+  if ((!env.AI_WORKER && !env.AI_WORKER_URL) || !env.AI_SERVICE_SECRET)
     return jsonResp({ error: "ai_not_configured" }, 503, origin);
   const genUsed = Number(row.ai_gen_used) || 0;
   if (genUsed >= GEN_CAP_STARTER)
@@ -2052,7 +2052,10 @@ async function getPreviewToken(request, env, origin, id) {
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   if (!site.draft_subdomain) return jsonResp({ error: "no_subdomain" }, 400, origin);
   const token = await mintPreviewToken(env, ownerId, id);
-  const previewUrl = `https://${site.draft_subdomain}.websites.co.zw/?preview_token=${token}`;
+  const tenantUrl = env.TENANT_PATH_PREFIX
+    ? env.TENANT_PATH_PREFIX + encodeURIComponent(site.draft_subdomain) + "/"
+    : `https://${site.draft_subdomain}.websites.co.zw/`;
+  const previewUrl = tenantUrl + "?preview_token=" + encodeURIComponent(token);
   return jsonResp({ token, preview_url: previewUrl, expires_in: PREVIEW_TTL }, 200, origin);
 }
 

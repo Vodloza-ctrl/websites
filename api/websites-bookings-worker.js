@@ -1086,7 +1086,8 @@ async function runCheckinReminders(DB, env) {
 async function releaseExpiredHolds(DB) {
   const now = nowSec();
   const res = await DB.prepare(
-    `UPDATE bookings SET status = 'cancelled', payment_status = 'failed'
+    `UPDATE bookings SET status = 'cancelled',
+         payment_status = CASE WHEN payment_status='pending' THEN 'failed' ELSE payment_status END
        WHERE booking_type IN ('slot','interval') AND status = 'pending' AND payment_status IN ('pending','unpaid')
          AND hold_expires_at IS NOT NULL AND hold_expires_at < ?`
   ).bind(now).run();
@@ -1216,7 +1217,7 @@ async function availabilityHandler(DB, url) {
 // second hand-copied version of this SQL. Returns { id, inserted:boolean }
 // -- callers decide what a failed insert means for their own response.
 async function insertBookingAtomic(DB, params) {
-  const id = newId("bk");
+  const id = params.requestId || newId("bk");
   const bookingType = params.bookingType || "interval";
   const placeholders = BLOCKING_STATUSES.map(function () { return "?"; }).join(",");
   // Widened to 'interval','block' (see getBookedRanges()): a new booking
@@ -1235,12 +1236,12 @@ async function insertBookingAtomic(DB, params) {
           AND status IN (${placeholders})
        AND (hold_expires_at IS NULL OR hold_expires_at > unixepoch())
           AND start_date < ? AND end_date > ?
-    )`;
+    ) ON CONFLICT(id) DO NOTHING`;
   const binds = [
     id, params.siteId, params.resourceId, bookingType, params.startDate, params.endDate,
     params.customerName || null, params.customerPhone || null, params.customerEmail || null,
     params.status, params.source || "owner", params.blockReason || null, nowSec(),
-    params.holdExpiresAt || null, params.holdExpiresAt ? "pending" : "unpaid", params.amount ?? null, params.currency || null,
+    params.holdExpiresAt || null, params.paymentPending ? "pending" : "unpaid", params.amount ?? null, params.currency || null,
     params.resourceId, ...BLOCKING_STATUSES, params.endDate, params.startDate,
   ];
   const result = await DB.prepare(sql).bind(...binds).run();
@@ -1281,7 +1282,110 @@ async function roomQuote(DB, env, siteId, resourceId, startDate, endDate) {
   return { nights, total, deposit_amount: amount, currency, demo };
 }
 
-async function createBooking(DB, env, body) {
+async function allowBookingIntake(request, env, siteId) {
+  if (!env.BOOKING_INTAKE_SECRET) return true;
+  const ip = request.headers.get("cf-connecting-ip");
+  if (!ip) return false;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(env.BOOKING_INTAKE_SECRET),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signed = await crypto.subtle.sign("HMAC", key, encoder.encode(siteId + "\n" + ip));
+  const clientKey = Array.from(new Uint8Array(signed), byte => byte.toString(16).padStart(2, "0")).join("");
+  const windowStart = Math.floor(nowSec() / 600) * 600;
+  const result = await env.DB.prepare(
+    `INSERT INTO booking_intake_windows (site_id, client_key, window_start, requests)
+     SELECT ?1, ?2, ?3, 1 FROM sites WHERE id=?1 AND status IN ('published','grace')
+     ON CONFLICT(site_id, client_key, window_start) DO UPDATE SET requests=requests+1
+     WHERE requests<20`
+  ).bind(siteId, clientKey, windowStart).run();
+  return result.meta.changes === 1;
+}
+
+function provisionalHoldExpiry(env, bookingStarts) {
+  const minutes = Number(env.UNPAID_BOOKING_HOLD_MINUTES);
+  if (!Number.isInteger(minutes) || minutes < 15 || minutes > 2880) return null;
+  return Math.min(nowSec() + minutes * 60, bookingStarts);
+}
+
+async function publicBookingRequest(request, env, type) {
+  const limit = 8192;
+  const reader = request.body?.getReader();
+  if (!reader) return err("Request body required", 400);
+  const decoder = new TextDecoder();
+  let size = 0;
+  let input = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return err("Booking request too large", 413);
+    }
+    input += decoder.decode(value, { stream: true });
+  }
+  let body;
+  try { body = JSON.parse(input + decoder.decode()); } catch { return err("Invalid booking request", 400); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return err("Invalid booking request", 400);
+  for (const [field, max] of Object.entries({ site_id: 120, resource_id: 120, service_id: 120,
+    customer_name: 120, customer_email: 254, customer_phone: 40 })) {
+    if (body[field] == null) continue;
+    if (typeof body[field] !== "string" || body[field].length > max) return err("Invalid " + field, 400);
+  }
+  // New widgets send a random UUID per submission. Legacy clients can still
+  // create requests without a key and continue to use the overlap guard.
+  if (!body.site_id) return err("site_id required", 400);
+  const key = body.request_key;
+  let id;
+  if (key != null) {
+    if (typeof key !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key)) {
+      return err("Invalid request key", 400);
+    }
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+      JSON.stringify([body.site_id, type, key.toLowerCase()])
+    ));
+    id = "bk_" + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+    const prior = await replayPublicBooking(env, type, id, body);
+    if (prior) return prior;
+  }
+  if (!await allowBookingIntake(request, env, body.site_id)) {
+    return new Response(JSON.stringify({ error: "Too many booking requests. Please try again later." }),
+      { status: 429, headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Retry-After": "600" } });
+  }
+  const result = type === "slot" ? await createSlotBooking(env.DB, env, body, id)
+    : await createBooking(env.DB, env, body, id);
+  return id && result.status === 409 ? (await replayPublicBooking(env, type, id, body)) || result : result;
+}
+
+async function replayPublicBooking(env, type, id, body) {
+  const booking = await env.DB.prepare(
+    "SELECT * FROM bookings WHERE id=? AND site_id=? AND booking_type=?"
+  ).bind(id, body.site_id, type).first();
+  if (!booking) return null;
+  const sameTime = type === "slot"
+    ? isValidISODate(body.date) && booking.start_ts === harareLocalToUtcSec(body.date, body.start_time)
+      && booking.service_id === body.service_id && (!body.resource_id || booking.resource_id === body.resource_id)
+    : booking.start_date === body.start_date && booking.end_date === body.end_date && booking.resource_id === body.resource_id;
+  if (!sameTime || booking.customer_name !== body.customer_name
+      || (booking.customer_phone || null) !== (body.customer_phone || null)
+      || (booking.customer_email || null) !== (body.customer_email || null)) {
+    return err("Request key has already been used", 409);
+  }
+  if (!["pending", "confirmed"].includes(booking.status)
+      || (booking.hold_expires_at != null && booking.hold_expires_at <= nowSec())) {
+    return err("Booking is no longer active", 409);
+  }
+  const payment = await env.DB.prepare(
+    "SELECT reference, poll_url, status, currency FROM payments WHERE booking_id=? AND kind='deposit' AND status IN ('pending','paid')"
+  ).bind(id).first();
+  if (booking.payment_status === "pending" && !payment?.poll_url) return err("Booking payment is being prepared", 503);
+  return json({ booking: { id, status: booking.status, resource_id: booking.resource_id,
+    payment_status: booking.payment_status, start_date: booking.start_date, end_date: booking.end_date,
+    date: body.date, start_time: body.start_time },
+    ...(payment ? { payment } : { manage_path: await guestBookingPath(env, id) }) }, 201);
+}
+
+async function createBooking(DB, env, body, requestId) {
   const siteId = body.site_id;
   const resourceId = body.resource_id;
   const startDate = body.start_date;
@@ -1312,10 +1416,12 @@ async function createBooking(DB, env, body) {
   if (quote.demo) return json({ booking: { status: "demo", start_date: startDate, end_date: endDate }, demo: true }, 200);
 
   const { id, inserted } = await insertBookingAtomic(DB, {
-    siteId: siteId, resourceId: resourceId, startDate: startDate, endDate: endDate,
+    requestId, siteId: siteId, resourceId: resourceId, startDate: startDate, endDate: endDate,
     customerName: body.customer_name, customerPhone: body.customer_phone, customerEmail: body.customer_email,
     status: "pending", source: source,
-    holdExpiresAt: quote.deposit_amount ? nowSec() + HOLD_TTL_SECONDS : null,
+    paymentPending: Boolean(quote.deposit_amount),
+    holdExpiresAt: quote.deposit_amount ? nowSec() + HOLD_TTL_SECONDS
+      : provisionalHoldExpiry(env, harareLocalToUtcSec(startDate, "23:59")),
     amount: quote.deposit_amount || null, currency: quote.currency,
   });
   if (!inserted) return err("those dates are no longer available for this resource", 409);
@@ -1455,13 +1561,24 @@ async function createIntervalBlock(DB, ownerId, body) {
 // Owner: dashboard list + confirm/decline/cancel
 async function listBookings(DB, ownerId, siteId) {
   await assertSiteOwnership(DB, siteId, ownerId);
-  await requireBookingsAddon(DB, siteId, "basic");
   const rows = await DB.prepare(
     `SELECT b.*, r.name AS resource_name FROM bookings b LEFT JOIN resources r ON r.id=b.resource_id
        WHERE b.site_id=? ORDER BY b.created_at DESC LIMIT 200`
   ).bind(siteId).all();
   return json({ bookings: rows.results || [] });
 }
+
+// Used by transitions that turn an existing reservation into a durable claim.
+const CURRENT_BOOKING_CLAIM = `
+  (bookings.hold_expires_at IS NULL OR bookings.hold_expires_at > unixepoch())
+  AND NOT EXISTS (
+    SELECT 1 FROM bookings other
+     WHERE other.site_id=bookings.site_id AND other.resource_id=bookings.resource_id
+       AND other.id<>bookings.id AND other.status IN ('pending','confirmed')
+       AND (other.hold_expires_at IS NULL OR other.hold_expires_at>unixepoch())
+       AND (other.start_date<bookings.end_date AND other.end_date>bookings.start_date
+         OR other.start_ts<bookings.end_ts AND other.end_ts>bookings.start_ts)
+  )`;
 
 async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
   const valid = ["confirmed", "declined", "cancelled"];
@@ -1474,7 +1591,12 @@ async function updateBookingStatus(DB, env, ownerId, bookingId, newStatus) {
       || (newStatus === "confirmed" && existing.payment_status === "pending")) {
     return err("This booking cannot move to that status.", 409);
   }
-  const update = await DB.prepare("UPDATE bookings SET status=? WHERE id=? AND status=?")
+  const update = await DB.prepare(
+    `UPDATE bookings SET status=?1,
+       hold_expires_at=CASE WHEN ?1='confirmed' THEN NULL ELSE hold_expires_at END
+       WHERE id=?2 AND status=?3
+       AND (?1<>'confirmed' OR (COALESCE(payment_status, 'unpaid')<>'pending' AND ${CURRENT_BOOKING_CLAIM}))`
+  )
     .bind(newStatus, bookingId, existing.status).run();
   if (update.meta.changes !== 1) return err("Booking status changed. Refresh and try again.", 409);
 
@@ -1871,7 +1993,7 @@ async function availableSlotsHandler(DB, url) {
 // no window between "checking" and "booking" the way a separate
 // read-then-write check would have.
 async function insertSlotBookingAtomic(DB, params) {
-  const id = newId("bk");
+  const id = params.requestId || newId("bk");
   const bookingType = params.bookingType || "slot";
   const placeholders = BLOCKING_STATUSES.map(function () { return "?"; }).join(",");
   const now = nowSec();
@@ -1900,11 +2022,11 @@ async function insertSlotBookingAtomic(DB, params) {
           AND status IN (${placeholders})
           AND (hold_expires_at IS NULL OR hold_expires_at > ?)
           AND start_ts < ? AND end_ts > ?
-    )`;
+    ) ON CONFLICT(id) DO NOTHING`;
   const binds = [
     id, params.siteId, params.resourceId, params.serviceId || null, bookingType, params.startTs, params.endTs,
     params.customerName || null, params.customerPhone || null, params.customerEmail || null,
-    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now, params.holdExpiresAt ? "pending" : "unpaid",
+    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now, params.paymentPending ? "pending" : "unpaid",
     params.resourceId, ...BLOCKING_STATUSES, now, params.endTs, params.startTs,
   ];
   const result = await DB.prepare(sql).bind(...binds).run();
@@ -1956,7 +2078,7 @@ async function ownerPaynowCurrency(env, siteId) {
 // see handleDepositConfirmed() below for why, and for where that
 // notification actually fires. If the charge fails to even initiate, the
 // hold is released right away rather than left to expire on its own.
-async function createSlotBooking(DB, env, body) {
+async function createSlotBooking(DB, env, body, requestId) {
   const siteId = body.site_id;
   const resourceId = body.resource_id || null;
   const serviceId = body.service_id;
@@ -2034,15 +2156,16 @@ async function createSlotBooking(DB, env, body) {
     if (!candidateResourceIds.length) return err("no stylists available for this site", 404);
   }
 
-  const holdExpiresAt = commitmentLevel !== "none" ? nowSec() + HOLD_TTL_SECONDS : null;
+  const paymentPending = commitmentLevel !== "none";
+  const holdExpiresAt = paymentPending ? nowSec() + HOLD_TTL_SECONDS : provisionalHoldExpiry(env, startTs);
 
   let bookingId = null;
   let assignedResourceId = null;
   for (const rid of candidateResourceIds) {
     const attempt = await insertSlotBookingAtomic(DB, {
-      siteId: siteId, resourceId: rid, serviceId: serviceId, startTs: startTs, endTs: endTs,
+      requestId, siteId: siteId, resourceId: rid, serviceId: serviceId, startTs: startTs, endTs: endTs,
       customerName: body.customer_name, customerPhone: body.customer_phone, customerEmail: body.customer_email,
-      status: "pending", source: source, holdExpiresAt: holdExpiresAt,
+      status: "pending", source: source, holdExpiresAt, paymentPending,
     });
     if (attempt.inserted) { bookingId = attempt.id; assignedResourceId = rid; break; }
   }
@@ -2246,13 +2369,37 @@ async function markBookingPaid(DB, ownerId, bookingId, body) {
   await assertSiteOwnership(DB, existing.site_id, ownerId);
   await requireBookingsAddon(DB, existing.site_id, "pro");
 
-  const amount = body.amount != null ? body.amount : existing.amount;
+  if (existing.payment_status === "paid") {
+    return json({ ok: true, payment_status: "paid", amount: existing.amount, currency: existing.currency });
+  }
+  const amount = body.amount != null ? Number(body.amount) : existing.amount;
   const currency = body.currency || existing.currency || "USD";
+  if ((amount != null && (!Number.isFinite(amount) || amount < 0)) || !["USD", "ZIG"].includes(currency)) {
+    return err("Invalid payment amount or currency", 400);
+  }
 
-  await insertPaymentLedgerRow(DB, bookingId, "full", amount, currency, ownerId);
-  await DB.prepare(
-    `UPDATE bookings SET payment_status = 'paid', amount = ?, currency = ?, payment_reference = ? WHERE id = ?`
-  ).bind(amount, currency, body.reference || existing.payment_reference || null, bookingId).run();
+  // Leave online attempts to Paynow reconciliation. The ledger and state are
+  // committed together and the deterministic ledger ID makes retries harmless.
+  const eligibility = `bookings.id=?1 AND bookings.status IN ('pending','confirmed')
+    AND COALESCE(bookings.payment_status,'unpaid') NOT IN ('paid','pending')
+    AND NOT EXISTS (SELECT 1 FROM payments WHERE booking_id=bookings.id AND status='pending')
+    AND ${CURRENT_BOOKING_CLAIM}`;
+  const [, updated] = await DB.batch([
+    DB.prepare(
+      `INSERT OR IGNORE INTO booking_payments (id, booking_id, type, amount, currency, recorded_by, created_at)
+       SELECT 'manual_full_' || bookings.id, bookings.id, 'full', ?2, ?3, ?4, unixepoch()
+         FROM bookings WHERE ${eligibility}`
+    ).bind(bookingId, amount, currency, ownerId),
+    DB.prepare(
+      `UPDATE bookings SET payment_status='paid', amount=?2, currency=?3, payment_reference=?4,
+         hold_expires_at=NULL WHERE ${eligibility}`
+    ).bind(bookingId, amount, currency, body.reference || existing.payment_reference || null),
+  ]);
+  if (updated.meta.changes !== 1) {
+    const current = await DB.prepare("SELECT payment_status, amount, currency FROM bookings WHERE id=?").bind(bookingId).first();
+    if (current?.payment_status === "paid") return json({ ok: true, ...current });
+    return err("Booking cannot accept a manual payment", 409);
+  }
 
   return json({ ok: true, payment_status: "paid", amount: amount, currency: currency });
 }
@@ -2516,9 +2663,9 @@ async function manageGuestBooking(request, env, url) {
       ? '<p><label>New date <input type="date" name="date"></label> <label>New time (Harare) <input type="time" name="time"></label></p>'
       : '<p><label>New check-in <input type="date" name="date"></label> <label>New check-out <input type="date" name="end_date"></label></p>';
     return bookingPage("Manage your booking", '<p>Request a new time with the same staff member or room. The business will review the new request.</p>' +
-      '<form method="post" action="/manage-booking"><input type="hidden" name="token" value="' + token + '">' +
+      '<form method="post"><input type="hidden" name="token" value="' + token + '">' +
       fields + '<button name="action" value="reschedule">Request new dates or time</button></form>' +
-      '<form method="post" action="/manage-booking"><input type="hidden" name="token" value="' + token + '">' +
+      '<form method="post"><input type="hidden" name="token" value="' + token + '">' +
       '<p><button name="action" value="cancel">Cancel this booking</button></p></form>');
   }
 
@@ -2544,25 +2691,40 @@ async function manageGuestBooking(request, env, url) {
         return bookingPage("Choose a time within opening hours", '<p>Go back and choose another time.</p>', 400);
       }
       result = await DB.prepare(
-        `UPDATE bookings SET start_ts=?1,end_ts=?2,status='pending',checkin_reminder_sent_at=NULL
+        `UPDATE bookings SET start_ts=?1,end_ts=?2,status='pending',checkin_reminder_sent_at=NULL,hold_expires_at=?7
            WHERE id=?3 AND status=?4 AND payment_status=?5
+             AND (hold_expires_at IS NULL OR hold_expires_at>unixepoch())
              AND EXISTS(SELECT 1 FROM resources WHERE id=?6 AND active=1)
              AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.resource_id=?6 AND other.id<>?3
                AND other.status IN ('pending','confirmed') AND (other.hold_expires_at IS NULL OR other.hold_expires_at>unixepoch())
                AND other.start_ts<?2 AND other.end_ts>?1)`
-      ).bind(start,end,id,booking.status,booking.payment_status,booking.resource_id).run();
+      ).bind(start,end,id,booking.status,booking.payment_status,booking.resource_id,provisionalHoldExpiry(env,start)).run();
     } else {
       const endDate = form.get("end_date");
       if (!isValidISODate(endDate) || endDate <= date) {
         return bookingPage("Choose a check-out date after check-in", '<p>Go back and choose another date.</p>', 400);
       }
+      let quote;
+      try {
+        quote = await roomQuote(DB, env, booking.site_id, booking.resource_id, date, endDate);
+      } catch (error) {
+        if (error instanceof Response && error.status >= 400 && error.status < 500) {
+          return bookingPage("Those dates are unavailable", "<p>Choose different dates or contact the property.</p>", 409);
+        }
+        throw error;
+      }
+      if (quote.deposit_amount) {
+        return bookingPage("Contact the property to reschedule", "<p>A deposit is required for the new dates.</p>", 409);
+      }
       result = await DB.prepare(
-        `UPDATE bookings SET start_date=?1,end_date=?2,status='pending',checkin_reminder_sent_at=NULL
+        `UPDATE bookings SET start_date=?1,end_date=?2,status='pending',checkin_reminder_sent_at=NULL,hold_expires_at=?7
            WHERE id=?3 AND status=?4 AND payment_status=?5
+             AND (hold_expires_at IS NULL OR hold_expires_at>unixepoch())
              AND EXISTS(SELECT 1 FROM resources WHERE id=?6 AND active=1)
              AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.resource_id=?6 AND other.id<>?3
-               AND other.status IN ('pending','confirmed') AND other.start_date<?2 AND other.end_date>?1)`
-      ).bind(date,endDate,id,booking.status,booking.payment_status,booking.resource_id).run();
+               AND other.status IN ('pending','confirmed') AND (other.hold_expires_at IS NULL OR other.hold_expires_at>unixepoch())
+               AND other.start_date<?2 AND other.end_date>?1)`
+      ).bind(date,endDate,id,booking.status,booking.payment_status,booking.resource_id,provisionalHoldExpiry(env,harareLocalToUtcSec(date,'23:59'))).run();
     }
   } else {
     return bookingPage("Choose a booking action", "<p>Go back to manage your booking.</p>", 400);
@@ -2637,8 +2799,7 @@ export default {
         return await bookingIntentHandler(DB, url);
       }
       if (path === "/bookings" && method === "POST") {
-        const body = await request.json().catch(function () { return {}; });
-        return await createBooking(DB, env, body);
+        return await publicBookingRequest(request, env, "interval");
       }
       // v1.12 slot booking routes -- public, storefront-facing, same
       // pattern as the interval routes directly above.
@@ -2652,8 +2813,7 @@ export default {
         return await availableSlotsHandler(DB, url);
       }
       if (path === "/bookings/slot" && method === "POST") {
-        const body = await request.json().catch(function () { return {}; });
-        return await createSlotBooking(DB, env, body);
+        return await publicBookingRequest(request, env, "slot");
       }
       // v1.17 -- guest-facing deposit payment status poll, no auth (see
       // depositStatus() for why that's safe).
@@ -2799,6 +2959,9 @@ export default {
         console.error("Check-in reminder sweep failed:", e && e.message);
       })
     );
+    if (env.BOOKING_INTAKE_SECRET) {
+      ctx.waitUntil(env.DB.prepare("DELETE FROM booking_intake_windows WHERE window_start < unixepoch()-86400").run());
+    }
     ctx.waitUntil(
       releaseExpiredHolds(env.DB).catch(function (e) {
         console.error("Expired-hold release sweep failed:", e && e.message);
