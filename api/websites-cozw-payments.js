@@ -217,6 +217,8 @@ export default {
         ).bind(siteId).all();
         return json({ payments: records.results }, 200, env);
       }
+      if (pathname === "/pay/booking-review" && request.method === "GET") return await listDepositReviews(request, env);
+      if (pathname === "/pay/booking-review" && request.method === "POST") return await recordDepositReview(request, env);
       if (request.method === "GET" && pathname === "/pricing") return await handlePricing(env);
       // Generic, read-only, browser-reachable addon status check. Distinct
       // from orders-worker's /addon-check (service-binding only, worker-to-
@@ -268,7 +270,9 @@ export default {
 
 export class PaymentReconciler extends WorkerEntrypoint {
   async reconcile() {
-    return reconcilePendingPayments(this.env);
+    const result = await reconcilePendingPayments(this.env);
+    if (this.env.BEAUTY_DEPOSIT_OUTBOX === "1") await deliverDepositNotifications(this.env);
+    return result;
   }
 }
 
@@ -312,10 +316,11 @@ async function requireSiteOwner(request, env, siteId) {
   const token = (request.headers.get("authorization") || "").match(/^Bearer ([a-f0-9]{96})$/i)?.[1];
   if (!token) throw json({ error: "unauthorized" }, 401, env);
   const site = await env.DB.prepare(
-    `SELECT s.id FROM sites s JOIN sessions a ON a.owner_id=s.owner_id
+    `SELECT s.id, s.owner_id FROM sites s JOIN sessions a ON a.owner_id=s.owner_id
        WHERE s.id=?1 AND a.token=?2 AND a.expires_at>unixepoch()`
   ).bind(siteId ?? null, token).first();
   if (!site) throw json({ error: "site_not_found" }, 404, env);
+  return site.owner_id;
 }
 
 async function requireInternal(request, env) {
@@ -333,6 +338,67 @@ async function requireInternal(request, env) {
     ? crypto.subtle.timingSafeEqual(actual, expected)
     : actualBytes.reduce((result, byte, i) => result | (byte ^ expectedBytes[i]), 0) === 0;
   if (!equal) throw json({ error: "unauthorized" }, 401, env);
+}
+
+async function listDepositReviews(request, env) {
+  const siteId = new URL(request.url).searchParams.get("site_id");
+  await requireSiteOwner(request, env, siteId);
+  const { results } = await env.DB.prepare(
+    `SELECT p.reference, p.booking_id, p.amount, p.currency, p.reconciliation_issue,
+       b.status AS booking_status,
+       CASE WHEN p.status='paid' THEN 'verified' ELSE p.status END AS verification_status,
+       CASE WHEN settled.id IS NOT NULL THEN 'merchant_reported_complete' ELSE 'unknown' END AS settlement_status,
+       CASE WHEN refunded.id IS NOT NULL THEN 'refunded'
+            WHEN requested.id IS NOT NULL THEN 'refund_pending' END AS refund_status,
+       COALESCE(refunded.amount_minor,requested.amount_minor) AS refund_minor,
+       refunded.evidence AS refund_evidence, settled.evidence AS settlement_evidence,
+       (SELECT status FROM booking_notification_jobs WHERE payment_id=p.id AND kind='customer_receipt') AS receipt_delivery,
+       (SELECT status FROM booking_notification_jobs WHERE payment_id=p.id AND kind='owner_paid_booking') AS owner_alert_delivery
+     FROM payments p JOIN bookings b ON b.id=p.booking_id AND b.site_id=p.site_id
+     LEFT JOIN booking_payment_review_events settled ON settled.payment_id=p.id AND settled.action='record_settlement'
+     LEFT JOIN booking_payment_review_events requested ON requested.payment_id=p.id AND requested.action='request_refund'
+     LEFT JOIN booking_payment_review_events refunded ON refunded.payment_id=p.id AND refunded.action='record_refund'
+     WHERE p.site_id=? AND p.kind='deposit' ORDER BY p.created_at DESC,p.id DESC LIMIT 100`
+  ).bind(siteId).all();
+  return json({ payments: results }, 200, env);
+}
+
+async function recordDepositReview(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body.site_id !== "string" || typeof body.reference !== "string") {
+    return json({ error: "invalid_review_request" }, 400, env);
+  }
+  const ownerId = await requireSiteOwner(request, env, body.site_id);
+  const { action, amount_minor: amount } = body;
+  const evidence = typeof body.evidence === "string" ? body.evidence.trim() : "";
+  if (!["request_refund", "record_refund", "record_settlement"].includes(action)
+      || !evidence || evidence.length > 240
+      || (action !== "record_settlement" && (!Number.isSafeInteger(amount) || amount <= 0))) {
+    return json({ error: "invalid_review_action" }, 400, env);
+  }
+  const payment = await env.DB.prepare(
+    "SELECT id FROM payments WHERE site_id=? AND reference=? AND kind='deposit' AND status='paid'"
+  ).bind(body.site_id, body.reference).first();
+  if (!payment) return json({ error: "verified_deposit_not_found" }, 404, env);
+
+  // Settlements and refunds are recorded from evidence supplied by the
+  // merchant. This endpoint does not instruct Paynow to move funds.
+  await env.DB.prepare(
+    `INSERT INTO booking_payment_review_events (id,payment_id,actor_id,action,amount_minor,evidence)
+       SELECT ?1,id,?2,?3,?4,?5 FROM payments WHERE id=?6 AND status='paid'
+         AND (?3='record_settlement' OR ?4<=ROUND(amount*100))
+         AND (?3<>'record_refund' OR EXISTS (
+           SELECT 1 FROM booking_payment_review_events r
+           WHERE r.payment_id=?6 AND r.action='request_refund' AND r.amount_minor=?4))
+     ON CONFLICT(payment_id,action) DO NOTHING`
+  ).bind(crypto.randomUUID(), ownerId, action, action === "record_settlement" ? null : amount, evidence, payment.id).run();
+  const recorded = await env.DB.prepare(
+    "SELECT action,amount_minor,evidence,created_at FROM booking_payment_review_events WHERE payment_id=? AND action=?"
+  ).bind(payment.id, action).first();
+  if (!recorded || recorded.amount_minor !== (action === "record_settlement" ? null : amount) || recorded.evidence !== evidence) {
+    return json({ error: "invalid_review_transition" }, 409, env);
+  }
+  return json({ review: recorded, evidence_source: "merchant_reported" }, 200, env);
 }
 
 async function hasBookingsPro(env, siteId) {
@@ -923,9 +989,9 @@ async function handleDepositCharge(request, env) {
   if (!site_id || !booking_id) return json({ error: "missing_site_id_or_booking_id" }, 400, env);
   if (!await hasBookingsPro(env, site_id)) return json({ error: "bookings_pro_required" }, 402, env);
   const booking = await env.DB.prepare(
-    `SELECT b.customer_phone, b.customer_email, b.booking_type, b.amount AS quoted_amount, b.currency AS quoted_currency,
+    `SELECT b.customer_phone, b.customer_email, b.booking_type, site.template_id, b.amount AS quoted_amount, b.currency AS quoted_currency,
             s.price, s.commitment_level, s.deposit_amount, s.deposit_percent
-       FROM bookings b LEFT JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
+       FROM bookings b JOIN sites site ON site.id=b.site_id LEFT JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
       WHERE b.id=?1 AND b.site_id=?2 AND b.status='pending'
         AND b.payment_status='pending' AND b.hold_expires_at>unixepoch()`
   ).bind(booking_id, site_id).first();
@@ -933,11 +999,11 @@ async function handleDepositCharge(request, env) {
   const phone = formatZimPhone(booking.customer_phone);
   if (!phone) return json({ error: "missing_customer_phone" }, 400, env);
   const email = booking.customer_email || "receipt@websites.co.zw";
-  const configuredAmount = booking.booking_type === "interval" ? booking.quoted_amount
+  const configuredAmount = booking.quoted_amount ?? (booking.booking_type === "interval" ? null
     : booking.commitment_level === "full" ? booking.price
     : booking.commitment_level === "deposit"
       ? booking.deposit_amount ?? booking.price * booking.deposit_percent / 100
-      : null;
+      : null);
   const parsedAmount = Math.round(Number(configuredAmount) * 100) / 100;
   if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return json({ error: "bad_amount" }, 400, env);
   const previous = await env.DB.prepare(
@@ -956,6 +1022,10 @@ async function handleDepositCharge(request, env) {
   }
 
   const currency = credRow.currency === "ZIG" ? "ZIG" : "USD";
+  if (beautySlot(booking, env)
+      && currency === "ZIG" && env.BEAUTY_ENABLE_ZIG !== "1") {
+    return json({ error: "booking_currency_unavailable" }, 409, env);
+  }
   if (booking.quoted_currency && booking.quoted_currency !== currency) return json({ error: "booking_quote_changed" }, 409, env);
   const integrationId = await decryptSecret(credRow.integration_id_ciphertext, credRow.integration_id_iv, env.MERCHANT_CREDENTIALS_MASTER_KEY);
   const integrationKey = await decryptSecret(credRow.integration_key_ciphertext, credRow.integration_key_iv, env.MERCHANT_CREDENTIALS_MASTER_KEY);
@@ -964,9 +1034,11 @@ async function handleDepositCharge(request, env) {
   const resultUrl = env.RESULT_URL || "https://api.websites.co.zw/paynow/result";
 
   await env.DB.prepare(
-    `INSERT INTO payments (id, site_id, booking_id, reference, integration, currency, amount, purpose, status, kind, created_at)
-     VALUES (?1, ?2, ?3, ?4, 'owner_direct', ?5, ?6, 'booking_deposit', 'pending', 'deposit', unixepoch())`
-  ).bind(crypto.randomUUID(), site_id, booking_id, reference, currency, parsedAmount).run();
+    `INSERT INTO payments (id, site_id, booking_id, reference, integration, currency, amount, purpose, status, kind, created_at,
+       deposit_commitment, deposit_merchant_key_ciphertext, deposit_merchant_key_iv)
+     VALUES (?1, ?2, ?3, ?4, 'owner_direct', ?5, ?6, 'booking_deposit', 'pending', 'deposit', unixepoch(), ?7, ?8, ?9)`
+  ).bind(crypto.randomUUID(), site_id, booking_id, reference, currency, parsedAmount,
+    booking.commitment_level === "full" ? "full" : "deposit", credRow.integration_key_ciphertext, credRow.integration_key_iv).run();
 
   const fields = {
     resulturl: resultUrl,
@@ -1506,8 +1578,9 @@ async function handleWebhook(request, env) {
   if (!payment) return new Response("unknown reference", { status: 404 });
 
   if (!payment.poll_url && payment.status === "pending") {
-    const creds = payment.integration === "owner_direct"
-      ? await ownerCredsForSite(payment.site_id, env) : integrationByKind(payment.integration, env);
+    const creds = payment.kind === "deposit" ? await depositVerifier(env, payment)
+      : payment.integration === "owner_direct" ? await ownerCredsForSite(payment.site_id, env)
+        : integrationByKind(payment.integration, env);
     const providerPollUrl = form.get("pollurl");
     if (creds && allowedPollUrl(providerPollUrl) && await verifyPaynowHash(form, creds.key)) {
       await env.DB.prepare("UPDATE payments SET poll_url=?2, reconciliation_issue=NULL WHERE id=?1 AND poll_url IS NULL").bind(payment.id, providerPollUrl).run();
@@ -1564,12 +1637,22 @@ function allowedPollUrl(value) {
   }
 }
 
+async function depositVerifier(env, payment) {
+  const record = await env.DB.prepare(
+    "SELECT deposit_merchant_key_ciphertext AS ciphertext, deposit_merchant_key_iv AS iv FROM payments WHERE id=?"
+  ).bind(payment.id).first();
+  if (!record?.ciphertext) return ownerCredsForSite(payment.site_id, env);
+  return { key: await decryptSecret(record.ciphertext, record.iv, env.MERCHANT_CREDENTIALS_MASTER_KEY) };
+}
+
 async function pollAndConfirm(env, payment) {
   if (payment.status !== "pending") return payment.status;
   if (!allowedPollUrl(payment.poll_url)) return "pending";
 
   let creds;
-  if (payment.kind === "deposit" || payment.kind === "store_purchase") {
+  if (payment.kind === "deposit") {
+    creds = await depositVerifier(env, payment);
+  } else if (payment.kind === "store_purchase") {
     creds = await ownerCredsForSite(payment.site_id, env);
   } else {
     creds = integrationByKind(payment.integration, env);
@@ -1587,8 +1670,14 @@ async function pollAndConfirm(env, payment) {
   if (reference && reference !== payment.reference) return "pending";
   if (amount && Math.round(Number(amount) * 100) !== Math.round(payment.amount * 100)) return "pending";
 
-  const status = (fields.get("status") || "").toLowerCase();
-
+  const status = (fields.get("status") || "").trim().toLowerCase();
+  if (payment.kind === "deposit" && (PAID_STATUSES.has(status) || status === "awaiting payment")
+      && (reference !== payment.reference || !amount || !Number.isFinite(Number(amount)))) {
+    return "pending";
+  }
+  if (payment.kind === "deposit" && status === "awaiting payment" && env.BEAUTY_PAID_BOOKINGS === "1" && env.BEAUTY_EXTEND_PENDING_HOLDS === "1") {
+    await extendPendingDepositHold(env, payment);
+  }
   if (PAID_STATUSES.has(status)) {
     await confirmPaid(env, payment);
     return "paid";
@@ -1751,26 +1840,67 @@ async function confirmPaid(env, payment) {
 
 // v1.6 — deposit payment confirmed. Marks the payments row (already done in
 // confirmPaid above) and pings the owner via notify-worker.
+function beautySlot(booking, env) {
+  return env.BEAUTY_PAID_BOOKINGS === "1" && booking.booking_type === "slot"
+    && ["beauty-salon", "beauty-atelier", "beauty-maison"].includes(booking.template_id);
+}
+
+async function extendPendingDepositHold(env, payment) {
+  // Extend an active appointment hold once, for up to five minutes, after a
+  // signed status check. An expired hold is never revived by polling.
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE payments SET deposit_hold_extended_at=unixepoch()
+        WHERE id=?1 AND status='pending' AND deposit_hold_extended_at IS NULL
+          AND EXISTS (SELECT 1 FROM bookings b WHERE b.id=?2 AND b.site_id=?3 AND b.booking_type='slot'
+            AND EXISTS (SELECT 1 FROM sites WHERE id=b.site_id AND template_id IN ('beauty-salon','beauty-atelier','beauty-maison'))
+            AND b.status='pending' AND b.payment_status='pending' AND b.start_ts>b.hold_expires_at
+            AND b.hold_expires_at>unixepoch() AND b.hold_expires_at<=unixepoch()+120)`
+    ).bind(payment.id, payment.booking_id, payment.site_id),
+    env.DB.prepare(
+      `UPDATE bookings SET hold_expires_at=MIN(start_ts,hold_expires_at+300)
+        WHERE id=?1 AND site_id=?2 AND changes()=1`
+    ).bind(payment.booking_id, payment.site_id),
+  ]);
+}
+
 async function confirmDepositPaid(env, payment) {
   const currency = payment.currency === "ZIG" ? "ZIG" : "USD";
   const booking = await env.DB.prepare(
-    `SELECT b.status, s.commitment_level FROM bookings b LEFT JOIN booking_services s ON s.id=b.service_id
+    `SELECT b.status, b.booking_type, site.template_id, COALESCE(p.deposit_commitment,s.commitment_level) AS commitment_level
+       FROM bookings b JOIN sites site ON site.id=b.site_id LEFT JOIN booking_services s ON s.id=b.service_id AND s.site_id=b.site_id
+       JOIN payments p ON p.id=?3 AND p.site_id=b.site_id
       WHERE b.id=?1 AND b.site_id=?2`
-  ).bind(payment.booking_id, payment.site_id).first();
+  ).bind(payment.booking_id, payment.site_id, payment.id).first();
   if (!booking) throw new Error("Booking payment requires reconciliation");
+  const autoConfirm = beautySlot(booking, env);
+  const useOutbox = autoConfirm && env.BEAUTY_DEPOSIT_OUTBOX === "1";
   const result = await env.DB.batch([
     env.DB.prepare(
       `UPDATE bookings SET payment_status='paid', payment_reference=?2, amount=?3, currency=?4,
-         status=CASE WHEN status='pending' AND hold_expires_at IS NOT NULL AND hold_expires_at<=unixepoch()
-                     THEN 'cancelled' ELSE status END,
+         status=CASE
+           WHEN status='pending' AND (hold_expires_at IS NULL OR hold_expires_at<=unixepoch()
+             OR EXISTS (SELECT 1 FROM bookings other WHERE other.id<>bookings.id
+               AND other.site_id=bookings.site_id AND other.resource_id=bookings.resource_id
+               AND other.status IN ('pending','confirmed')
+               AND (other.hold_expires_at IS NULL OR other.hold_expires_at>unixepoch())
+               AND (other.start_ts<bookings.end_ts AND other.end_ts>bookings.start_ts
+                 OR other.start_date<bookings.end_date AND other.end_date>bookings.start_date))) THEN 'cancelled'
+           WHEN status='pending' AND booking_type='slot' AND ?6=1 THEN 'confirmed'
+           ELSE status END,
          hold_expires_at=NULL
         WHERE id=?1 AND EXISTS (SELECT 1 FROM payments WHERE id=?5 AND status='pending')`
-    ).bind(payment.booking_id, payment.reference, payment.amount, currency, payment.id),
+    ).bind(payment.booking_id, payment.reference, payment.amount, currency, payment.id, autoConfirm ? 1 : 0),
     env.DB.prepare(
       `INSERT OR IGNORE INTO booking_payments (id,booking_id,type,amount,currency,recorded_by,created_at)
        SELECT ?1,?2,?3,?4,?5,'paynow',unixepoch() FROM payments WHERE id=?6 AND status='pending'`
     ).bind("paynow_" + payment.id, payment.booking_id, booking.commitment_level === "full" ? "full" : "deposit",
       payment.amount, currency, payment.id),
+    ...(useOutbox ? ["customer_receipt", "owner_paid_booking"].map(kind => env.DB.prepare(
+      `INSERT INTO booking_notification_jobs(id,site_id,payment_id,kind)
+        SELECT ?1,site_id,id,?2 FROM payments WHERE id=?3 AND status='pending'
+        ON CONFLICT(payment_id,kind) DO NOTHING`
+    ).bind(crypto.randomUUID(), kind, payment.id)) : []),
     env.DB.prepare(
       `UPDATE payments SET status='paid', confirmed_at=unixepoch(),
          reconciliation_issue=CASE WHEN EXISTS (
@@ -1779,7 +1909,7 @@ async function confirmDepositPaid(env, payment) {
        WHERE id=?1 AND status='pending'`
     ).bind(payment.id, payment.booking_id)
   ]);
-  if (result[2].meta.changes !== 1) return;
+  if (result.at(-1).meta.changes !== 1 || useOutbox) return;
   if (env.BOOKINGS_WORKER) {
     try {
       await env.BOOKINGS_WORKER.fetch('https://internal/deposit-confirmed', {
@@ -1795,6 +1925,44 @@ async function confirmDepositPaid(env, payment) {
     }
   } else {
     console.warn('BOOKINGS_WORKER binding not configured -- deposit confirmed but owner will not be notified');
+  }
+}
+
+async function deliverDepositNotifications(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT j.id,j.kind,p.reference,p.amount,p.currency,b.status AS booking_status,
+       b.customer_email,o.email AS owner_email
+      FROM booking_notification_jobs j JOIN payments p ON p.id=j.payment_id
+      JOIN bookings b ON b.id=p.booking_id AND b.site_id=j.site_id
+      JOIN sites s ON s.id=j.site_id JOIN owners o ON o.id=s.owner_id
+      WHERE (j.status='queued' AND j.due_at<=unixepoch())
+         OR (j.status='sending' AND j.lease_until<=unixepoch())
+      ORDER BY j.due_at,j.id LIMIT 15`
+  ).all();
+  for (const job of results) {
+    const lease = crypto.randomUUID();
+    const claim = await env.DB.prepare(
+      `UPDATE booking_notification_jobs SET status='sending',attempts=attempts+1,lease_id=?2,lease_until=unixepoch()+120
+        WHERE id=?1 AND ((status='queued' AND due_at<=unixepoch())
+            OR (status='sending' AND lease_until<=unixepoch())) RETURNING attempts`
+    ).bind(job.id, lease).first();
+    if (!claim) continue;
+    const email = job.kind === "customer_receipt" ? job.customer_email : job.owner_email;
+    const bookingMessage = job.booking_status === "confirmed" ? "The appointment is confirmed."
+      : ["cancelled", "declined"].includes(job.booking_status)
+        ? "The appointment is unavailable. Contact the business to arrange the next step."
+        : "The appointment awaits business approval.";
+    const subject = job.kind === "customer_receipt" ? "Booking payment receipt" : "Verified booking payment";
+    const sent = Boolean(email) && await sendPaymentNotification(env, {
+      channel: "email", email, subject,
+      message: `Verified payment: ${job.currency} ${Number(job.amount).toFixed(2)}. Reference: ${job.reference}. ${bookingMessage}`,
+    });
+    const status = sent ? "sent" : (!email || claim.attempts >= 6) ? "failed" : "queued";
+    await env.DB.prepare(
+      `UPDATE booking_notification_jobs SET status=?3,lease_id=NULL,lease_until=NULL,
+         due_at=unixepoch()+?4,sent_at=CASE WHEN ?3='sent' THEN unixepoch() END
+       WHERE id=?1 AND lease_id=?2`
+    ).bind(job.id, lease, status, 60 * 2 ** claim.attempts).run();
   }
 }
 

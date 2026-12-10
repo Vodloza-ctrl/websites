@@ -1220,7 +1220,7 @@ async function listEmailRoutes(request, env, origin, siteId) {
 // been comprehensive. This is the real fix: no ownership check, just
 // ADMIN_SECRET, same pattern as every other /api/admin/* route.
 async function adminListEmailRoutes(request, env, origin, siteId) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const routes = await env.DB.prepare(
     "SELECT id, local_part, destination, verified, status, created_at FROM email_routes WHERE site_id=?1 ORDER BY created_at ASC"
   ).bind(siteId).all();
@@ -1326,14 +1326,27 @@ async function deleteEmailRoute(request, env, origin, siteId, routeId) {
 // ADMIN HANDLERS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function resolveAdmin(request, env) {
-  if (!env.ADMIN_SECRET) return false;
+async function resolveAdmin(request, env) {
+  if (env.REQUIRE_NAMED_ADMIN === "1") {
+    const token = resolveToken(request);
+    if (!token) return null;
+    const session = await env.DB.prepare(
+      `SELECT a.owner_id FROM sessions s JOIN named_administrators a ON a.owner_id=s.owner_id
+       WHERE s.token=? AND s.expires_at>unixepoch() AND a.enabled=1
+         AND NOT EXISTS (SELECT 1 FROM administrator_impersonations i WHERE i.session_token_digest=?)`
+    ).bind(token, await sessionTokenDigest(token)).first();
+    return session?.owner_id || null;
+  }
   const auth = request.headers.get("Authorization") || "";
-  return auth.startsWith("Bearer ") && auth.slice(7) === env.ADMIN_SECRET;
+  return env.ADMIN_SECRET && auth.startsWith("Bearer ") && timingSafe(auth.slice(7), env.ADMIN_SECRET);
+}
+
+async function sessionTokenDigest(token) {
+  return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
 }
 
 async function adminStats(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const [sites, owners, payments] = await Promise.all([
     env.DB.prepare("SELECT status, COUNT(*) AS n FROM sites GROUP BY status").all(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM owners").first(),
@@ -1358,7 +1371,7 @@ async function adminStats(request, env, origin) {
 // have silent insecure fallbacks in this file if unset, so "it works" is
 // not proof they're actually configured — this makes that checkable.
 async function adminSecretsCheck(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   return jsonResp({
     ok: true,
     secrets: {
@@ -1376,7 +1389,7 @@ async function adminSecretsCheck(request, env, origin) {
 }
 
 async function adminListSites(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const url    = new URL(request.url);
   const status = url.searchParams.get("status") || "";
   const limit  = Math.min(parseInt(url.searchParams.get("limit") || "200"), 500);
@@ -1395,7 +1408,7 @@ async function adminListSites(request, env, origin) {
 // has no phone/name/email/is_demo on it at all -- those only live on the
 // owners table. This is the endpoint that was missing.
 async function adminListOwners(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const url    = new URL(request.url);
   const limit  = Math.min(parseInt(url.searchParams.get("limit") || "500"), 1000);
   const offset = parseInt(url.searchParams.get("offset") || "0");
@@ -1406,7 +1419,7 @@ async function adminListOwners(request, env, origin) {
 }
 
 async function adminUpdateSite(request, env, origin, id) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const site = await env.DB.prepare("SELECT id FROM sites WHERE id=?1").bind(id).first();
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   const body    = await readJson(request);
@@ -1435,7 +1448,7 @@ async function adminUpdateSite(request, env, origin, id) {
 }
 
 async function adminUpdateOwner(request, env, origin, id) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const owner = await env.DB.prepare("SELECT id, phone FROM owners WHERE id=?1").bind(id).first();
   if (!owner) return jsonResp({ error: "owner_not_found" }, 404, origin);
   const body = await readJson(request);
@@ -1445,7 +1458,7 @@ async function adminUpdateOwner(request, env, origin, id) {
 }
 
 async function adminGetDomainQueue(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
 
   const url = new URL(request.url);
   const status = url.searchParams.get("status") || "pending";
@@ -1472,7 +1485,7 @@ async function adminGetDomainQueue(request, env, origin) {
 }
 
 async function adminUpdateDomainWish(request, env, origin, wishId) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
 
   const wish = await env.DB.prepare("SELECT * FROM domain_wishes WHERE id=?1").bind(wishId).first();
   if (!wish) return jsonResp({ error: "wish_not_found" }, 404, origin);
@@ -1603,7 +1616,7 @@ async function registerDomainWithCloudflare(env, domainName, wish) {
 }
 
 async function adminVerifyEmailRoute(request, env, origin, routeId) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  if (!await resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
   const route = await env.DB.prepare("SELECT * FROM email_routes WHERE id=?1").bind(routeId).first();
   if (!route) return jsonResp({ error: "not_found" }, 404, origin);
   await env.DB.prepare("UPDATE email_routes SET verified=1,status='active',updated_at=unixepoch() WHERE id=?1").bind(routeId).run();
@@ -1627,8 +1640,11 @@ async function adminVerifyEmailRoute(request, env, origin, routeId) {
 const ADMIN_SESSION_TTL = 2 * 3600;
 
 async function adminImpersonate(request, env, origin) {
-  if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
+  const administrator = await resolveAdmin(request, env);
+  if (!administrator) return jsonResp({ error: "unauthorized" }, 401, origin);
   const body = await readJson(request);
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
+  if (env.REQUIRE_NAMED_ADMIN === "1" && !reason) return jsonResp({ error: "impersonation_reason_required" }, 400, origin);
   let ownerId = body.owner_id ? String(body.owner_id) : null;
 
   if (!ownerId && body.site_id) {
@@ -1643,9 +1659,16 @@ async function adminImpersonate(request, env, origin) {
 
   const token = uid(48);
   const now = nowSec();
-  await env.DB.prepare(
+  const session = env.DB.prepare(
     "INSERT INTO sessions (token, owner_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)"
-  ).bind(token, ownerId, now + ADMIN_SESSION_TTL, now).run();
+  ).bind(token, ownerId, now + ADMIN_SESSION_TTL, now);
+  if (env.REQUIRE_NAMED_ADMIN === "1") {
+    await env.DB.batch([session, env.DB.prepare(
+      "INSERT INTO administrator_impersonations(session_token_digest,administrator_id,owner_id,reason) VALUES (?,?,?,?)"
+    ).bind(await sessionTokenDigest(token), administrator, ownerId, reason)]);
+  } else {
+    await session.run();
+  }
 
   return jsonResp({
     ok: true,

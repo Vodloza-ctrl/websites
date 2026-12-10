@@ -28,6 +28,9 @@ sqlite.exec(baseline);
 sqlite.exec(baseline);
 sqlite.exec(await readFile(new URL('../api/migrations/001_launch_transactions.sql', import.meta.url), 'utf8'));
 sqlite.exec(await readFile(new URL('../api/migrations/002_launch_reconciliation.sql', import.meta.url), 'utf8'));
+sqlite.exec(await readFile(new URL("../api/migrations/004_deposit_lifecycle.sql", import.meta.url), "utf8"));
+sqlite.exec(await readFile(new URL("../api/migrations/005_named_admins.sql", import.meta.url), "utf8"));
+sqlite.exec(await readFile(new URL("../api/migrations/006_deposit_notifications.sql", import.meta.url), "utf8"));
 
 const db = {
   prepare(sql) {
@@ -227,6 +230,19 @@ assert.equal((await (await pay('/pay/status?ref=' + roomDeposit.payment.referenc
 assert.equal(sqlite.prepare("SELECT amount FROM booking_payments WHERE booking_id=?").get(roomDeposit.booking.id).amount, 15);
 const slot = { site_id: 'site', service_id: 'deposit', date: roomDate, start_time: '10:00',
   customer_name: 'Test guest', customer_phone: '0772000003', customer_email: 'guest@example.test' };
+sqlite.prepare("UPDATE sites SET template_id='beauty-salon' WHERE id='site'").run();
+environment.BEAUTY_PAID_BOOKINGS = '1';
+environment.BEAUTY_DEPOSIT_OUTBOX = '1';
+const depositDelivery = [];
+let deliveryAvailable = false;
+environment.NOTIFY_SHARED_SECRET = 'fixture-notify-key';
+environment.NOTIFY_WORKER = {
+  async fetch(request) {
+    const payload = await request.json();
+    if (deliveryAvailable) depositDelivery.push(payload);
+    return Response.json({ ok: deliveryAvailable }, { status: deliveryAvailable ? 200 : 503 });
+  },
+};
 const held = await (await book('/bookings/slot', slot)).json();
 assert.equal(held.booking?.payment_status, 'pending', JSON.stringify(held));
 assert.equal(provider.get(held.payment.reference).amount, '3.00');
@@ -235,6 +251,19 @@ assert.equal((await (await pay('/pay/status?ref=' + held.payment.reference)).jso
 assert.equal(sqlite.prepare("SELECT amount FROM booking_payments WHERE booking_id=?").get(held.booking.id).amount, 3);
 await pay('/pay/status?ref=' + held.payment.reference);
 assert.equal(sqlite.prepare("SELECT count(*) AS n FROM booking_payments WHERE booking_id=?").get(held.booking.id).n, 1);
+
+const depositReconciler = new PaymentReconciler({}, environment);
+await depositReconciler.reconcile();
+const failedAttempt = sqlite.prepare(
+  "SELECT status,attempts FROM booking_notification_jobs WHERE kind='owner_paid_booking' AND payment_id=(SELECT id FROM payments WHERE reference=?)"
+).get(held.payment.reference);
+assert.equal(failedAttempt.status, 'queued');
+assert.equal(failedAttempt.attempts, 1);
+sqlite.exec("UPDATE booking_notification_jobs SET due_at=unixepoch()-1 WHERE status='queued'");
+deliveryAvailable = true;
+await depositReconciler.reconcile();
+await depositReconciler.reconcile();
+assert.equal(depositDelivery.filter(job => job.message.includes(held.payment.reference) && job.subject === 'Verified booking payment').length, 1);
 
 const list = await auth.fetch(request('/api/orders?site_id=site', undefined, headers), environment);
 assert.equal(list.status, 200);

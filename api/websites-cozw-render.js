@@ -7867,7 +7867,8 @@ function pollPaymentStatus(reference, manual){
         if (sbPollTimer) { clearInterval(sbPollTimer); sbPollTimer = null; }
         showPayResult(true, data.booking_status === 'cancelled' || data.booking_status === 'declined'
           ? 'Payment received after the booking closed. Contact the business with reference ' + reference + ' to resolve it.'
-          : 'Payment received. The business will review and confirm your request.');
+          : data.booking_status === 'confirmed' ? 'Payment verified. Your appointment is confirmed.'
+            : 'Payment verified. The business will review and confirm your request.');
         return;
       }
       if (status === 'cancelled' || status === 'failed') {

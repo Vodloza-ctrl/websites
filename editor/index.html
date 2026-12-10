@@ -749,6 +749,11 @@ img{display:block;max-width:100%}
       </div><div class="panel"><div class="panel-head"><div><h2>Bookings</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Guest requests and appointments</div></div><div style="display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="openBlockTimeModal()">Block time off</button><button class="btn btn-green btn-sm" id="addBookingBtn" style="display:none" onclick="openManualBookingModal()">+ Add booking</button><button class="btn btn-ghost btn-sm" onclick="loadBookings(true)">↻ Refresh</button></div></div><div class="panel-body">
       <div id="bookingsPricingSection" style="display:none;margin-bottom:14px"></div>
       <div id="bookingsProUpsell" style="display:none;margin-bottom:14px"><div class="upsell-pro upsell"><div class="upsell-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" style="display:inline-block;vertical-align:-3px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></div><div class="upsell-body"><strong>Manual entry &amp; payment tracking — Pro only</strong><p>Log phone, walk-in, and email bookings directly, and track deposits and payments with one-tap "mark as paid". Available on Bookings <b>Pro</b> ($25/mo).</p></div></div></div>
+      <details id="bookingPaymentReview" style="margin-bottom:14px" ontoggle="if(this.open) loadBookingPaymentReview()">
+        <summary>Review booking payments and refunds</summary>
+        <p id="bookingPaymentReviewStatus" role="status"></p>
+        <div id="bookingPaymentReviewList"></div>
+      </details>
       <div class="booking-filters" id="booking-filters"></div>
       <div id="bookingCalendarControls" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
         <button type="button" class="btn btn-ghost btn-sm" onclick="setBookingWeek(0)">This week</button>
@@ -2610,6 +2615,93 @@ function renderStorePaymentsPricing() {
   }
 }
 window.renderStorePaymentsPricing = renderStorePaymentsPricing;
+
+window.loadBookingPaymentReview = async function() {
+  var list = document.getElementById("bookingPaymentReviewList");
+  var status = document.getElementById("bookingPaymentReviewStatus");
+  if (!siteId || !list || !status) return;
+  list.replaceChildren();
+  status.textContent = "Loading booking payments…";
+  var path = "/pay/booking-review";
+  var result = await paymentsApi(path + "?site_id=" + encodeURIComponent(siteId));
+  if (!result.ok) { status.textContent = "Payment review is unavailable. Close and reopen to retry."; return; }
+  var payments = result.data.payments || [];
+  status.textContent = payments.length ? "" : "No online booking payments.";
+  payments.forEach(function(payment) {
+    var card = document.createElement("article");
+    card.className = "panel";
+    var body = document.createElement("div");
+    body.className = "panel-body";
+    var description = document.createElement("p");
+    var labels = {
+      verified: "Payment verified",
+      pending: "Awaiting verification",
+      cancelled: "Payment cancelled",
+      failed: "Payment failed"
+    };
+    var parts = [payment.currency + " " + Number(payment.amount).toFixed(2), labels[payment.verification_status]];
+    if (payment.reconciliation_issue === "paid_without_reservation") parts.push("Paid without an active reservation");
+    if (payment.refund_status === "refund_pending") parts.push("Refund pending");
+    if (payment.refund_status === "refunded") parts.push("Refund recorded by merchant");
+    parts.push(payment.settlement_status === "merchant_reported_complete" ? "Settlement recorded by merchant" : "Settlement unconfirmed");
+    description.textContent = parts.filter(Boolean).join(" · ");
+    var reference = document.createElement("p");
+    reference.style.overflowWrap = "anywhere";
+    reference.textContent = payment.reference;
+    body.append(description, reference);
+    card.append(body);
+    list.append(card);
+    if (payment.verification_status !== "verified") return;
+
+    var action = !payment.refund_status ? "request_refund"
+      : payment.refund_status === "refund_pending" ? "record_refund" : null;
+    var choices = [];
+    if (action) choices.push([action, action === "request_refund" ? "Open refund review" : "Record refund evidence"]);
+    if (payment.settlement_status === "unknown") choices.push(["record_settlement", "Record settlement evidence"]);
+    if (!choices.length) return;
+    var form = document.createElement("form");
+    var select = document.createElement("select");
+    select.className = "fld-select";
+    select.setAttribute("aria-label", "Payment review action");
+    choices.forEach(function(pair) { select.add(new Option(pair[1], pair[0])); });
+    var evidence = document.createElement("input");
+    evidence.className = "fld-input";
+    evidence.placeholder = "Reason or merchant reference";
+    evidence.setAttribute("aria-label", "Reason or merchant reference");
+    evidence.required = true;
+    evidence.maxLength = 240;
+    var amount = document.createElement("input");
+    amount.className = "fld-input";
+    amount.type = "number";
+    amount.step = "0.01";
+    amount.min = "0.01";
+    amount.max = String(payment.amount);
+    amount.setAttribute("aria-label", "Refund amount in " + payment.currency);
+    amount.value = payment.refund_minor == null ? Number(payment.amount).toFixed(2) : (payment.refund_minor / 100).toFixed(2);
+    amount.readOnly = payment.refund_status === "refund_pending";
+    function updateAmount() { amount.hidden = select.value === "record_settlement"; amount.required = !amount.hidden; }
+    select.addEventListener("change", updateAmount);
+    updateAmount();
+    var submit = document.createElement("button");
+    submit.className = "btn btn-ghost btn-sm";
+    submit.textContent = "Save review record";
+    var hint = document.createElement("p");
+    hint.textContent = "Complete refunds in your merchant account before recording refund evidence here.";
+    form.append(select, amount, evidence, submit, hint);
+    body.append(form);
+    form.addEventListener("submit", async function(event) {
+      event.preventDefault();
+      submit.disabled = true;
+      var response = await paymentsApi(path, {
+        method: "POST", body: JSON.stringify({ site_id: siteId, reference: payment.reference,
+          evidence: evidence.value, action: select.value, amount_minor: Math.round(Number(amount.value) * 100) })
+      });
+      if (response.ok) { loadBookingPaymentReview(); return; }
+      submit.disabled = false;
+      hint.textContent = "Couldn't save the review. Check the details or reopen the payment list.";
+    });
+  });
+};
 
 window.loadBookings = async function(force) {
   var tpl = (window.state && window.state.site && window.state.site.template_id) || "";

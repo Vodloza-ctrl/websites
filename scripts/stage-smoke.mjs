@@ -11,6 +11,8 @@ const assets = resolve(scratch, 'public');
 const fixtureKey = 'staging-fixture-key';
 const messages = [];
 const transactions = new Map();
+const providerStatuses = new Map();
+const merchantIds = new Map();
 
 function outbound(request) {
   const url = new URL(request.url);
@@ -28,6 +30,7 @@ function outbound(request) {
       const fields = new URLSearchParams(body);
       const reference = fields.get('reference');
       transactions.set(reference, fields.get('amount'));
+      merchantIds.set(reference, fields.get('id'));
       const pollurl = 'https://www.paynow.co.zw/stage-fixture/' + reference;
       return new Response(new URLSearchParams({ status: 'Ok', pollurl }).toString());
     });
@@ -35,7 +38,7 @@ function outbound(request) {
   const reference = url.pathname.split('/').at(-1);
   const amount = transactions.get(reference);
   if (!amount) return new Response(null, { status: 404 });
-  const fields = { reference, amount, status: 'Paid' };
+  const fields = { reference, amount, status: providerStatuses.get(reference) || 'Paid' };
   const hash = createHash('sha512').update(Object.values(fields).join('') + fixtureKey).digest('hex').toUpperCase();
   return new Response(new URLSearchParams({ ...fields, hash }).toString());
 }
@@ -71,15 +74,15 @@ const workers = [
     assets: { directory: assets, binding: 'ASSETS' },
   },
   worker('auth', 'api/websites-cozw-auth.js', {
-    d1Databases: db, bindings: { ...internal, OTP_HMAC_SECRET: 'stage-otp', RESEND_API_KEY: 'stage-email', AI_SERVICE_SECRET: 'stage-ai', TENANT_PATH_PREFIX: '/__stage/tenant/' },
+    d1Databases: db, bindings: { ...internal, OTP_HMAC_SECRET: 'stage-otp', REQUIRE_NAMED_ADMIN: '1', ADMIN_SECRET: 'unused-shared-fixture', RESEND_API_KEY: 'stage-email', AI_SERVICE_SECRET: 'stage-ai', TENANT_PATH_PREFIX: '/__stage/tenant/' },
     serviceBindings: { PAYMENTS_WORKER: 'payments', RENDER_WORKER: 'render', ORDERS_WORKER: 'orders', AI_WORKER: 'ai' },
   }),
   worker('bookings', 'api/websites-bookings-worker.js', {
-    d1Databases: db, bindings: { ...internal, BOOKING_INTAKE_SECRET: 'stage-rate-key', UNPAID_BOOKING_HOLD_MINUTES: '120' }, serviceBindings: { PAYMENTS_WORKER: 'payments', NOTIFY_WORKER: 'notify' },
+    d1Databases: db, bindings: { ...internal, BOOKING_INTAKE_SECRET: 'stage-rate-key', UNPAID_BOOKING_HOLD_MINUTES: '30' }, serviceBindings: { PAYMENTS_WORKER: 'payments', NOTIFY_WORKER: 'notify' },
   }),
   worker('payments', 'api/websites-cozw-payments.js', {
     d1Databases: db,
-    bindings: { ...internal, PAYNOW_USD_ID: 'stage-usd', PAYNOW_USD_KEY: fixtureKey, RESULT_URL: 'https://stage.invalid/__stage/payments/paynow/result', RETURN_URL: 'https://stage.invalid/checkout/' },
+    bindings: { ...internal, PAYNOW_USD_ID: 'stage-usd', MERCHANT_CREDENTIALS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), BEAUTY_PAID_BOOKINGS: '1', BEAUTY_EXTEND_PENDING_HOLDS: '1', BEAUTY_DEPOSIT_OUTBOX: '1', PAYNOW_USD_KEY: fixtureKey, RESULT_URL: 'https://stage.invalid/__stage/payments/paynow/result', RETURN_URL: 'https://stage.invalid/checkout/' },
     serviceBindings: { BOOKINGS_WORKER: 'bookings', NOTIFY_WORKER: 'notify' }, r2Buckets: { DIGITAL_ASSETS: 'stage-digital' },
   }),
   worker('notify', 'api/websites-notify-worker.js', { bindings: internal, serviceBindings: { AUTH_WORKER: 'auth' } }),
@@ -104,7 +107,7 @@ try {
   const database = await runtime.getD1Database('DB', 'auth');
   // D1 batch accepts one complete statement per entry. The statement splitter
   // keeps trigger bodies intact while applying the same SQL as the repository.
-  for (const name of ['api/schema.sql', 'api/migrations/001_launch_transactions.sql', 'api/migrations/002_launch_reconciliation.sql', 'api/migrations/003_booking_intake.sql']) {
+  for (const name of ['api/schema.sql', 'api/migrations/001_launch_transactions.sql', 'api/migrations/002_launch_reconciliation.sql', 'api/migrations/003_booking_intake.sql', 'api/migrations/004_deposit_lifecycle.sql', 'api/migrations/005_named_admins.sql', 'api/migrations/006_deposit_notifications.sql']) {
     const sql = (await readFile(resolve(root, name), 'utf8')).replace(/^--.*$/gm, '');
     const statements = sql.match(/\s*(?:CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;)/gi) || [];
     await database.batch(statements.filter(value => value.trim()).map(value => database.prepare(value.trim())));
@@ -201,6 +204,62 @@ try {
   assert.equal(await database.prepare("SELECT COUNT(*) AS count FROM booking_payments WHERE booking_id=?").bind(first.booking.id).first('count'), 0);
   assert.equal((await call('/__stage/bookings/bookings/slot', { ...keyed, start_time: '12:00' })).status, 409);
   assert.equal((await call('/__stage/payments/pay/exceptions?site_id=' + site.id)).status, 401);
+  const merchant = await call('/__stage/payments/merchant-credentials/connect', {
+    site_id: site.id, integration_id: 'owner-direct-fixture', integration_key: fixtureKey,
+    phone: '0772000001', email, currency: 'USD',
+  }, token);
+  assert.equal(merchant.status, 200, await merchant.clone().text());
+  assert.equal((await merchant.json()).verified, true);
+  const depositService = await call('/__stage/bookings/services', {
+    site_id: site.id, name: 'Deposit Braids', price: 20, duration_min: 30,
+    commitment_level: 'deposit', deposit_percent: 25, resource_id: resourceId,
+  }, token);
+  assert.equal(depositService.status, 201, await depositService.clone().text());
+  const paidAppointment = { ...appointment, start_time: '13:00', customer_phone: '0772000002',
+    service_id: (await depositService.json()).service.id };
+  const deposit = await call('/__stage/bookings/bookings/slot', paidAppointment);
+  assert.equal(deposit.status, 201, await deposit.clone().text());
+  const reserved = await deposit.json();
+  assert.equal(transactions.get(reserved.payment.reference), '5.00');
+  assert.equal(merchantIds.get(reserved.payment.reference), 'owner-direct-fixture');
+  const paymentPath = '/__stage/payments/pay/status?ref=' + reserved.payment.reference;
+  const fixtureExpiry = Math.floor(Date.now()/1000) + 90;
+  await database.prepare('UPDATE bookings SET hold_expires_at=? WHERE id=?').bind(fixtureExpiry, reserved.booking.id).run();
+  providerStatuses.set(reserved.payment.reference, 'Awaiting Payment');
+  const pending = await call(paymentPath);
+  assert.equal((await pending.json()).status, 'pending');
+  assert.equal(await database.prepare('SELECT hold_expires_at FROM bookings WHERE id=?').bind(reserved.booking.id).first('hold_expires_at'), fixtureExpiry + 300);
+  providerStatuses.set(reserved.payment.reference, 'Paid');
+  const verified = await call(paymentPath);
+  assert.equal((await verified.json()).booking_status, 'confirmed');
+  await call(paymentPath);
+  assert.equal(await database.prepare("SELECT COUNT(*) AS count FROM booking_notification_jobs WHERE site_id=?").bind(site.id).first('count'), 2);
+  const reviewPath = '/__stage/payments/pay/booking-review';
+  const review = { site_id: site.id, reference: reserved.payment.reference, amount_minor: 500, evidence: 'fixture merchant evidence' };
+  assert.equal((await call(reviewPath, { ...review, action: 'record_refund' }, token)).status, 409);
+  assert.equal((await call(reviewPath, { ...review, amount_minor: 501, action: 'request_refund' }, token)).status, 409);
+  assert.equal((await call(reviewPath, { ...review, action: 'request_refund' }, token)).status, 200);
+  assert.equal((await call(reviewPath, { ...review, action: 'record_refund' }, token)).status, 200);
+  assert.equal((await call(reviewPath, { ...review, action: 'record_refund' }, token)).status, 200);
+
+  const late = await call('/__stage/bookings/bookings/slot', { ...paidAppointment, start_time: '14:00' });
+  assert.equal(late.status, 201, await late.clone().text());
+  const lateBooking = await late.json();
+  await database.prepare('UPDATE bookings SET hold_expires_at=unixepoch()-1 WHERE id=?').bind(lateBooking.booking.id).run();
+  assert.equal((await call('/__stage/bookings/bookings/slot', { ...appointment, start_time: '14:00' })).status, 201);
+  assert.equal((await (await call('/__stage/payments/pay/status?ref=' + lateBooking.payment.reference)).json()).booking_status, 'cancelled');
+  const reviews = await (await call(reviewPath + '?site_id=' + site.id, undefined, token)).json();
+  assert.equal(reviews.payments.find(payment => payment.reference === lateBooking.payment.reference).reconciliation_issue, 'paid_without_reservation');
+  assert.equal(reviews.payments.find(payment => payment.reference === reserved.payment.reference).refund_status, 'refunded');
+
+  const adminWorker = await runtime.getWorker('auth');
+  const adminCall = (path, bearer) => adminWorker.fetch('https://stage.invalid' + path, { headers: { authorization: 'Bearer ' + bearer } });
+  assert.equal((await adminCall('/api/admin/stats', 'unused-shared-fixture')).status, 401);
+  assert.equal((await adminCall('/api/admin/stats', token)).status, 401);
+  await database.prepare('INSERT INTO named_administrators(owner_id) SELECT owner_id FROM sites WHERE id=?').bind(site.id).run();
+  assert.equal((await adminCall('/api/admin/stats', token)).status, 200);
+  await database.prepare('UPDATE named_administrators SET enabled=0').run();
+  assert.equal((await adminCall('/api/admin/stats', token)).status, 401);
   await database.prepare("UPDATE addons SET expires_at=unixepoch()-60 WHERE site_id=?").bind(site.id).run();
   const renewalWorker = await runtime.getWorker('renewal');
   const swept = await renewalWorker.fetch('https://stage.invalid/run', { headers: { authorization: 'Bearer stage-cron' } });

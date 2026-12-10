@@ -466,8 +466,9 @@ var API       = APP + "/api";
 var ADMIN_API = APP + "/api/admin";
 
 // Admin secret — stored in localStorage after first prompt
-var ADMIN_SECRET = localStorage.getItem("wcz_admin_secret") || "";
-if (!ADMIN_SECRET) {
+var NAMED_ADMIN = new URLSearchParams(location.search).get("auth") === "named";
+var ADMIN_SECRET = NAMED_ADMIN ? "" : localStorage.getItem("wcz_admin_secret") || "";
+if (!NAMED_ADMIN && !ADMIN_SECRET) {
   var entered = prompt("Enter admin secret (ADMIN_SECRET from Cloudflare Worker secrets):");
   if (entered) { localStorage.setItem("wcz_admin_secret", entered); ADMIN_SECRET = entered; }
 }
@@ -478,6 +479,7 @@ if (!ADMIN_SECRET) {
 // completely empty, never when it was simply wrong. Callable from a real
 // button (added to the header below) instead of requiring the console.
 window.resetAdminSecret = function() {
+  if (NAMED_ADMIN) { location.href = "/dashboard/customer.html"; return; }
   var entered = prompt("Enter the new admin secret:");
   if (!entered) return;
   localStorage.setItem("wcz_admin_secret", entered);
@@ -485,6 +487,7 @@ window.resetAdminSecret = function() {
 };
 
 function adminHeaders() {
+  if (NAMED_ADMIN) return userHeaders();
   return { "Content-Type":"application/json", "Authorization":"Bearer "+ADMIN_SECRET };
 }
 function userHeaders() {
@@ -505,10 +508,12 @@ function userHeaders() {
 // used the same name and silently shadowed it (last definition wins in
 // JS), so the metadata modal's Edit button appeared to do nothing.
 window.openOwnerEditor = async function(siteId) {
+  var reason = NAMED_ADMIN ? (prompt("Reason for opening this customer account") || "").trim() : "";
+  if (NAMED_ADMIN && !reason) return;
   var r = await fetch(ADMIN_API + "/impersonate", {
     method: "POST",
     headers: adminHeaders(),
-    body: JSON.stringify({ site_id: siteId }),
+    body: JSON.stringify({ site_id: siteId, reason: reason }),
   });
   var data = await r.json().catch(function(){ return {}; });
   if (!r.ok || !data.token) {

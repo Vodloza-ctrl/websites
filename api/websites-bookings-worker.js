@@ -1302,7 +1302,7 @@ async function allowBookingIntake(request, env, siteId) {
 }
 
 function provisionalHoldExpiry(env, bookingStarts) {
-  const minutes = Number(env.UNPAID_BOOKING_HOLD_MINUTES);
+  const minutes = Number(env.UNPAID_BOOKING_HOLD_MINUTES ?? (env.BEAUTY_PAID_BOOKINGS === "1" ? 30 : 0));
   if (!Number.isInteger(minutes) || minutes < 15 || minutes > 2880) return null;
   return Math.min(nowSec() + minutes * 60, bookingStarts);
 }
@@ -2014,8 +2014,8 @@ async function insertSlotBookingAtomic(DB, params) {
   // "inserting a new booking" either.
   const sql = `
     INSERT INTO bookings (id, site_id, resource_id, service_id, booking_type, start_ts, end_ts,
-                           customer_name, customer_phone, customer_email, status, source, block_reason, hold_expires_at, created_at, payment_status)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                           customer_name, customer_phone, customer_email, status, source, block_reason, hold_expires_at, created_at, payment_status, amount)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE NOT EXISTS (
       SELECT 1 FROM bookings
         WHERE resource_id = ? AND booking_type IN ('slot','block')
@@ -2026,7 +2026,7 @@ async function insertSlotBookingAtomic(DB, params) {
   const binds = [
     id, params.siteId, params.resourceId, params.serviceId || null, bookingType, params.startTs, params.endTs,
     params.customerName || null, params.customerPhone || null, params.customerEmail || null,
-    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now, params.paymentPending ? "pending" : "unpaid",
+    params.status, params.source || "owner", params.blockReason || null, params.holdExpiresAt || null, now, params.paymentPending ? "pending" : "unpaid", params.amount ?? null,
     params.resourceId, ...BLOCKING_STATUSES, now, params.endTs, params.startTs,
   ];
   const result = await DB.prepare(sql).bind(...binds).run();
@@ -2157,7 +2157,7 @@ async function createSlotBooking(DB, env, body, requestId) {
   }
 
   const paymentPending = commitmentLevel !== "none";
-  const holdExpiresAt = paymentPending ? nowSec() + HOLD_TTL_SECONDS : provisionalHoldExpiry(env, startTs);
+  const holdExpiresAt = paymentPending ? Math.min(startTs, nowSec() + HOLD_TTL_SECONDS) : provisionalHoldExpiry(env, startTs);
 
   let bookingId = null;
   let assignedResourceId = null;
@@ -2165,7 +2165,7 @@ async function createSlotBooking(DB, env, body, requestId) {
     const attempt = await insertSlotBookingAtomic(DB, {
       requestId, siteId: siteId, resourceId: rid, serviceId: serviceId, startTs: startTs, endTs: endTs,
       customerName: body.customer_name, customerPhone: body.customer_phone, customerEmail: body.customer_email,
-      status: "pending", source: source, holdExpiresAt, paymentPending,
+      status: "pending", source: source, holdExpiresAt, paymentPending, amount: depositAmount,
     });
     if (attempt.inserted) { bookingId = attempt.id; assignedResourceId = rid; break; }
   }
