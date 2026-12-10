@@ -240,6 +240,10 @@
         if (typeof config.onActivated === "function") await config.onActivated(tier.key);
         return;
       }
+      if (status === "needs_review") {
+        if (statusEl) statusEl.textContent = result.data.message || "Payment received and awaiting review.";
+        return;
+      }
       if (status === "cancelled" || status === "failed") {
         toastFn("Payment " + status + " \u2014 you can try again", "err");
         setBusy(btn, phoneEl, emailEl, false, buyLabel(tier, config.currentTier));

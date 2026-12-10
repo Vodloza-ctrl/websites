@@ -32,6 +32,8 @@ Implementation references: [Booking allocation and manual payments](websites-boo
 
 Report the **number and value of successfully provider-verified paid bookings** for subscribing businesses. Count each eligible confirmed booking once. Report actual verified booking payments by currency, rather than quoted service value or unpaid balances. Report gross verified receipts and net receipts after verified refunds or reversals. Exclude test activity, subscription charges, manual verifications, duplicates, and paid exceptions that have not resulted in a valid booking. Track merchant settlement separately from payment verification.
 
+See [MVP readiness and hosted staging gates](BEAUTY-READINESS.md) for implementation evidence and release status.
+
 ## Local staging
 
 Run `npm ci`, `npm test`, and `npm run test:staging` under Node 24. The fixture intercepts outbound requests, simulates Resend and Paynow, and rejects other external fetches. No live credentials are needed. It uses fresh storage for each run. Stage HTML is built with `node scripts/build-static.mjs dist --staging`. The corresponding production-safe static build is `node scripts/build-static.mjs dist`. The production Pages build settings remain unchanged pending release approval.
@@ -52,7 +54,7 @@ Use an access-controlled staging gateway and stage Auth, Bookings, Payments, Ren
 
 ## Rollback
 
-Record the stage DB bookmark, gateway deployment, Pages deployment and worker versions before a hosted cutover. Apply migrations 002 through 006 before releasing the updated Workers or enabling their flags. Set a staging-only BOOKING_INTAKE_SECRET and UNPAID_BOOKING_HOLD_MINUTES for staged verification. The current fixture uses the approved 30-minute provisional hold. Keep the additive columns and indexes on code rollback. Disable the pilot and provider feature flags first if the new paths are unstable. Roll back the gateway, static bundle and compatible Worker versions as a set. A database restore can discard writes since the bookmark. Record pending Paynow references before any restore and reconcile them after recovery.
+Record the stage DB bookmark, gateway deployment, Pages deployment and worker versions before a hosted cutover. Apply migrations 002 through 008 before releasing the updated Workers or enabling their flags. Set a staging-only BOOKING_INTAKE_SECRET and UNPAID_BOOKING_HOLD_MINUTES for staged verification. The current fixture uses the approved 30-minute provisional hold. Keep the additive columns and indexes on code rollback. Disable the pilot and provider feature flags first if the new paths are unstable. Roll back the gateway, static bundle and compatible Worker versions as a set. A database restore can discard writes since the bookmark. Record pending Paynow references before any restore and reconcile them after recovery.
 
 ## Business decisions
 

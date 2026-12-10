@@ -185,6 +185,7 @@ const DEAD_STATUSES = new Set(["cancelled", "failed", "disputed", "refunded"]);
 // (one-time / permanent instead of monthly).
 const ADDON_USD_PRICE = {
   bookings: { basic: 12, pro: 25 },
+  beauty_starter: { monthly: 5 },
   'template:hospitality-sands': { unlock: 15 },
   'template:hospitality-wild': { unlock: 15 },
   'template:beauty-atelier': { unlock: 15 },
@@ -272,6 +273,12 @@ export class PaymentReconciler extends WorkerEntrypoint {
   async reconcile() {
     const result = await reconcilePendingPayments(this.env);
     if (this.env.BEAUTY_DEPOSIT_OUTBOX === "1") await deliverDepositNotifications(this.env);
+    if (this.env.BEAUTY_DURABLE_REMINDERS === "1" && this.env.BOOKINGS_WORKER && this.env.INTERNAL_SHARED_SECRET) {
+      const response = await this.env.BOOKINGS_WORKER.fetch(new Request("https://internal/internal/beauty-reminders", {
+        method: "POST", headers: { "x-internal-secret": this.env.INTERNAL_SHARED_SECRET },
+      }));
+      if (!response.ok) throw new Error("Beauty reminders unavailable");
+    }
     return result;
   }
 }
@@ -403,7 +410,7 @@ async function recordDepositReview(request, env) {
 
 async function hasBookingsPro(env, siteId) {
   const row = await env.DB.prepare(
-    `SELECT 1 FROM addons WHERE site_id=?1 AND addon_type='bookings' AND tier='pro'
+    `SELECT 1 FROM addons WHERE site_id=?1 AND (addon_type='bookings' AND tier='pro' OR addon_type='beauty_starter' AND tier='monthly')
        AND (status='active' AND (expires_at IS NULL OR CAST(expires_at AS INTEGER)>unixepoch())
          OR status='grace' AND CAST(grace_until AS INTEGER)>unixepoch())`
   ).bind(siteId).first();
@@ -480,6 +487,7 @@ async function handlePaySitePlan(body, env) {
     .prepare("SELECT id, owner_id, status, plan FROM sites WHERE id = ?1")
     .bind(siteId).first();
   if (!site) return json({ error: "site_not_found" }, 404, env);
+  if (site.plan === "beauty_starter") return json({ error: "use_beauty_starter_checkout" }, 409, env);
 
   // Amount: USD from the price list. ZiG is derived server-side from
   // env.ZIG_RATE — we NEVER trust a client-supplied amount for money owed.
@@ -567,6 +575,11 @@ async function handlePaySitePlan(body, env) {
 }
 
 // v1.4 addon flow -- unchanged. Addons stay USD-only for now.
+function beautySubscriptionEligible(site) {
+  return Boolean(site.draft_subdomain && !site.custom_domain && site.template_id === "beauty-salon"
+    && (site.plan === "beauty_starter" || (["starter","trial"].includes(site.plan) && site.status === "draft")));
+}
+
 async function handlePayAddon(body, env) {
   const siteId = body.site_id;
   const addonType = body.addon_type;
@@ -579,20 +592,33 @@ async function handlePayAddon(body, env) {
   if (!addonType || !ADDON_USD_PRICE[addonType]) return json({ error: "bad_addon_type" }, 400, env);
   if (!tier || !ADDON_USD_PRICE[addonType][tier]) return json({ error: "bad_tier" }, 400, env);
 
+  const beauty = addonType === "beauty_starter";
+  if (beauty && env.BEAUTY_STARTER_CHECKOUT !== "1") return json({ error: "beauty_checkout_unavailable" }, 503, env);
+  if (beauty && body.currency && body.currency !== "USD") return json({ error: "currency_unavailable" }, 400, env);
   const currency = "USD";
   const creds = integrationFor(currency, env);
   if (!creds) return json({ error: "currency_unavailable", currency }, 400, env);
 
-  const site = await env.DB.prepare("SELECT id FROM sites WHERE id = ?1").bind(siteId).first();
+  const site = await env.DB.prepare("SELECT id, plan, status, template_id, draft_subdomain, custom_domain FROM sites WHERE id = ?1").bind(siteId).first();
   if (!site) return json({ error: "site_not_found" }, 404, env);
 
+  if (beauty && !beautySubscriptionEligible(site)) return json({ error: "beauty_site_ineligible" }, 409, env);
   const amount = ADDON_USD_PRICE[addonType][tier];
   const reference = `WCZ-ADDON-${crypto.randomUUID().replace(/-/g, "")}`;
 
-  await env.DB.prepare(
+  const created = await env.DB.prepare(
     `INSERT INTO payments (id, site_id, reference, integration, currency, amount, purpose, status, kind, addon_type, addon_tier, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'addon_purchase', 'pending', 'addon', ?7, ?8, unixepoch())`
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'addon_purchase', 'pending', 'addon', ?7, ?8, unixepoch()) ON CONFLICT DO NOTHING`
   ).bind(crypto.randomUUID(), siteId, reference, creds.kind, currency, amount, addonType, tier).run();
+
+  if (beauty && !created.meta.changes) {
+    const existing = await env.DB.prepare(
+      "SELECT reference,poll_url,status FROM payments WHERE site_id=? AND addon_type='beauty_starter' AND status='pending'"
+    ).bind(siteId).first();
+    if (existing?.poll_url) return json(existing, 200, env);
+    return json({ error: "checkout_pending_reconciliation" }, 409, env);
+  }
+  if (!created.meta.changes) return json({ error: "checkout_conflict" }, 409, env);
 
   const fields = {
     resulturl: env.RESULT_URL,
@@ -656,6 +682,7 @@ async function handlePricing(env) {
   return json({
     ok: true,
     usd: USD_PRICE,
+    beauty_starter_usd: env.BEAUTY_STARTER_CHECKOUT === "1" ? ADDON_USD_PRICE.beauty_starter.monthly : null,
     zig: rate ? { starter: zigAmountFor("starter", env), pro: zigAmountFor("pro", env) } : null,
     zig_rate: rate,
     zig_buffer_pct: ZIG_BUFFER_PCT,
@@ -1606,6 +1633,10 @@ async function handleStatus(request, url, env) {
   }
   const status = payment.status === "pending" ? await pollAndConfirm(env, payment) : payment.status;
   const details = { reference, status, site_id: payment.site_id, purpose: payment.purpose };
+  if (payment.addon_type === "beauty_starter" && status === "paid") {
+    const outcome = await env.DB.prepare("SELECT reconciliation_issue FROM payments WHERE id=?").bind(payment.id).first();
+    details.reconciliation_issue = outcome?.reconciliation_issue || null;
+  }
   if (status === "paid" && payment.kind === "store_purchase") {
     const order = await env.DB.prepare(
       "SELECT id, digital_download_token FROM orders WHERE payment_id=?1"
@@ -1675,6 +1706,8 @@ async function pollAndConfirm(env, payment) {
       && (reference !== payment.reference || !amount || !Number.isFinite(Number(amount)))) {
     return "pending";
   }
+  if (payment.addon_type === "beauty_starter" && PAID_STATUSES.has(status)
+      && (reference !== payment.reference || !amount || !Number.isFinite(Number(amount)))) return "pending";
   if (payment.kind === "deposit" && status === "awaiting payment" && env.BEAUTY_PAID_BOOKINGS === "1" && env.BEAUTY_EXTEND_PENDING_HOLDS === "1") {
     await extendPendingDepositHold(env, payment);
   }
@@ -1726,7 +1759,34 @@ async function ownerCredsForSite(site_id, env) {
  * bookings-worker's schema for this lands.
  * v1.5: Added domain registration handling after successful payment.
  */
+async function confirmBeautySubscription(env, payment) {
+  const pending = "EXISTS (SELECT 1 FROM payments WHERE id=?2 AND status='pending')";
+  const eligible = `template_id='beauty-salon' AND draft_subdomain IS NOT NULL AND custom_domain IS NULL
+    AND (plan='beauty_starter' OR (plan IN ('starter','trial') AND status='draft'))
+    AND (SELECT COUNT(*) FROM resources WHERE site_id=?1 AND active=1)<=2`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE sites SET plan='beauty_starter',status='published',published_at=COALESCE(published_at,unixepoch()),
+       expires_at=MAX(unixepoch(),COALESCE(expires_at,0))+2592000,updated_at=unixepoch()
+       WHERE id=?1 AND ${pending} AND ${eligible}`
+    ).bind(payment.site_id, payment.id),
+    env.DB.prepare(
+      `INSERT INTO addons(id,site_id,addon_type,tier,status,price_usd,billing_cycle,activated_at,expires_at,created_at,updated_at)
+        SELECT ?2,id,'beauty_starter','monthly','active',5,'monthly',unixepoch(),expires_at,unixepoch(),unixepoch()
+          FROM sites WHERE id=?1 AND changes()=1
+       ON CONFLICT(site_id,addon_type) DO UPDATE SET status='active',expires_at=excluded.expires_at,
+         grace_until=NULL,updated_at=unixepoch()`
+    ).bind(payment.site_id, "addon_" + crypto.randomUUID()),
+    env.DB.prepare(
+      `UPDATE payments SET status='paid',confirmed_at=unixepoch(),
+         reconciliation_issue=CASE WHEN changes()=0 THEN 'beauty_subscription_needs_review' END
+       WHERE id=? AND status='pending'`
+    ).bind(payment.id),
+  ]);
+}
+
 async function confirmPaid(env, payment) {
+  if (payment.kind === "addon" && payment.addon_type === "beauty_starter") return confirmBeautySubscription(env, payment);
   if (payment.kind === "deposit") return confirmDepositPaid(env, payment);
   if (payment.kind === "store_purchase") return confirmStorePurchasePaid(env, payment);
   if (payment.kind === "store_payments_subscription") return confirmStorePaymentsSubscriptionPaid(env, payment);

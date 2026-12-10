@@ -747,6 +747,11 @@ img{display:block;max-width:100%}
           </div>
         </div>
       </div><div class="panel"><div class="panel-head"><div><h2>Bookings</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Guest requests and appointments</div></div><div style="display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="openBlockTimeModal()">Block time off</button><button class="btn btn-green btn-sm" id="addBookingBtn" style="display:none" onclick="openManualBookingModal()">+ Add booking</button><button class="btn btn-ghost btn-sm" onclick="loadBookings(true)">↻ Refresh</button></div></div><div class="panel-body">
+      <div id="beautyPricingSection" style="display:none;margin-bottom:14px"></div>
+      <div id="beautyBookingLink" hidden style="margin-bottom:14px">
+        <a id="beautyPublicBookingLink" target="_blank" rel="noopener">Open public booking link</a>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="copyBeautyBookingLink()">Copy booking link</button>
+      </div>
       <div id="bookingsPricingSection" style="display:none;margin-bottom:14px"></div>
       <div id="bookingsProUpsell" style="display:none;margin-bottom:14px"><div class="upsell-pro upsell"><div class="upsell-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" style="display:inline-block;vertical-align:-3px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></div><div class="upsell-body"><strong>Manual entry &amp; payment tracking — Pro only</strong><p>Log phone, walk-in, and email bookings directly, and track deposits and payments with one-tap "mark as paid". Available on Bookings <b>Pro</b> ($25/mo).</p></div></div></div>
       <details id="bookingPaymentReview" style="margin-bottom:14px" ontoggle="if(this.open) loadBookingPaymentReview()">
@@ -823,11 +828,13 @@ img{display:block;max-width:100%}
   <div class="tpl-modal-box" style="max-width:460px">
     <div class="tpl-modal-head"><h2>Add a booking</h2><button class="btn btn-ghost btn-sm" onclick="closeManualBookingModal()">✕ Close</button></div>
     <div class="tpl-modal-body" style="display:block">
-      <div class="fld-group"><label class="fld-label">Room</label><select class="fld-select" id="mb_resource_id"></select></div>
+      <div class="fld-group"><label class="fld-label" for="mb_resource_id">Room</label><select class="fld-select" id="mb_resource_id"></select></div>
       <div class="two">
-        <div class="fld-group"><label class="fld-label">Check-in</label><input class="fld-input" type="date" id="mb_start_date"></div>
-        <div class="fld-group"><label class="fld-label">Check-out</label><input class="fld-input" type="date" id="mb_end_date"></div>
+        <div class="fld-group"><label class="fld-label" for="mb_start_date">Check-in</label><input class="fld-input" type="date" id="mb_start_date"></div>
+        <div class="fld-group" id="mb_end_group"><label class="fld-label" for="mb_end_date">Check-out</label><input class="fld-input" type="date" id="mb_end_date"></div>
+        <div class="fld-group" id="mb_time_group" hidden><label class="fld-label" for="mb_time">Start time (Harare)</label><input class="fld-input" type="time" id="mb_time"></div>
       </div>
+      <div class="fld-group" id="mb_service_group" hidden><label class="fld-label" for="mb_service">Service</label><select class="fld-select" id="mb_service"></select></div>
       <div class="fld-group"><label class="fld-label">Customer name</label><input class="fld-input" id="mb_customer_name" placeholder="e.g. Tendai Moyo"></div>
       <div class="two">
         <div class="fld-group"><label class="fld-label">Phone <span class="fld-hint">optional</span></label><input class="fld-input" id="mb_customer_phone" placeholder="0772 000 000"></div>
@@ -1241,6 +1248,7 @@ window.updateVideoPreview = function() {
   state.gallery=Array.isArray(inner.images&&inner.images.gallery)?inner.images.gallery:[];
   if (raw.favicon) { window._storedFavicon = raw.favicon; }
   populateForm();renderGallery();renderImagePreviews();updateBudget(null);initDesignTab();loadMerchantStatus();loadProducts();
+  if (location.hash === "#bookings" && typeof window.loadBookings === "function") window.switchTab("bookings");
   document.getElementById("topSiteName").textContent=state.site.site_name||"Your site";
   document.getElementById("pubUrl").textContent=(state.site.draft_subdomain||"yoursite")+".websites.co.zw";
   var badge=document.getElementById("statusBadge");
@@ -2554,8 +2562,57 @@ async function fetchBookingsTier() {
   var upsell = document.getElementById("bookingsProUpsell");
   if (addBtn) addBtn.style.display = isPro ? "inline-flex" : "none";
   if (upsell) upsell.style.display = "none";
-  renderBookingsPricing();
+  if (!await renderBeautyPricing()) renderBookingsPricing();
 }
+
+async function renderBeautyPricing() {
+  var site = state.site;
+  var container = document.getElementById("beautyPricingSection");
+  var linkBlock = document.getElementById("beautyBookingLink");
+  container.style.display = "none";
+  linkBlock.hidden = true;
+  if (!site || site.template_id !== "beauty-salon") return false;
+  var subscribed = site.plan === "beauty_starter";
+  if (subscribed && site.draft_subdomain && ["published", "grace"].includes(site.status)) {
+    var url = PAYMENTS_API_BASE.startsWith("/__stage/")
+      ? location.origin + "/__stage/tenant/" + encodeURIComponent(site.draft_subdomain) + "/"
+      : "https://" + site.draft_subdomain + ".websites.co.zw/";
+    document.getElementById("beautyPublicBookingLink").href = url;
+    linkBlock.hidden = false;
+  }
+  if (!subscribed && (!["starter", "trial"].includes(site.plan) || site.status !== "draft" || site.custom_domain)) return false;
+  var price = await paymentsApi("/pricing");
+  if (!price.data.beauty_starter_usd || typeof WczCheckout === "undefined") return subscribed;
+  document.getElementById("bookingsPricingSection").style.display = "none";
+  WczCheckout.renderPricingSection({
+    namespace: "beauty-starter", containerId: "beautyPricingSection", toast: toast,
+    tiers: [{ key: "monthly", label: subscribed ? "Renew Beauty Starter" : "Beauty Starter",
+      price: price.data.beauty_starter_usd, features: ["Beauty website and booking link", "One location and two staff", "Online and manual appointments", "Verified Paynow deposits and full payments"] }],
+    purchase: function(tier, phone, email) {
+      return paymentsApi("/pay", { method: "POST", body: JSON.stringify({
+        kind: "addon", addon_type: "beauty_starter", tier: tier, currency: "USD", site_id: siteId, phone: phone, email: email
+      }) });
+    },
+    pollStatus: async function(ref) {
+      var result = await paymentsApi("/pay/status?ref=" + encodeURIComponent(ref));
+      if (result.data.reconciliation_issue) {
+        return { ok: true, data: { status: "needs_review", message: "Payment received. Contact support with reference " + ref + "." } };
+      }
+      return result;
+    },
+    onActivated: function() { location.reload(); }
+  });
+  return true;
+}
+
+window.copyBeautyBookingLink = async function() {
+  try {
+    await navigator.clipboard.writeText(document.getElementById("beautyPublicBookingLink").href);
+    toast("Booking link copied", "ok");
+  } catch (_) {
+    toast("Open the booking link and copy the address", "err");
+  }
+};
 
 function renderBookingsPricing() {
   var savedEmail = ((window.state && window.state.content && window.state.content.content && window.state.content.content.contact) || {}).email;
@@ -2641,6 +2698,9 @@ window.loadBookingPaymentReview = async function() {
     };
     var parts = [payment.currency + " " + Number(payment.amount).toFixed(2), labels[payment.verification_status]];
     if (payment.reconciliation_issue === "paid_without_reservation") parts.push("Paid without an active reservation");
+    else if (["cancelled", "declined"].includes(payment.booking_status) && payment.verification_status === "verified") {
+      parts.push("Appointment cancelled. Review the verified payment.");
+    }
     if (payment.refund_status === "refund_pending") parts.push("Refund pending");
     if (payment.refund_status === "refunded") parts.push("Refund recorded by merchant");
     parts.push(payment.settlement_status === "merchant_reported_complete" ? "Settlement recorded by merchant" : "Settlement unconfirmed");
@@ -2891,8 +2951,23 @@ window.setBookingStatus = async function(bookingId, newStatus, btnEl) {
 
 window.openManualBookingModal = function() {
   var sel = document.getElementById("mb_resource_id");
-  var rooms = (v3state.rooms || []).filter(function(r) { return r.resource_id && r.name; });
-  if (!rooms.length) { toast("Add and save a room first, so it can sync to the booking calendar.", "err"); return; }
+  var slot = isSlotBookingTemplate(state.site.template_id);
+  var rooms = (slot ? v3state.team || [] : v3state.rooms || []).filter(function(r) { return r.resource_id && r.name; });
+  if (!rooms.length) { toast(slot ? "Add and save a staff member first" : "Add and save a room first", "err"); return; }
+  document.querySelector('label[for="mb_resource_id"]').textContent = slot ? "Staff member" : "Room";
+  document.querySelector('label[for="mb_start_date"]').textContent = slot ? "Appointment date" : "Check-in";
+  document.getElementById("mb_time_group").hidden = !slot;
+  document.getElementById("mb_end_group").hidden = slot;
+  document.getElementById("mb_service_group").hidden = !slot;
+  document.getElementById("mb_time").value = "";
+  if (slot) {
+    var services = (v3state.bookingServices || []).filter(function(service) { return service.service_id && service.name; });
+    if (!services.length) { toast("Add and save a bookable service first", "err"); return; }
+    document.getElementById("mb_service").replaceChildren.apply(
+      document.getElementById("mb_service"), services.map(function(service) { return new Option(service.name, service.service_id); })
+    );
+  }
+  document.getElementById("mb_status").disabled = slot;
   sel.innerHTML = rooms.map(function(r) { return '<option value="' + escV3(r.resource_id) + '">' + escV3(r.name) + '</option>'; }).join("");
   document.getElementById("mb_start_date").value = "";
   document.getElementById("mb_end_date").value = "";
@@ -2910,7 +2985,10 @@ window.closeManualBookingModalOutside = function(e) {
   if (e.target === document.getElementById("manualBookingModal")) closeManualBookingModal();
 };
 window.submitManualBooking = async function() {
+  var slot = isSlotBookingTemplate(state.site.template_id);
   var resourceId = document.getElementById("mb_resource_id").value;
+  var time = document.getElementById("mb_time").value;
+  var serviceId = document.getElementById("mb_service").value;
   var startDate = document.getElementById("mb_start_date").value;
   var endDate = document.getElementById("mb_end_date").value;
   var customerName = document.getElementById("mb_customer_name").value.trim();
@@ -2918,9 +2996,10 @@ window.submitManualBooking = async function() {
   var customerEmail = document.getElementById("mb_customer_email").value.trim();
   var channel = document.getElementById("mb_channel").value;
   var status = document.getElementById("mb_status").value;
-  if (!resourceId) { toast("Choose a room", "err"); return; }
-  if (!startDate || !endDate) { toast("Choose check-in and check-out dates", "err"); return; }
-  if (startDate >= endDate) { toast("Check-out must be after check-in", "err"); return; }
+  if (!resourceId) { toast(slot ? "Choose a staff member" : "Choose a room", "err"); return; }
+  if (slot && (!startDate || !time || !serviceId)) { toast("Choose the appointment date, time and service", "err"); return; }
+  if (!slot && (!startDate || !endDate)) { toast("Choose check-in and check-out dates", "err"); return; }
+  if (!slot && startDate >= endDate) { toast("Check-out must be after check-in", "err"); return; }
   if (!customerName) { toast("Customer name is required", "err"); return; }
   var btn = document.getElementById("mbSubmitBtn");
   btn.disabled = true; btn.textContent = "Adding…";
@@ -2929,6 +3008,7 @@ window.submitManualBooking = async function() {
     body: JSON.stringify({
       site_id: siteId,
       resource_id: resourceId,
+      ...(slot ? { service_id: serviceId, date: startDate, start_time: time } : {}),
       start_date: startDate,
       end_date: endDate,
       customer_name: customerName,

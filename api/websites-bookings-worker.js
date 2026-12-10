@@ -764,8 +764,8 @@ async function getBookingsTier(DB, siteId) {
   if (!siteId) return null;
   try {
     const row = await DB.prepare(
-      `SELECT status, tier FROM addons
-         WHERE site_id=? AND addon_type='bookings'
+      `SELECT status, CASE WHEN addon_type='beauty_starter' THEN 'pro' ELSE tier END AS tier FROM addons
+         WHERE site_id=? AND addon_type IN ('bookings','beauty_starter')
            AND (status='active' AND (expires_at IS NULL OR CAST(expires_at AS INTEGER)>unixepoch())
              OR status='grace' AND CAST(grace_until AS INTEGER)>unixepoch())
          LIMIT 1`
@@ -823,9 +823,14 @@ async function createResource(DB, ownerId, body) {
   await assertSiteOwnership(DB, body.site_id, ownerId);
   await requireBookingsAddon(DB, body.site_id, "basic");
   const id = newId("rm");
-  await DB.prepare(
+  try {
+    await DB.prepare(
     `INSERT INTO resources (id, site_id, name, active, created_at) VALUES (?, ?, ?, 1, ?)`
   ).bind(id, body.site_id, body.name, nowSec()).run();
+  } catch (error) {
+    if (String(error.message).includes("beauty_staff_limit")) return err("Beauty Starter supports two active staff", 409);
+    throw error;
+  }
   return json({ resource: { id: id, site_id: body.site_id, name: body.name, active: 1 } }, 201);
 }
 
@@ -836,8 +841,12 @@ async function updateResource(DB, ownerId, resourceId, body) {
   await requireBookingsAddon(DB, existing.site_id, "basic");
   const name = body.name != null ? body.name : existing.name;
   const active = body.active != null ? (body.active ? 1 : 0) : existing.active;
-  await DB.prepare(`UPDATE resources SET name = ?, active = ? WHERE id = ?`)
-    .bind(name, active, resourceId).run();
+  try {
+    await DB.prepare(`UPDATE resources SET name = ?, active = ? WHERE id = ?`).bind(name, active, resourceId).run();
+  } catch (error) {
+    if (String(error.message).includes("beauty_staff_limit")) return err("Beauty Starter supports two active staff", 409);
+    throw error;
+  }
   return json({ ok: true });
 }
 
@@ -1031,6 +1040,55 @@ function harareDateString(utcMs, dayOffset) {
 // check-in date, the guest still deserves their reminder -- this sweep
 // is guest-facing courtesy on an already-confirmed booking, not a new
 // paid action, so it runs regardless of current addon status.
+async function runBeautyAppointmentReminders(DB, env) {
+  await DB.prepare(
+    `INSERT INTO appointment_reminder_jobs(booking_id,appointment_start,due_at)
+     SELECT b.id,b.start_ts,unixepoch() FROM bookings b JOIN sites s ON s.id=b.site_id
+      WHERE s.plan='beauty_starter' AND b.booking_type='slot' AND b.status='confirmed'
+        AND b.start_ts>unixepoch() AND b.start_ts<=unixepoch()+86400
+        AND b.customer_email IS NOT NULL AND b.checkin_reminder_sent_at IS NULL
+     ON CONFLICT(booking_id,appointment_start) DO NOTHING`
+  ).run();
+  const { results } = await DB.prepare(
+    `SELECT r.booking_id,r.appointment_start FROM appointment_reminder_jobs r
+      WHERE r.status='queued' AND r.due_at<=unixepoch()
+         OR r.status='sending' AND r.lease_until<=unixepoch()
+      ORDER BY r.due_at,r.booking_id LIMIT 20`
+  ).all();
+  for (const job of results) {
+    const lease = crypto.randomUUID();
+    const claim = await DB.prepare(
+      `UPDATE appointment_reminder_jobs SET status='sending',attempts=attempts+1,
+         lease_id=?3,lease_until=unixepoch()+120
+       WHERE booking_id=?1 AND appointment_start=?2
+         AND (status='queued' AND due_at<=unixepoch() OR status='sending' AND lease_until<=unixepoch())
+       RETURNING attempts`
+    ).bind(job.booking_id, job.appointment_start, lease).first();
+    if (!claim) continue;
+    const booking = await DB.prepare(
+      `SELECT b.customer_email,s.site_name FROM bookings b JOIN sites s ON s.id=b.site_id
+       WHERE b.id=?1 AND b.start_ts=?2 AND b.status='confirmed' AND b.start_ts>unixepoch()
+         AND b.checkin_reminder_sent_at IS NULL`
+    ).bind(job.booking_id, job.appointment_start).first();
+    const sent = booking?.customer_email && await sendNotifyChannel(env, {
+      channel: "email", email: booking.customer_email, subject: "Appointment reminder",
+      message: `Your appointment at ${booking.site_name || "the business"} is on ${harareDateString(job.appointment_start*1000,0)} at ${utcSecToHarareTimeString(job.appointment_start)} (Harare time).`,
+    });
+    const status = sent ? "sent" : !booking ? "superseded" : claim.attempts>=6 ? "failed" : "queued";
+    await DB.batch([
+      DB.prepare(
+        `UPDATE bookings SET checkin_reminder_sent_at=unixepoch() WHERE id=?1 AND start_ts=?2 AND ?4='sent'
+          AND EXISTS (SELECT 1 FROM appointment_reminder_jobs WHERE booking_id=?1 AND appointment_start=?2 AND lease_id=?3)`
+      ).bind(job.booking_id, job.appointment_start, lease, status),
+      DB.prepare(
+        `UPDATE appointment_reminder_jobs SET status=?4,due_at=unixepoch()+?5,lease_id=NULL,lease_until=NULL
+         WHERE booking_id=?1 AND appointment_start=?2 AND lease_id=?3`
+      ).bind(job.booking_id, job.appointment_start, lease, status, 60 * 2 ** claim.attempts),
+    ]);
+  }
+  return { checked: results.length };
+}
+
 async function runCheckinReminders(DB, env) {
   const today = harareDateString(Date.now(), 0);
   const tomorrow = harareDateString(Date.now(), 1);
@@ -1039,9 +1097,10 @@ async function runCheckinReminders(DB, env) {
     `SELECT * FROM bookings
        WHERE status='confirmed' AND checkin_reminder_sent_at IS NULL
          AND (booking_type='interval' AND start_date BETWEEN ?1 AND ?2
-           OR booking_type='slot' AND start_ts>=?3 AND start_ts<?4)
+           OR booking_type='slot' AND start_ts>=?3 AND start_ts<?4
+             AND (?5=0 OR NOT EXISTS (SELECT 1 FROM sites WHERE id=bookings.site_id AND plan='beauty_starter')))
        ORDER BY COALESCE(start_ts, unixepoch(start_date)) LIMIT 100`
-  ).bind(today, tomorrow, nowSec(), harareLocalToUtcSec(dayAfter, "00:00")).all();
+  ).bind(today, tomorrow, nowSec(), harareLocalToUtcSec(dayAfter, "00:00"), env.BEAUTY_DURABLE_REMINDERS === "1" ? 1 : 0).all();
 
   const bookings = rows.results || [];
   let sentCount = 0;
@@ -1473,6 +1532,31 @@ async function createBooking(DB, env, body, requestId) {
 // hold they haven't confirmed with the guest yet.
 // ---------------------------------------------------------------------------
 const MANUAL_CHANNELS = ["phone", "walk_in", "email", "other"];
+
+async function createManualAppointment(DB, ownerId, body) {
+  const { site_id: siteId, resource_id: resourceId, service_id: serviceId, date, start_time: time } = body;
+  if (!siteId || !resourceId || !serviceId || !isValidISODate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time || "")
+      || typeof body.customer_name !== "string" || !body.customer_name.trim() || body.customer_name.length>120) {
+    return err("Choose a service, staff member, date and time, and enter a customer name", 400);
+  }
+  await assertSiteOwnership(DB, siteId, ownerId);
+  await requireBookingsAddon(DB, siteId, "pro");
+  const service = await DB.prepare(
+    `SELECT s.duration_min FROM booking_services s JOIN resources r ON r.site_id=s.site_id
+       WHERE s.site_id=?1 AND r.id=?2 AND s.id=?3 AND s.active=1 AND r.active=1
+         AND (s.resource_id IS NULL OR s.resource_id=?2)`
+  ).bind(siteId, resourceId, serviceId).first();
+  if (!service) return err("Service or staff is unavailable", 409);
+  const startTs = harareLocalToUtcSec(date, time);
+  const result = await insertSlotBookingAtomic(DB, {
+    siteId, resourceId, serviceId, startTs, endTs: startTs + service.duration_min * 60, status: "confirmed",
+    source: MANUAL_CHANNELS.includes(body.channel) ? body.channel : "other", customerName: body.customer_name.trim(),
+    customerPhone: typeof body.customer_phone === "string" ? body.customer_phone.slice(0,40) : null,
+    customerEmail: typeof body.customer_email === "string" ? body.customer_email.slice(0,254) : null,
+  });
+  if (!result.inserted) return err("That staff member already has a booking or block", 409);
+  return json({ booking: { id: result.id, status: "confirmed", date, start_time: time } }, 201);
+}
 
 async function createManualBooking(DB, ownerId, body) {
   const siteId = body.site_id;
@@ -2754,6 +2838,12 @@ export default {
     const method = request.method;
 
     try {
+      if (path === "/internal/beauty-reminders" && method === "POST") {
+        const supplied = request.headers.get("x-internal-secret");
+        if (!env.INTERNAL_SHARED_SECRET || supplied !== env.INTERNAL_SHARED_SECRET) return err("unauthorized", 401);
+        if (env.BEAUTY_DURABLE_REMINDERS !== "1") return err("not_found", 404);
+        return json(await runBeautyAppointmentReminders(DB, env));
+      }
       if (path === "/admin/migrate" && method === "POST") {
         const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
         if (!env.CRON_SECRET || token !== env.CRON_SECRET) return err("unauthorized", 401);
@@ -2886,7 +2976,7 @@ export default {
       if (path === "/bookings/manual" && method === "POST") {
         const { owner_id } = await verifyOwner(request, env);
         const body = await request.json().catch(function () { return {}; });
-        return await createManualBooking(DB, owner_id, body);
+        return body.service_id ? await createManualAppointment(DB, owner_id, body) : await createManualBooking(DB, owner_id, body);
       }
       // Owner block-off (v1.16, Basic tier and up) -- maintenance,
       // holidays, staff time off. Two endpoints matching the two booking

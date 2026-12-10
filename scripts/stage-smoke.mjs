@@ -78,11 +78,11 @@ const workers = [
     serviceBindings: { PAYMENTS_WORKER: 'payments', RENDER_WORKER: 'render', ORDERS_WORKER: 'orders', AI_WORKER: 'ai' },
   }),
   worker('bookings', 'api/websites-bookings-worker.js', {
-    d1Databases: db, bindings: { ...internal, BOOKING_INTAKE_SECRET: 'stage-rate-key', UNPAID_BOOKING_HOLD_MINUTES: '30' }, serviceBindings: { PAYMENTS_WORKER: 'payments', NOTIFY_WORKER: 'notify' },
+    d1Databases: db, bindings: { ...internal, BOOKING_INTAKE_SECRET: 'stage-rate-key', UNPAID_BOOKING_HOLD_MINUTES: '30', BEAUTY_DURABLE_REMINDERS: '1' }, serviceBindings: { PAYMENTS_WORKER: 'payments', NOTIFY_WORKER: 'notify' },
   }),
   worker('payments', 'api/websites-cozw-payments.js', {
     d1Databases: db,
-    bindings: { ...internal, PAYNOW_USD_ID: 'stage-usd', MERCHANT_CREDENTIALS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), BEAUTY_PAID_BOOKINGS: '1', BEAUTY_EXTEND_PENDING_HOLDS: '1', BEAUTY_DEPOSIT_OUTBOX: '1', PAYNOW_USD_KEY: fixtureKey, RESULT_URL: 'https://stage.invalid/__stage/payments/paynow/result', RETURN_URL: 'https://stage.invalid/checkout/' },
+    bindings: { ...internal, PAYNOW_USD_ID: 'stage-usd', MERCHANT_CREDENTIALS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), BEAUTY_PAID_BOOKINGS: '1', BEAUTY_STARTER_CHECKOUT: '1', BEAUTY_EXTEND_PENDING_HOLDS: '1', BEAUTY_DEPOSIT_OUTBOX: '1', PAYNOW_USD_KEY: fixtureKey, RESULT_URL: 'https://stage.invalid/__stage/payments/paynow/result', RETURN_URL: 'https://stage.invalid/checkout/' },
     serviceBindings: { BOOKINGS_WORKER: 'bookings', NOTIFY_WORKER: 'notify' }, r2Buckets: { DIGITAL_ASSETS: 'stage-digital' },
   }),
   worker('notify', 'api/websites-notify-worker.js', { bindings: internal, serviceBindings: { AUTH_WORKER: 'auth' } }),
@@ -107,7 +107,7 @@ try {
   const database = await runtime.getD1Database('DB', 'auth');
   // D1 batch accepts one complete statement per entry. The statement splitter
   // keeps trigger bodies intact while applying the same SQL as the repository.
-  for (const name of ['api/schema.sql', 'api/migrations/001_launch_transactions.sql', 'api/migrations/002_launch_reconciliation.sql', 'api/migrations/003_booking_intake.sql', 'api/migrations/004_deposit_lifecycle.sql', 'api/migrations/005_named_admins.sql', 'api/migrations/006_deposit_notifications.sql']) {
+  for (const name of ['api/schema.sql', 'api/migrations/001_launch_transactions.sql', 'api/migrations/002_launch_reconciliation.sql', 'api/migrations/003_booking_intake.sql', 'api/migrations/004_deposit_lifecycle.sql', 'api/migrations/005_named_admins.sql', 'api/migrations/006_deposit_notifications.sql', 'api/migrations/007_beauty_starter.sql', 'api/migrations/008_beauty_appointment_reminders.sql']) {
     const sql = (await readFile(resolve(root, name), 'utf8')).replace(/^--.*$/gm, '');
     const statements = sql.match(/\s*(?:CREATE TRIGGER[\s\S]*?\nEND;|[^;]+;)/gi) || [];
     await database.batch(statements.filter(value => value.trim()).map(value => database.prepare(value.trim())));
@@ -131,6 +131,73 @@ try {
   const login = await call('/__stage/auth/auth/verify-otp', { email, code });
   assert.equal(login.status, 200);
   const { token } = await login.json();
+  const beautySiteResponse = await call('/__stage/auth/api/sites', {
+    site_name: 'Beauty Starter Fixture', template_id: 'beauty-salon',
+  }, token);
+  const beautySite = (await beautySiteResponse.json()).site;
+  const buyBeauty = () => call('/__stage/payments/pay', {
+    kind: 'addon', addon_type: 'beauty_starter', tier: 'monthly', site_id: beautySite.id,
+    phone: '0772000001', email, currency: 'USD',
+  }, token);
+  const initialBeautyCheckout = await buyBeauty();
+  assert.equal(initialBeautyCheckout.status, 200, await initialBeautyCheckout.clone().text());
+  const beautyRef = (await initialBeautyCheckout.json()).reference;
+  assert.equal(transactions.get(beautyRef), '5.00');
+  assert.equal((await (await buyBeauty()).json()).reference, beautyRef);
+  const beautyStatusPath = '/__stage/payments/pay/status?ref=' + beautyRef;
+  assert.equal((await (await call(beautyStatusPath, undefined, token)).json()).status, 'paid');
+  const firstTerm = await database.prepare('SELECT plan,status,expires_at FROM sites WHERE id=?').bind(beautySite.id).first();
+  assert.equal(firstTerm.plan, 'beauty_starter');
+  assert.equal(firstTerm.status, 'published');
+  const beautyAddon = await database.prepare("SELECT expires_at FROM addons WHERE site_id=? AND addon_type='beauty_starter'").bind(beautySite.id).first();
+  assert.equal(Number(beautyAddon.expires_at), firstTerm.expires_at);
+  await call(beautyStatusPath, undefined, token);
+  const renewalCheckout = await buyBeauty();
+  assert.equal(renewalCheckout.status, 200, await renewalCheckout.clone().text());
+  const beautyRenewalRef = (await renewalCheckout.json()).reference;
+  assert.notEqual(beautyRenewalRef, beautyRef);
+  await call('/__stage/payments/pay/status?ref=' + beautyRenewalRef, undefined, token);
+  assert.equal(await database.prepare('SELECT expires_at FROM sites WHERE id=?').bind(beautySite.id).first('expires_at'), firstTerm.expires_at + 2592000);
+  const beautyStaff = await Promise.all(['One', 'Two', 'Three'].map(name =>
+    call('/__stage/bookings/resources', { site_id: beautySite.id, name }, token)));
+  assert.deepEqual(beautyStaff.map(response => response.status).sort(), [201, 201, 409]);
+  const beautyStaffId = (await beautyStaff.find(response => response.status === 201).json()).resource.id;
+  const beautyService = await call('/__stage/bookings/services', {
+    site_id: beautySite.id, name: 'Full payment', duration_min: 30, commitment_level: 'full', price: 10,
+    resource_id: beautyStaffId,
+  }, token);
+  assert.equal(beautyService.status, 201, await beautyService.clone().text());
+  const beautyServiceId = (await beautyService.json()).service.id;
+  const manual = { site_id: beautySite.id, resource_id: beautyStaffId, service_id: beautyServiceId,
+    date: new Date(Date.now()+86400000*3).toISOString().slice(0,10), start_time: '10:00', customer_name: 'Walk-in', channel: 'walk_in' };
+  assert.equal((await call('/__stage/bookings/bookings/manual', manual, token)).status, 201);
+  assert.equal((await call('/__stage/bookings/bookings/manual', manual, token)).status, 409);
+  const beautyMerchant = await call('/__stage/payments/merchant-credentials/connect', {
+    site_id: beautySite.id, integration_id: 'beauty-direct-fixture', integration_key: fixtureKey,
+    phone: '0772000001', email, currency: 'USD',
+  }, token);
+  assert.equal((await beautyMerchant.json()).verified, true);
+  const beautyBookingDate = new Date(Date.now()+86400000*3);
+  if (beautyBookingDate.getUTCDay() === 0) beautyBookingDate.setUTCDate(beautyBookingDate.getUTCDate()+1);
+  const beautyPaid = await call('/__stage/bookings/bookings/slot', {
+    ...manual, date: beautyBookingDate.toISOString().slice(0,10), start_time: '11:00',
+    customer_phone: '0772000002', customer_email: 'beauty-guest@example.test'
+  });
+  assert.equal(beautyPaid.status, 201, await beautyPaid.clone().text());
+  const beautyPayment = await beautyPaid.json();
+  assert.equal(transactions.get(beautyPayment.payment.reference), '10.00');
+  assert.equal(merchantIds.get(beautyPayment.payment.reference), 'beauty-direct-fixture');
+  const beautyConfirmation = await (await call('/__stage/payments/pay/status?ref=' + beautyPayment.payment.reference)).json();
+  assert.equal(beautyConfirmation.booking_status, 'confirmed');
+  await database.prepare('UPDATE bookings SET start_ts=unixepoch()+3600,end_ts=unixepoch()+5400 WHERE id=?').bind(beautyPayment.booking.id).run();
+  const bookingWorker = await runtime.getWorker('bookings');
+  const reminderRequest = (key) => bookingWorker.fetch('https://stage.invalid/internal/beauty-reminders', {
+    method: 'POST', headers: { 'x-internal-secret': key },
+  });
+  assert.equal((await reminderRequest('incorrect')).status, 401);
+  assert.equal((await reminderRequest(internal.INTERNAL_SHARED_SECRET)).status, 200);
+  assert.equal((await reminderRequest(internal.INTERNAL_SHARED_SECRET)).status, 200);
+  assert.equal(messages.filter(message => message.to === 'beauty-guest@example.test' && message.subject === 'Appointment reminder').length, 1);
   const siteResponse = await call('/__stage/auth/api/sites', { site_name: 'Stage Salon', template_id: 'beauty-salon' }, token);
   assert.equal(siteResponse.status, 200);
   const { site } = await siteResponse.json();
@@ -274,7 +341,7 @@ try {
     assert.equal(n < 19, true, 'booking intake should enforce its fixture limit');
   }
   assert.ok(messages.some(message => JSON.stringify(message.to).includes(email) && !message.subject.includes('sign-in')));
-  console.log('Isolated workerd staging smoke passed: static allowlist, email OTP, site publish, tenant rendering, Paynow activation and early renewal, grace access, staff setup, concurrent bookings and idempotent retries, owner email.');
+  console.log('Isolated workerd staging smoke passed: static allowlist, email OTP, site publish, tenant rendering, US$5 activation and early renewal, direct-merchant paid appointment, staff cap, manual booking, reminder deduplication, grace access, concurrent bookings and owner email.');
 } finally {
   try {
     await runtime?.dispose();

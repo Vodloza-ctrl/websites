@@ -2170,12 +2170,16 @@ async function tuneTextProxy(request, env, origin) {
 async function switchTemplate(request, env, origin, id) {
   const ownerId = await resolveOwner(request, env);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
-  const row = await env.DB.prepare("SELECT owner_id, status, content, template_id FROM sites WHERE id=?1").bind(id).first();
+  const row = await env.DB.prepare("SELECT owner_id, status, content, template_id, plan FROM sites WHERE id=?1").bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (row.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   const body = await readJson(request);
   const newTemplateId = clamp(body.template_id, 40);
   if (!newTemplateId) return jsonResp({ error: "template_id_required" }, 400, origin);
+
+  if (row.plan === "beauty_starter" && newTemplateId !== "beauty-salon") {
+    return jsonResp({ error: "beauty_template_required" }, 409, origin);
+  }
 
   // Premium template gate -- the real enforcement boundary. Switching
   // *away* from a premium template is always allowed (only entering one

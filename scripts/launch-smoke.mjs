@@ -31,6 +31,8 @@ sqlite.exec(await readFile(new URL('../api/migrations/002_launch_reconciliation.
 sqlite.exec(await readFile(new URL("../api/migrations/004_deposit_lifecycle.sql", import.meta.url), "utf8"));
 sqlite.exec(await readFile(new URL("../api/migrations/005_named_admins.sql", import.meta.url), "utf8"));
 sqlite.exec(await readFile(new URL("../api/migrations/006_deposit_notifications.sql", import.meta.url), "utf8"));
+sqlite.exec(await readFile(new URL("../api/migrations/007_beauty_starter.sql", import.meta.url), "utf8"));
+sqlite.exec(await readFile(new URL("../api/migrations/008_beauty_appointment_reminders.sql", import.meta.url), "utf8"));
 
 const db = {
   prepare(sql) {

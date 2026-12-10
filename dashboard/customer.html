@@ -515,7 +515,7 @@
       ? '<a href="'+esc(pub)+'" target="_blank" rel="noopener">'+esc(pub.replace(/^https:\/\//,""))+'</a>'
       : '<span class="off">'+esc(pub ? pub.replace(/^https:\/\//,"") : "no address yet")+' \u00b7 not public yet</span>';
 
-    var planLabel = s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Pro" : "Starter");
+    var planLabel = s.plan==="beauty_starter" ? "Beauty Starter" : s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Pro" : "Starter");
     var d = daysLeft(s);
     var expiry = s._is_demo
       ? "Demo site — no billing"
@@ -537,7 +537,9 @@
     }
 
     if (!s._is_demo) {
-      if (s.status==="draft" || s.status==="pending_payment") {
+      if (s.plan==="beauty_starter") {
+        actions += '<a class="btn btn-gold" href="'+esc(editorUrl(s))+'#bookings">Reception &amp; renewal</a>';
+      } else if (s.status==="draft" || s.status==="pending_payment") {
         actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\')">🚀 Publish</button>';
       } else if (s.status==="published" && s.plan==="trial") {
         actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\')">⭐ Upgrade now</button>';
