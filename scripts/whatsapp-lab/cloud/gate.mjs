@@ -1,3 +1,4 @@
+import { studio } from "./preview.mjs";
 const origin = "https://demo.websites.co.zw";
 const headers = {
   "Cache-Control": "private, no-store",
@@ -5,7 +6,7 @@ const headers = {
   "Referrer-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'none'; frame-src 'self'; connect-src 'self'; img-src https://images.unsplash.com data:; font-src https://fonts.gstatic.com; script-src 'self'; style-src https://fonts.googleapis.com 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 const enc = new TextEncoder();
 const cookie = (value, seconds) =>
@@ -53,7 +54,11 @@ export default {
           "Set-Cookie": cookie(value, ttl),
         },
       });
-    if (req.method === "POST") {
+    const preview =
+      req.method === "POST" &&
+      u.pathname === "/studio" &&
+      req.headers.get("Origin") === origin;
+    if (!preview && req.method === "POST") {
       if (req.headers.get("Origin") !== origin) return deny();
       if (u.pathname === "/exit") return redirect("", 0);
       if (
@@ -75,7 +80,7 @@ export default {
       const exp = String(Date.now() + 8 * 3600000);
       return redirect(exp + "." + (await sign(exp)), 28800);
     }
-    if (req.method !== "GET" || !Object.hasOwn(files, u.pathname))
+    if (!preview && (req.method !== "GET" || !Object.hasOwn(files, u.pathname)))
       return deny();
     const match = req.headers
       .get("Cookie")
@@ -86,6 +91,7 @@ export default {
       match[2] !== (await sign(match[1]))
     )
       return u.pathname === "/" ? login() : deny();
+    if (preview) return studio(req, env);
     const [body, type] = files[u.pathname];
     return new Response(body, {
       headers: { ...headers, "Content-Type": type + "; charset=utf-8" },

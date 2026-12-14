@@ -24,7 +24,7 @@ m = swap(
   `
 }
 function lab(){
- const key=null, generate=copyFor
+ const key=null, generate=prepare
  const read=()=>JSON.parse(localStorage.getItem('demo-state')||'null')
  const save=state=>localStorage.setItem('demo-state',JSON.stringify(state))
 `,
@@ -42,6 +42,10 @@ m = m
   .replaceAll("hash(code)", "await hash(code)")
   .replaceAll("hash(String(text))", "await hash(String(text))")
   .replaceAll("export ", "");
+m = m.replace(
+  "s.mode = copy.mode;",
+  "s.mode = copy.mode; s.design=copy;localStorage.removeItem('studio-choice');",
+);
 let ui = swap(
   read("../stage/app.js"),
   "const fresh",
@@ -62,12 +66,30 @@ const next={...result,dashboard:store.view('demo','Dashboard'),chat:store.view('
     '$("error").textContent = e.message;',
     `$("error").textContent=e.message;if(e.message==='Invalid code')s.dashboard.revision=store.view('demo','Dashboard').revision;`,
   );
-const html = read("../stage/index.html").replace(
-  "</header>",
-  '<form method="post" action="/exit"><button>Lock</button></form></header>',
+ui = swap(
+  ui,
+  '  add(hero, "small", p ?',
+  "  if (!linked)",
+  "hero.remove();showDesign(c);\n",
 );
+ui = ui.replace(
+  'localStorage.removeItem("demo-state");',
+  'localStorage.removeItem("demo-state");localStorage.removeItem("studio-choice");',
+);
+ui = read("picker.js") + "\n" + ui;
+const html = read("../stage/index.html")
+  .replace("Template mode", "Workers AI with standard fallback")
+  .replace(
+    "All messages and changes stay in\n        this simulation.",
+    "Use fictional details. Your brief goes to Cloudflare Workers AI for a private preview.",
+  )
+  .replace(
+    "</header>",
+    '<form method="post" action="/exit"><button>Lock</button></form></header>',
+  );
 const css =
   read("../stage/stage.css") +
+  read("picker.css") +
   "header form{margin:0} @media(max-width:500px){header{gap:4px}header strong{font-size:17px}header button{padding:7px}}";
 console.log(
   "const files=" +
