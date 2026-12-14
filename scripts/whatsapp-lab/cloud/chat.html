@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Website chat · Websites.co.zw</title>
+    <link rel="stylesheet" href="/chat.css" />
+  </head>
+  <body>
+    <nav>
+      <strong>websites<span>.co.zw</span></strong
+      ><small>Private simulator</small>
+      <details>
+        <summary>Test controls</summary>
+        <aside>
+          <label
+            >Simulate a person<select id="role">
+              <option>Owner</option>
+              <option>Employee</option>
+              <option>Trusted contact</option>
+            </select></label
+          ><button id="board">Owner dashboard</button
+          ><a href="/classic">Classic studio</a
+          ><button id="reset">Start over</button>
+          <form action="/exit" method="post">
+            <button>Lock simulator</button>
+          </form>
+        </aside>
+      </details>
+    </nav>
+    <main>
+      <header>
+        <b class="logo">w.</b>
+        <div><b>Websites.co.zw</b><small id="who"></small></div>
+        <select id="lang" aria-label="Language">
+          <option>English</option>
+          <option>Shona</option>
+          <option>Ndebele</option>
+        </select>
+      </header>
+      <div id="thread"></div>
+      <div id="status" role="status"></div>
+      <form id="send">
+        <input
+          maxlength="220"
+          aria-label="Message"
+          autocomplete="off"
+          required
+        /><button aria-label="Send">➤</button>
+      </form>
+    </main>
+    <footer>
+      Practice only · Use invented details and PINs. No messages, charges or
+      live changes.
+    </footer>
+    <dialog>
+      <form id="flow">
+        <h2></h2>
+        <p></p>
+        <div id="fields"></div>
+        <div id="problem" role="alert"></div>
+        <button class="primary" id="ok"></button
+        ><button type="button" id="cancel"></button>
+      </form>
+    </dialog>
+    <script src="/chat.js" type="module"></script>
+  </body>
+</html>

@@ -94,7 +94,13 @@ const css =
 console.log(
   "const files=" +
     JSON.stringify({
-      "/": [html, "text/html"],
+      "/classic": [
+        html.replace("<footer>", '<footer><a href="/">Back to chat</a> · '),
+        "text/html",
+      ],
+      "/": [read("chat.html"), "text/html"],
+      "/chat.js": [read("chat.js"), "text/javascript"],
+      "/chat.css": [read("chat.css"), "text/css"],
       "/app.js": [m + "\n" + ui, "text/javascript"],
       "/stage.css": [css, "text/css"],
     }) +

@@ -10,3 +10,11 @@ Draft history stays in browser storage. Lock ends the browser session. Start ove
 After rebuilding, test sign-in, sample business, switching designs, full-screen preview, linking, editing, approval, restore, revocation, reset and Lock.
 
 The bundled sample photos come from https://images.unsplash.com/photo- followed by the filename without its .webp extension. The staging bundle embeds them to avoid external image requests for the hero.
+
+## Chat simulation
+
+The default route is a single-browser training exercise. Test controls switch fictional identities, open a dashboard using the same history or reset the exercise. /classic keeps the earlier standalone demo with separate storage. Use fictional PINs only. The browser uses salted PBKDF2, attempt limits and expiring in-memory sessions for demonstration. Anyone controlling the browser can modify or clear that state. Neither role switching nor recovery proves identity. Production must independently authenticate senders, enforce permissions, validate edits and persist audit events server-side.
+
+Preview cards use template HTML inside an SVG image and a sandboxed full preview. Only the fictional brief and site fields reach /studio. The edit parser supports short commands and the menus cover additional fields. Translation coverage is partial.
+
+Local regression test from scripts/whatsapp-lab after bundling to /tmp/studio.mjs requires Playwright Python and /usr/bin/chromium. Start `node cloud/fixture.mjs /tmp/studio.mjs` on loopback, run `python cloud/userflow.py` and stop the fixture. The fixture simulates the outer gate locally. Never deploy it.

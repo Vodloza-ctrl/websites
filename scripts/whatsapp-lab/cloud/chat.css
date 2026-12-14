@@ -1,0 +1,300 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #123b36;
+  background:
+    radial-gradient(ellipse at top left, #d3eee2, transparent 65%), #eff3ef;
+  font:
+    16px/1.45 system-ui,
+    sans-serif;
+}
+nav,
+header,
+#send,
+aside,
+main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+nav,
+main,
+footer {
+  max-width: 590px;
+  margin: auto;
+}
+nav {
+  position: relative;
+  padding: 15px 10px;
+}
+nav strong {
+  letter-spacing: -1px;
+  font-size: 21px;
+}
+span,
+a {
+  color: #087963;
+}
+small {
+  display: block;
+  font-size: 12px;
+}
+details {
+  margin-left: auto;
+}
+summary {
+  font-size: 14px;
+  cursor: pointer;
+}
+aside {
+  position: absolute;
+  top: 95%;
+  right: 6px;
+  z-index: 4;
+  flex-direction: column;
+  background: white;
+  padding: 20px;
+  border-radius: 16px;
+  box-shadow: 0 5px 40px #18352d30;
+}
+main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  height: calc(100dvh - 126px);
+  min-height: 390px;
+  background: #efeae1 radial-gradient(#dccfbb66 0.8px, transparent 0.8px) 0
+    0/13px 13px;
+  border-radius: 21px;
+  box-shadow: 0 12px 45px #143e3818;
+  overflow: hidden;
+}
+header {
+  background: #07574c;
+  color: white;
+  padding: 14px 16px;
+}
+header select {
+  margin-left: auto;
+  width: auto;
+  max-width: 104px;
+  background: #ffffff17;
+  color: white;
+  padding: 7px;
+  font-size: 14px;
+  border-color: transparent;
+}
+option {
+  color: #123b36;
+  background: white;
+}
+.logo {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 41px;
+  height: 41px;
+  background: #d5f9d8;
+  color: #085c4e;
+  font-size: 21px;
+}
+#thread {
+  overflow: auto;
+  flex: 1;
+  padding: 15px;
+  scroll-behavior: auto;
+}
+.bubble {
+  background: white;
+  max-width: 94%;
+  width: fit-content;
+  border-radius: 4px 15px 15px;
+  padding: 13px 15px;
+  box-shadow: 0 1px 2px #0001;
+  margin: 0 0 10px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.mine {
+  background: #d5f8cf;
+  margin-left: auto;
+  border-radius: 15px 4px 15px 15px;
+}
+.card {
+  width: 100%;
+}
+h2 {
+  font-size: 20px;
+  margin: 0 0 5px;
+}
+p {
+  margin: 7px 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  border-radius: 12px;
+  padding: 11px;
+  border: 1px solid #c9dbd5;
+  width: 100%;
+  color: inherit;
+  background: white;
+  min-width: 0;
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+  color: #067363;
+  margin-top: 7px;
+}
+button:hover {
+  background: #edf9f5;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.primary,
+#send button {
+  background: #087765;
+  color: white;
+  border: none;
+}
+#send {
+  padding: 10px;
+  background: #f5f8f6;
+}
+#send input {
+  border-radius: 30px;
+  padding-left: 17px;
+}
+#send button {
+  border-radius: 50%;
+  margin: 0;
+  width: 46px;
+  flex: none;
+}
+#status:not(:empty),
+#problem:not(:empty) {
+  background: #fff4d9;
+  padding: 10px;
+  color: #743d13;
+}
+footer {
+  text-align: center;
+  font-size: 12px;
+  padding: 12px;
+  color: #4f665f;
+}
+dialog {
+  border: 0;
+  border-radius: 20px;
+  width: min(430px, 96vw);
+  padding: 22px;
+  color: inherit;
+}
+dialog::backdrop {
+  background: #04292488;
+}
+label {
+  display: block;
+  font-weight: 600;
+  margin: 10px 0;
+}
+label input,
+select {
+  margin-top: 4px;
+  font-weight: 400;
+}
+img,
+iframe {
+  width: 100%;
+  border: 0;
+  display: block;
+  border-radius: 9px;
+  margin: 10px 0;
+}
+iframe {
+  height: 60dvh;
+}
+.shot {
+  height: auto;
+  max-height: 440px;
+  object-fit: cover;
+  object-position: top;
+  background: #f2f7f6;
+}
+#thread.board {
+  background: #f1f7f5;
+}
+.board .bubble {
+  max-width: 100%;
+}
+#status {
+  font-size: 14px;
+}
+[hidden] {
+  display: none !important;
+}
+@media (max-width: 600px) {
+  main {
+    height: calc(100dvh - 104px);
+    border-radius: 0;
+  }
+  nav {
+    padding: 9px 12px;
+  }
+  nav small {
+    display: none;
+  }
+  header {
+    padding: 11px;
+    gap: 7px;
+  }
+  header b {
+    font-size: 15px;
+  }
+  #thread {
+    padding: 10px;
+  }
+  footer {
+    padding: 8px;
+  }
+  dialog {
+    margin: auto auto 0;
+    border-radius: 22px 22px 0 0;
+  }
+  .bubble {
+    max-width: 100%;
+  }
+}
+.row {
+  border-top: 1px solid #e3ece6;
+  padding: 14px 0;
+}
+.row button {
+  font-size: 14px;
+  padding: 8px;
+}
+.board .bubble {
+  align-self: start;
+}
+.board .bubble:first-child {
+  border-top: 4px solid #19866a;
+}
+@media (min-width: 850px) {
+  .wide main,
+  .wide nav,
+  .wide footer {
+    max-width: 990px;
+  }
+  .wide .board {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    padding: 20px;
+  }
+}
