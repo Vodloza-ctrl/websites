@@ -46,5 +46,6 @@ for (const { id } of d.designs) {
     page = await a.text();
   assert.equal(a.status, 200, id);
   assert.ok(page.includes("Sunrise"), id);
+  assert.ok(page.includes("data:image/webp;base64,"),id);
   assert.ok(!page.includes("{{"), id);
 }

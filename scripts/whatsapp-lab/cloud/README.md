@@ -8,3 +8,5 @@ Use fictional data. The authenticated /studio POST accepts a business brief for 
 Draft history stays in browser storage. Lock ends the browser session. Start over clears the simulation. The owner code illustrates linking within a single browser. No shareable prospect tokens or live sites are created.
 
 After rebuilding, test sign-in, sample business, switching designs, full-screen preview, linking, editing, approval, restore, revocation, reset and Lock.
+
+The bundled sample photos come from https://images.unsplash.com/photo- followed by the filename without its .webp extension. The staging bundle embeds them to avoid external image requests for the hero.

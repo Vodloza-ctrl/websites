@@ -1,3 +1,4 @@
+import stock from "./stock.json";
 import {
   getTemplate,
   buildTemplateExtras,
@@ -26,7 +27,7 @@ const photos = [
   "1600596542815-ffad4c1539a9",
   "1441986300917-64674bd600d8",
   "1542838132-92c53300491e",
-  "1504148455328-fc5c3c5c845d",
+  "1581783898377-1c85bf937427",
   "1566073771259-6a8506099945",
   "1519494026892-80bbd2d6fd0d",
   "1497366811353-6870744d04b2",
@@ -112,7 +113,8 @@ export async function studio(req, env) {
     const image =
       "https://images.unsplash.com/photo-" +
       photos[index] +
-      "?w=1400&q=80&fit=crop";
+      "?w=1100&q=70&fit=crop&fm=jpg";
+    const photo = stock[photos[index]];
     const services = (data.services?.length ? data.services : [service])
       .slice(0, 4)
       .map((x) => {
@@ -154,7 +156,13 @@ export async function studio(req, env) {
     const page = /<(?:!doctype|html)\b/i.test(body)
       ? body
       : wrapWithShell(body, c, site, config, false, false, "");
-    return new Response(page, {
+    const embedded = photo;
+    const output = embedded
+      ? page
+          .replaceAll(image, embedded)
+          .replaceAll(image.replaceAll("&", "&amp;"), embedded)
+      : page;
+    return new Response(output, {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "private,no-store",
