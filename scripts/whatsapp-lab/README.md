@@ -19,3 +19,9 @@ The default is a deterministic offline template. Optionally provide LAB_OPENAI_K
 Keep the server on loopback. It is a simulator, with separate test sessions standing in for real dashboard authentication and signed WhatsApp sender identities. No public links, live sends, signup records, paid site changes or publishing are created. The preview covers four fields in the site content schema. The existing dashboard and renderer remain untouched.
 
 For production, bind challenges to a freshly authenticated dashboard owner, site and verified sender. Check current ownership, role, subscription and revocation atomically on every write. Require independent reauthentication for sensitive changes. Use durable event deduplication, rate limits and a shared transactional version store for both channels. Keep approved edits as drafts until explicit publication. The demo text filter is a first pass and cannot establish legality. Add policy review, appeals, abuse reporting, privacy controls and audit retention before rollout.
+
+## Private Codex preview
+
+Only on an authenticated, owner-only Codex HTTP preview on port 3000, set LAB_ORIGIN to its exact HTTPS origin without a trailing slash and run `node scripts/whatsapp-lab/stage/server.mjs` from the repository root. Open the preview in a browser. This entry point binds all interfaces and depends on the Cloud preview access boundary. Never expose it publicly. Both simulated identities share one browser for demonstrations. The owner can still see the dashboard when chat access is revoked.
+
+Select Use sample business, Create owner code, Fill chat code and Link chat. Try an edit, approve it and restore v1. The server uses in-memory storage and offline templates. Start over switches to a fresh random browser session. Previous records disappear when the server stops.
