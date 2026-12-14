@@ -1,0 +1,138 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #143931;
+  background: #f5f6f1;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+}
+header,
+main {
+  max-width: 1200px;
+  margin: auto;
+  padding: 24px 4%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+}
+header strong {
+  font-size: 22px;
+  letter-spacing: -1px;
+}
+small {
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  font-weight: 650;
+}
+header small {
+  background: #e4ecde;
+  padding: 6px 12px;
+  border-radius: 20px;
+}
+main {
+  display: grid;
+  grid-template-columns: 4fr 6fr;
+  align-items: start;
+  margin-top: 3vh;
+}
+section,
+article {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+section {
+  padding: 12px;
+}
+h1,
+h2 {
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+article {
+  border-radius: 20px;
+  overflow: hidden;
+  background: white;
+  box-shadow: 0 12px 40px #193a3414;
+}
+article > div {
+  padding: 7%;
+}
+.hero {
+  background:
+    radial-gradient(ellipse at 100% 0, #ffbd7640, transparent 60%), #11493e;
+  color: #fff9e9;
+  min-height: 300px;
+}
+.hero h2 {
+  font: normal clamp(38px, 5vw, 68px) / 1.05 Georgia;
+  letter-spacing: -0.04em;
+  margin: 35px 0;
+}
+.hero small {
+  color: #ffce96;
+}
+button,
+input,
+select {
+  font: inherit;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px solid #c7d3cb;
+  margin: 5px 5px 5px 0;
+  max-width: 100%;
+}
+input {
+  width: 100%;
+}
+button {
+  cursor: pointer;
+  background: #135844;
+  color: white;
+  border-color: transparent;
+  font-weight: 600;
+}
+button:hover {
+  background: #247660;
+}
+button.alt {
+  color: #194138;
+  background: #e2ece5;
+}
+button:disabled {
+  opacity: 0.5;
+}
+.bubble {
+  border-radius: 2px 14px 14px 14px;
+  background: white;
+  padding: 16px;
+  border: 1px solid #dde6dd;
+}
+#error {
+  color: #9d3317;
+}
+hr {
+  border: 0;
+  border-top: 1px solid #d9dfd7;
+  margin: 20px 0;
+}
+code {
+  display: block;
+  font-size: 18px;
+}
+@media (max-width: 750px) {
+  main {
+    grid-template-columns: 1fr;
+    margin: 0;
+  }
+  header small {
+    font-size: 10px;
+  }
+  header strong {
+    font-size: 18px;
+  }
+}
