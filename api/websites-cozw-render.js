@@ -187,6 +187,9 @@ async function handleRequest(request, env) {
   }
 
   const parts = host.split('.');
+  if (env.WA_MODE === 'staging' && parts.slice(1).join('.') === env.WA_PREVIEW_DOMAIN) {
+    return handlePublic(request, env, parts[0]);
+  }
   if (parts.length >= 3 && parts[1] === 'websites' && parts[2] === 'co') {
     return handlePublic(request, env, parts[0]);
   }

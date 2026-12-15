@@ -28,14 +28,14 @@
  * v1.12 — one-time billing for template unlocks. Two new $15 SKUs
  * ('template:hospitality-sands', 'template:hospitality-wild'), tier fixed
  * to 'unlock' so handlePayAddon()'s existing validation needed zero changes.
- * confirmPaidAddon() now branches: template:* addon_types get
+ * addonGrant() now branches: template:* addon_types get
  * billing_cycle='one_time' and expires_at=NULL (permanent, per this
  * platform's convention -- renewal-cron's addons sweep already treats NULL
  * as never-touch). Recurring addons (bookings) unaffected.
- * v1.11 — confirmPaidAddon() now writes activated_at/expires_at as unixepoch()
+ * v1.11 — addonGrant() now writes activated_at/expires_at as unixepoch()
  * integers instead of date() TEXT, so renewal-cron's addons sweep can actually
  * compare against them. Existing rows need migration-addons-expiry-normalize.sql
- * run once first. See confirmPaidAddon() below for the full explanation.
+ * run once first. See addonGrant() below for the full explanation.
  * ---------------------------------------------------------------------------
  * SINGLE SOURCE OF TRUTH for Paynow. The auth Worker (app.websites.co.zw)
  * no longer talks to Paynow directly — /api/sites/:id/publish and
@@ -181,7 +181,7 @@ const DEAD_STATUSES = new Set(["cancelled", "failed", "disputed", "refunded"]);
 // USD addon price list, by addon_type then tier.
 // Template unlocks use a fixed tier of 'unlock' (not basic/pro) so they reuse
 // handlePayAddon()'s existing tier-lookup validation unchanged -- only
-// confirmPaidAddon() needs to treat 'template:*' addon_types differently
+// addonGrant() needs to treat 'template:*' addon_types differently
 // (one-time / permanent instead of monthly).
 const ADDON_USD_PRICE = {
   bookings: { basic: 12, pro: 25 },
@@ -570,6 +570,7 @@ async function handlePricing(env) {
   return json({
     ok: true,
     usd: USD_PRICE,
+    bookings_usd: ADDON_USD_PRICE.bookings,
     zig: rate ? { starter: zigAmountFor("starter", env), pro: zigAmountFor("pro", env) } : null,
     zig_rate: rate,
     zig_buffer_pct: ZIG_BUFFER_PCT,
@@ -1620,29 +1621,20 @@ async function confirmPaid(env, payment) {
   if (payment.kind === "deposit") return confirmDepositPaid(env, payment);
   if (payment.kind === "store_purchase") return confirmStorePurchasePaid(env, payment);
   if (payment.kind === "store_payments_subscription") return confirmStorePaymentsSubscriptionPaid(env, payment);
-  const res = await env.DB.prepare(
-    "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending'"
-  ).bind(payment.reference).run();
-
-  // changes === 0 means someone already confirmed it -> do nothing.
-  if (!res.meta || res.meta.changes !== 1) return;
-
-  if (payment.kind === "addon") {
-    await confirmPaidAddon(env, payment);
-    return;
-  }
-  // Publish (or renew). published_at is set once; expires_at extends from the
-  // later of "now" and the current expiry, then +1 year.
-  await env.DB.prepare(
-    `UPDATE sites SET
-       status = 'published',
-       published_at = COALESCE(published_at, unixepoch()),
-       expires_at = (CASE WHEN expires_at IS NOT NULL AND expires_at > unixepoch()
-                          THEN expires_at ELSE unixepoch() END) + ?2,
-       ai_generations_used = CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
-       updated_at = unixepoch()
-     WHERE id = ?1`
-  ).bind(payment.site_id, YEAR_SECONDS).run();
+  // D1 serializes each batch as a transaction. Both statements require
+  // pending, so duplicate callbacks grant nothing and failures roll back.
+  const grant = payment.kind === "addon" ? addonGrant(env, payment) : env.DB.prepare(
+    `UPDATE sites SET status='published',
+       published_at=COALESCE(published_at,unixepoch()),
+       expires_at=max(COALESCE(expires_at,0),unixepoch()) + ?2,
+       ai_generations_used=CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
+       updated_at=unixepoch()
+     WHERE id=?1 AND EXISTS (SELECT 1 FROM payments WHERE reference=?3 AND site_id=?1 AND status='pending')`
+  ).bind(payment.site_id,YEAR_SECONDS,payment.reference);
+  const [,res] = await env.DB.batch([grant,env.DB.prepare(
+    "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending' AND EXISTS (SELECT 1 FROM sites WHERE id=?2)"
+  ).bind(payment.reference,payment.site_id)]);
+  if (res.meta.changes !== 1 || payment.kind === "addon") return;
 
   // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
   // payment.domain_name / payment.domain_type are NOT reliable — the
@@ -2179,48 +2171,22 @@ function buildDnsInstructions(hostname, cf) {
 // it's simply invisible to the sweep from the moment it's written.
 // Recurring addon types (bookings) are completely unaffected -- same
 // 30-day unixepoch()+2592000 path as before.
-async function confirmPaidAddon(env, payment) {
+function addonGrant(env, payment) {
   const price = ADDON_USD_PRICE[payment.addon_type]?.[payment.addon_tier];
-  const isOneTime = payment.addon_type.startsWith("template:");
-
-  if (isOneTime) {
-    await env.DB.prepare(
-      `INSERT INTO addons (id, site_id, addon_type, tier, status, price_usd, billing_cycle,
-                            activated_at, expires_at, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, 'active', ?5, 'one_time',
-               unixepoch(), NULL, unixepoch(), unixepoch())
-       ON CONFLICT(site_id, addon_type) DO UPDATE SET
-         tier = excluded.tier,
-         status = 'active',
-         price_usd = excluded.price_usd,
-         billing_cycle = 'one_time',
-         activated_at = unixepoch(),
-         expires_at = NULL,
-         updated_at = unixepoch()`
-    ).bind(
-      `addon_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-      payment.site_id, payment.addon_type, payment.addon_tier, price
-    ).run();
-    return;
-  }
-
-  await env.DB.prepare(
-    `INSERT INTO addons (id, site_id, addon_type, tier, status, price_usd, billing_cycle,
-                          activated_at, expires_at, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, 'active', ?5, 'monthly',
-             unixepoch(), unixepoch() + 2592000, unixepoch(), unixepoch())
-     ON CONFLICT(site_id, addon_type) DO UPDATE SET
-       tier = excluded.tier,
-       status = 'active',
-       price_usd = excluded.price_usd,
-       billing_cycle = 'monthly',
-       activated_at = unixepoch(),
-       expires_at = unixepoch() + 2592000,
-       updated_at = unixepoch()`
-  ).bind(
-    `addon_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-    payment.site_id, payment.addon_type, payment.addon_tier, price
-  ).run();
+  const permanent = payment.addon_type.startsWith("template:");
+  return env.DB.prepare(
+    `INSERT INTO addons (id,site_id,addon_type,tier,status,price_usd,billing_cycle,
+                         activated_at,expires_at,created_at,updated_at)
+     SELECT ?1,?2,?3,?4,'active',?5,?6,unixepoch(),
+            CASE WHEN ?6='monthly' THEN unixepoch()+2592000 ELSE NULL END,unixepoch(),unixepoch()
+       FROM payments WHERE reference=?7 AND site_id=?2 AND status='pending'
+     ON CONFLICT(site_id,addon_type) DO UPDATE SET
+       tier=excluded.tier,status='active',price_usd=excluded.price_usd,
+       billing_cycle=excluded.billing_cycle,activated_at=excluded.activated_at,
+       expires_at=excluded.expires_at,updated_at=excluded.updated_at`
+  ).bind("addon_"+crypto.randomUUID().replace(/-/g,"").slice(0,16),
+    payment.site_id,payment.addon_type,payment.addon_tier,price,
+    permanent?"one_time":"monthly",payment.reference);
 }
 // 2592000 = 30 days in seconds, computed entirely in SQL as an INTEGER --
 // no TEXT round-trip via date('now','+30 days') anymore.

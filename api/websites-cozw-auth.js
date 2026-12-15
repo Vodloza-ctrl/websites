@@ -292,6 +292,9 @@ export default {
     const method = request.method;
     const origin = request.headers.get("Origin") || "";
 
+    if (path === "/integration/whatsapp/v1" || path === "/api/admin/whatsapp") {
+      return waRoute(request, env, path.startsWith("/api/admin")).catch(() => waJson({error:"unavailable"},503));
+    }
     // ── CORS preflight ───────────────────────────────────────────────────────
     if (method === "OPTIONS") return cors(null, 204, origin);
 
@@ -544,14 +547,14 @@ async function resolveLoginEmail(body, env) {
   }
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplied) && supplied.length <= 254 ? supplied : null;
 }
-async function handleRequestOtp(request, env) {
+async function handleRequestOtp(request, env, sender = "") {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
   if (!env.OTP_HMAC_SECRET || !env.RESEND_API_KEY) return { error: "otp_delivery_failed", _status: 503 };
   if (body.channel && body.channel !== "email") return { error: "email_login_only", _status: 400 };
   const email = await resolveLoginEmail(body, env);
   if (!email) return { error: body.phone ? "email_not_on_file" : "email_required", _status: 400 };
-  const key = "email:" + email;
+  const key = sender ? "wa:" + sender + ":" + email : "email:" + email;
   const now = nowSec();
   const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM otp_codes WHERE phone=?1 AND created_at > ?2").bind(key, now - RATE_LIMIT_WIN).first();
   if (recent?.n >= RATE_LIMIT_MAX) return { error: "too_many_requests", _status: 429 };
@@ -559,20 +562,20 @@ async function handleRequestOtp(request, env) {
   const codeHash = await hmac(env.OTP_HMAC_SECRET, key + ":" + code);
   const otpId = "otp_" + uid();
   await env.DB.prepare("INSERT INTO otp_codes (id,phone,code_hash,channel,email,expires_at,created_at) VALUES (?1,?2,?3,'email',?4,?5,?6)").bind(otpId,key,codeHash,email,now+OTP_TTL,now).run();
-  if (!await sendEmail(env,email,code)) {
+  if (!await sendEmail(env,email,code,sender)) {
     await env.DB.prepare("UPDATE otp_codes SET consumed_at=?2 WHERE id=?1").bind(otpId,now).run();
     return { error: "otp_delivery_failed", _status: 503 };
   }
   return { ok:true, channel:"email" };
 }
-async function handleVerifyOtp(request, env) {
+async function handleVerifyOtp(request, env, sender = "") {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
   if (!env.OTP_HMAC_SECRET) return { error: "otp_delivery_failed", _status: 503 };
   const email = await resolveLoginEmail(body,env);
   const code = String(body.code || "").trim();
   if (!email || !/^\d{6}$/.test(code)) return { error:"invalid_input", _status:400 };
-  const key = "email:" + email;
+  const key = sender ? "wa:" + sender + ":" + email : "email:" + email;
   const now = nowSec();
   const otp = await env.DB.prepare("SELECT id,code_hash,attempts,consumed_at FROM otp_codes WHERE phone=?1 AND channel='email' AND expires_at>?2 ORDER BY created_at DESC,id DESC LIMIT 1").bind(key,now).first();
   if (!otp || otp.consumed_at !== null) return { error:"code_expired_or_missing", _status:400 };
@@ -591,6 +594,7 @@ async function handleVerifyOtp(request, env) {
     owner = await env.DB.prepare("SELECT id,phone,name,email FROM owners WHERE lower(trim(email))=?1").bind(email).first();
     if (!owner) return { error:"account_creation_failed", _status:503 };
   }
+  if (sender) return {ownerId:owner.id};
   const token=uid(48);
   await env.DB.prepare("INSERT INTO sessions (token,owner_id,expires_at,created_at) VALUES (?1,?2,?3,?4)").bind(token,owner.id,now+SESSION_TTL,now).run();
   return { _cookies:[`wcz_session=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL}`], ok:true,token,owner:{id:owner.id,phone:owner.phone.startsWith("email-only:")?"":owner.phone,name:owner.name,email:owner.email} };
@@ -745,7 +749,7 @@ async function generateContent(request, env, origin, id) {
   ).bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (row.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  if (!env.AI_WORKER_URL || !env.AI_SERVICE_SECRET)
+  if ((!env.AI_WORKER_URL && !env.AI_WORKER) || !env.AI_SERVICE_SECRET)
     return jsonResp({ error: "ai_not_configured" }, 503, origin);
   const genUsed = Number(row.ai_gen_used) || 0;
   if (genUsed >= GEN_CAP_STARTER)
@@ -910,7 +914,7 @@ async function submitDomainWish(request, env, origin, siteId) {
     }, 400, origin);
   }
 
-  const tld = body.tld || (site.plan === 'pro' ? '.com' : '.co.zw');
+  const tld = body.tld || includedTld(site.plan);
   const plan = site.plan || 'starter';
   const now = nowSec();
 
@@ -1227,6 +1231,9 @@ async function adminListEmailRoutes(request, env, origin, siteId) {
   return jsonResp({ routes: routes?.results || [] }, 200, origin);
 }
 
+function emailRouteLimit(plan) { return plan === "pro" ? 10 : 3; }
+function includedTld(plan) { return plan === "pro" ? ".com" : ".co.zw"; }
+
 async function createEmailRoute(request, env, origin, siteId) {
   const ownerId = await resolveOwner(request, env);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
@@ -1241,7 +1248,7 @@ async function createEmailRoute(request, env, origin, siteId) {
   const dup = await env.DB.prepare("SELECT id FROM email_routes WHERE owner_id=?1 AND local_part=?2").bind(ownerId, localPart).first();
   if (dup) return jsonResp({ error: "duplicate_route", message: `${localPart}@websites.co.zw is already set up.` }, 409, origin);
   const plan  = site.plan || "starter";
-  const limit = plan === "pro" ? 10 : 3;
+  const limit = emailRouteLimit(plan);
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_routes WHERE site_id=?1").bind(siteId).first();
   if (count && count.n >= limit)
     return jsonResp({ error: "route_limit", message: `${plan} plan allows up to ${limit} email routes.` }, 429, origin);
@@ -2542,7 +2549,7 @@ async function sendTransactionEmail(request, env) {
   return new Response(null, { status: 502 });
 }
 
-async function sendEmail(env, email, code) {
+async function sendEmail(env, email, code, sender = "") {
   if (!env.RESEND_API_KEY) return false;
   if (!email) return false;
   try {
@@ -2553,7 +2560,7 @@ async function sendEmail(env, email, code) {
         from: env.RESEND_FROM || "noreply@mail.websites.co.zw",
         to: [email],
         subject: `Your websites.co.zw code: ${code}`,
-        html: `<div style="font-family:sans-serif;max-width:440px;margin:0 auto;padding:40px 24px"><h2 style="font-size:22px;margin:0 0 8px">Your sign-in code</h2><p style="color:#5a626e;margin:0 0 24px">Use this to sign in to websites.co.zw</p><div style="background:#f6f7f9;border-radius:12px;padding:24px;text-align:center;font-size:32px;font-weight:700;letter-spacing:.3em">${code}</div><p style="color:#9099a4;font-size:13px;margin:20px 0 0">Expires in 10 minutes. If you didn't request this, ignore it.</p></div>`
+        html: `<div style="font-family:sans-serif;max-width:440px;margin:0 auto;padding:40px 24px"><h2 style="font-size:22px;margin:0 0 8px">Your sign-in code</h2><p style="color:#5a626e;margin:0 0 24px">${sender ? "Only enter this in your own WhatsApp chat to link +" + sender + " to websites.co.zw. Never share this code." : "Use this to sign in to websites.co.zw"}</p><div style="background:#f6f7f9;border-radius:12px;padding:24px;text-align:center;font-size:32px;font-weight:700;letter-spacing:.3em">${code}</div><p style="color:#9099a4;font-size:13px;margin:20px 0 0">Expires in 10 minutes. If you didn't request this, ignore it.</p></div>`
       })
     });
     return r.ok;
@@ -2859,4 +2866,324 @@ function applyCors(h, origin) {
   h.set("Access-Control-Allow-Headers",     "Content-Type, Authorization");
   h.set("Access-Control-Allow-Credentials", "true");
   h.set("Vary",                             "Origin");
+}
+
+// WhatsApp staging adapter. Keep in this module for the single-script deploy.
+function waJson(data, status=200) {
+  return Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+}
+
+async function waRoute(req,env,admin) {
+  if (env.WA_MODE !== "staging") return waJson({error:"disabled"},404);
+  const sql = (s,...args) => env.DB.prepare(s).bind(...args);
+  if (admin) {
+    if (!resolveAdmin(req,env)) return waJson({error:"unauthorized"},401);
+    if (req.method === "GET") return waJson((await env.DB.prepare(
+      "SELECT sender,paused,reason,updated,busy FROM wa_threads WHERE paused=1 OR busy IS NOT NULL"
+    ).all()).results);
+    if (req.method !== "POST") return waJson({error:"method"},405);
+    const {sender,paused} = await req.json();
+    if (typeof paused !== "boolean") return waJson({error:"invalid"},400);
+    const r = await sql("UPDATE wa_threads SET paused=?,reason=?,updated=unixepoch(),state='{}' WHERE sender=? AND busy IS NULL",
+      +paused,paused?"agent":null,sender).run();
+    return r.meta.changes ? waJson({ok:true}) : waJson({error:"busy_or_missing"},409);
+  }
+  if (req.method !== "POST") return waJson({error:"method"},405);
+  if (!env.WA_KEY || !env.WA_APP_SECRET || !env.WA_PHONE_ID ||
+      !timingSafe(req.headers.get("Authorization")||"","Bearer "+env.WA_KEY))
+    return waJson({error:"unauthorized"},401);
+  const raw = await req.text();
+  if (raw.length > 65536) return waJson({error:"too_large"},413);
+  if (!timingSafe(req.headers.get("X-Hub-Signature-256")||"","sha256="+await hmac(env.WA_APP_SECRET,raw)))
+    return waJson({error:"signature"},401);
+  let event;
+  try { event=JSON.parse(raw); } catch { return waJson({error:"invalid"},400); }
+  if (event.object !== "whatsapp_business_account") return waJson({error:"invalid"},400);
+  const results=[];
+  for (const entry of event.entry || []) for (const change of entry.changes || []) {
+    const v=change.value;
+    if (change.field!=="messages" || v?.metadata?.phone_number_id!==env.WA_PHONE_ID) continue;
+    for (const msg of v.messages || []) {
+      const sender=msg.from, id=msg.id;
+      if (!/^[1-9]\d{7,14}$/.test(sender) || !id || !Number.isFinite(+msg.timestamp) ||
+          Math.abs(nowSec()-Number(msg.timestamp))>300) return waJson({error:"invalid_or_stale"},400);
+      await sql("INSERT OR IGNORE INTO wa_threads(sender) VALUES (?)",sender).run();
+      const claim=await sql("UPDATE wa_threads SET busy=?,updated=unixepoch() WHERE sender=? AND busy IS NULL",id,sender).run();
+      if (!claim.meta.changes) return waJson({error:"busy",results},409);
+      const thread=await sql("SELECT * FROM wa_threads WHERE sender=?",sender).first();
+      const state=thread.valid_until && thread.valid_until<=nowSec()?{}:JSON.parse(thread.state);
+      if (thread.valid_until && thread.valid_until<=nowSec()) {
+        thread.owner_id=null;
+        await sql("UPDATE wa_threads SET owner_id=NULL,valid_until=NULL WHERE sender=?",sender).run();
+      }
+      const added=await sql("INSERT OR IGNORE INTO wa_events(id,sender) VALUES (?,?)",id,sender).run();
+      let result={silent:true};
+      if (added.meta.changes && !thread.paused) {
+        try {
+          result=await waCommand(env,sql,thread,state,msg);
+        } catch {
+          thread.paused=1;
+          thread.reason="operation_failed";
+          result={silent:true,notify_admin:true};
+        }
+      }
+      await sql("UPDATE wa_threads SET busy=NULL,paused=?,reason=?,state=?,updated=unixepoch() WHERE sender=? AND busy=?",
+        thread.paused,thread.reason,JSON.stringify(state),sender,id).run();
+      if (result.notify_admin && env.WA_ALERT_EMAIL && env.NOTIFY_SHARED_SECRET) {
+        const alert=await sendTransactionEmail(new Request("https://internal/notifications/email",{
+          method:"POST",headers:{"x-notify-secret":env.NOTIFY_SHARED_SECRET},
+          body:JSON.stringify({email:env.WA_ALERT_EMAIL,subject:"WhatsApp support requested",
+            message:"Review the WhatsApp queue for +"+sender+" ("+thread.reason+")."})
+        }),env);
+        result.alert_sent=alert.ok;
+      }
+      results.push({sender,id,...result});
+    }
+  }
+  return waJson({results});
+}
+
+function waRequest(body,token,path="/") {
+  return new Request("https://internal"+path,{
+    method:body===undefined?"GET":"POST",body:JSON.stringify(body),
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+(token||"")}
+  });
+}
+
+async function waData(response) {
+  const data=await response.json();
+  if (!response.ok || data.error) throw Error("platform operation failed");
+  return data;
+}
+
+async function waCommand(env,sql,t,s,msg) {
+  const sender=t.sender;
+  const text=msg.type==="text"?msg.text.body.trim():"";
+  let cmd=text.toLowerCase();
+  // Optional intent router. No model-written replies, arguments or writes.
+  if (env.AI && env.WA_INTENT_MODEL && /^[a-z ]{8,180}\??$/.test(cmd) &&
+      !/^(link|new|business|create|confirm|edit|change|register|bookings|use|check) |^(generate|publish|unlink|cancel|renew|preview|demo|sites|status|prices)$|\b(human|agent|handover|someone|price|prices|cost|packages?|plans?|how much)\b/.test(cmd)) {
+    try {
+      const intent=await env.AI.run(env.WA_INTENT_MODEL,{messages:[
+        {role:"system",content:"Classify this request. Output exactly one word: prices, sites, status, human, help. Never answer the request."},
+        {role:"user",content:text}
+      ],max_tokens:8});
+      const tool=String(intent.response).toLowerCase().trim();
+      if (["prices","human","sites","status"].includes(tool)) cmd=tool;
+    } catch { /* deterministic menu below */ }
+  }
+  const reply=(reply,data={})=>({reply,data});
+  if (/\b(human|agent|speak to someone|talk to someone|handover)\b/.test(cmd)) {
+    t.paused=1;
+    t.reason="customer_request";
+    return {silent:true,notify_admin:true};
+  }
+  const pricing=async()=>waData(await env.PAYMENTS_WORKER.fetch(waRequest(undefined,null,"/pricing")));
+  if (/\b(prices?|packages?|cost|how much|plans?)\b/.test(cmd)) {
+    const p=await pricing();
+    const entitlements=Object.fromEntries(Object.keys(p.usd).map(plan=>[plan,{
+      domain:includedTld(plan),email_routes:emailRouteLimit(plan)
+    }]));
+    return reply("Annual USD: Starter "+p.usd.starter+" (.co.zw), Pro "+p.usd.pro+" (.com). Monthly bookings USD: basic "+p.bookings_usd.basic+", pro "+p.bookings_usd.pro+". Send LINK followed by your email.",
+      {entitlements,usd:p.usd,zig:p.zig,bookings_usd:p.bookings_usd,generation_ceiling:GEN_CAP_STARTER});
+  }
+  if (cmd==="unlink") {
+    await sql("UPDATE wa_threads SET owner_id=NULL,valid_until=NULL WHERE sender=?",sender).run();
+    for (const key of Object.keys(s)) delete s[key];
+    return reply("Disconnected.");
+  }
+  if (!t.owner_id) {
+    if (cmd.startsWith("link ")) {
+      const email=cmd.slice(5).trim();
+      const count=await sql("SELECT count(*) n FROM otp_codes WHERE (email=? OR phone LIKE ?) AND created_at>?",email,"wa:"+sender+":%",nowSec()-RATE_LIMIT_WIN).first();
+      if (count.n>=RATE_LIMIT_MAX) return reply("Please wait before requesting another code.");
+      const out=await handleRequestOtp(waRequest({email}),env,sender);
+      if (!out.ok) return reply("Could not send a code. Check the email or try later.");
+      s.email=email;
+      return reply("Enter the six-digit email code to link or create your account.");
+    }
+    if (s.email && /^\d{6}$/.test(cmd)) {
+      const out=await handleVerifyOtp(waRequest({email:s.email,code:cmd}),env,sender);
+      if (!out.ownerId) return reply("Invalid or expired code.");
+      await sql("UPDATE wa_threads SET owner_id=NULL,valid_until=NULL,state='{}' WHERE owner_id=? AND valid_until<=unixepoch() AND busy IS NULL",out.ownerId).run();
+      const link=await sql("UPDATE OR IGNORE wa_threads SET owner_id=?,valid_until=unixepoch()+86400 WHERE sender=?",out.ownerId,sender).run();
+      delete s.email;
+      return reply(link.meta.changes?"Linked. Send SITES or NEW followed by your business name.":"Link unavailable. Send HUMAN for help.");
+    }
+    return reply("Send PRICES, LINK followed by your email, or HUMAN.");
+  }
+  // Short-lived owner context stays inside the two bound Workers.
+  const token=uid(48);
+  await sql("INSERT INTO sessions(token,owner_id,expires_at,created_at) VALUES (?,?,unixepoch()+120,unixepoch())",token,t.owner_id).run();
+  try {
+    return await waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token);
+  } finally {
+    await sql("DELETE FROM sessions WHERE token=?",token).run();
+  }
+}
+
+async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
+  const request=body=>waRequest(body,token);
+  const call=async(fn,body)=>waData(await fn(request(body),env,"",s.site));
+  const owner=await sql("SELECT email,total_sites_allowed FROM owners WHERE id=?",t.owner_id).first();
+  const sites=(await sql("SELECT id,site_name,status FROM sites WHERE owner_id=?",t.owner_id).all()).results;
+  if (cmd==="sites") return reply(sites.map(x=>x.site_name+" "+x.status+" — USE "+x.id).join("\n") || "Send NEW followed by your business name.",{sites});
+  if (cmd.startsWith("use ")) {
+    const match=sites.find(x=>x.id===text.slice(4));
+    if (!match) return reply("Site unavailable.");
+    s.site=match.id;
+    delete s.generate;
+    delete s.plan;
+    delete s.pending;
+    delete s.brief;
+    return reply("Selected "+match.site_name+". Send STATUS.");
+  }
+  if (/^new .{1,120}$/i.test(text)) {
+    const name=text.slice(4).trim();
+    if (!name || /[<>]/.test(name) || sites.length>=owner.total_sites_allowed ||
+        sites.some(x=>x.site_name.toLowerCase()===name.toLowerCase())) return reply("Check SITES for an existing site or account limit.");
+    delete s.template;
+    s.brief={business_name:name};
+    delete s.pending;
+    return reply("Send BUSINESS followed by your industry, location and services.");
+  }
+  if (s.brief && /^business .{2,300}$/i.test(text)) {
+    s.brief.description=text.slice(9);
+    const rec=await call(recommendTemplate,s.brief);
+    if (!/^[a-z0-9-]+$/.test(rec.template_id) || PREMIUM_TEMPLATE_IDS[rec.template_id]) throw Error();
+    s.template=rec.template_id;
+    return reply("Recommended template: "+s.template+". Send CREATE STARTER or CREATE PRO.");
+  }
+  if (s.brief?.description && s.template && /^create (starter|pro)$/.test(cmd)) {
+    if (sites.length>=owner.total_sites_allowed) return reply("Site limit reached.");
+    const {site}=await call(createSite,{site_name:s.brief.business_name,template_id:s.template});
+    s.site=site.id;
+    s.plan=cmd.split(" ")[1];
+    s.generate=s.brief;
+    delete s.brief;
+    delete s.template;
+    return reply("Draft created. Send GENERATE.",{site_id:s.site});
+  }
+  const site=s.site && await sql("SELECT * FROM sites WHERE id=? AND owner_id=?",s.site,t.owner_id).first();
+  if (!site) return reply("Send SITES or NEW followed by your business name.");
+  if (site.status==="draft" && /^select (starter|pro)$/.test(cmd)) {
+    s.plan=cmd.split(" ")[1];
+    delete s.pending;
+    return reply("Selected "+s.plan+". Send PUBLISH for a quote.");
+  }
+  const plan=site.status==="draft" && s.plan?s.plan:site.plan;
+  const addon=await sql("SELECT tier,status,expires_at FROM addons WHERE site_id=? AND addon_type='bookings'",site.id).first();
+  const pay=async(path,body)=>waData(await env.PAYMENTS_WORKER.fetch(waRequest(body,token,path)));
+  const payment=await sql("SELECT reference,status,kind FROM payments WHERE site_id=? AND (kind='site_plan' OR (kind='addon' AND addon_type='bookings')) ORDER BY (status='pending') DESC,created_at DESC,rowid DESC LIMIT 1",site.id).first();
+  if (cmd==="status") {
+    const status=payment && (await pay("/pay/status?ref="+encodeURIComponent(payment.reference))).status;
+    const fresh=await sql("SELECT plan,status,expires_at,ai_generations_used FROM sites WHERE id=? AND owner_id=?",site.id,t.owner_id).first();
+    const bookings=await sql("SELECT tier,status,expires_at FROM addons WHERE site_id=? AND addon_type='bookings'",site.id).first();
+    return reply(site.site_name+" "+fresh.plan+" "+fresh.status+(fresh.expires_at?" until "+new Date(fresh.expires_at*1000).toISOString().slice(0,10):"")+
+      ". Payment: "+(status||"none")+". Bookings: "+(bookings?.status||"none"),{...fresh,bookings,payment:status});
+  }
+  if (cmd==="preview" || cmd==="demo") {
+    if (!/^[a-z0-9.-]+$/.test(env.WA_PREVIEW_DOMAIN||"") || env.WA_PREVIEW_DOMAIN==="websites.co.zw") throw Error();
+    const preview=await call(getPreviewToken,{});
+    const url=new URL(preview.preview_url);
+    url.hostname=site.draft_subdomain+"."+env.WA_PREVIEW_DOMAIN;
+    return reply(url.href,{expires_in:preview.expires_in});
+  }
+  const search=cmd.match(/^check ([a-z0-9-]{2,63})\.(com|co\.zw)$/);
+  if (search) {
+    const d=await call(domainSearch,{query:search[1],tld:search[2]});
+    return reply(search[2]==="com"?(d.suggestions[0].available?"Available":"Unavailable"):
+      (!d.checked?"Unknown":d.likely_taken?"Likely taken":"No nameservers found. Registration requires verification."));
+  }
+  if (payment?.status==="pending") return reply("Payment pending. Send STATUS.");
+  if (cmd==="generate" && site.status==="draft") {
+    const result=await generateContent(request(s.generate?.business_name===site.site_name?s.generate:{business_name:site.site_name}),env,"",site.id);
+    if (result.status===429) return reply("Generation limit reached.");
+    await waData(result);
+    return reply("Generated. Send PREVIEW.");
+  }
+  const digest=await hmac(env.WA_KEY,JSON.stringify([site.id,site.plan,plan,site.status,site.content,site.expires_at,site.template_id,site.draft_subdomain,owner.email]));
+  function propose(action,label) {
+    const code=uid(5);
+    s.pending={action,digest,code,until:nowSec()+300};
+    return reply(site.site_name+" — "+label+". Reply CONFIRM "+code+" within five minutes or CANCEL.");
+  }
+  if (cmd==="cancel") { delete s.pending; return reply("Cancelled."); }
+  let action;
+  const confirmed=cmd.startsWith("confirm ");
+  if (confirmed) {
+    const pending=s.pending;
+    delete s.pending;
+    if (!pending || pending.digest!==digest || pending.until<=nowSec() || cmd!=="confirm "+pending.code)
+      return reply("Confirmation expired or invalid. Request again.");
+    action=pending.action;
+  } else {
+    const edit=text.match(/^(?:edit|change) (tagline|about)(?: to)? ([^<>]{1,600})$/i);
+    if (edit) action={field:edit[1].toLowerCase(),value:edit[2]};
+    if (msg.type==="image" && /^\d+$/.test(msg.image?.id)) action={field:"logo_url",media:msg.image.id,hash:msg.image.sha256};
+    if (/^register [a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(cmd)) action={domain:cmd.slice(9)};
+    if (/^(publish|renew|bookings basic|bookings pro)$/.test(cmd)) action={purchase:cmd};
+  }
+  if (action?.field) {
+    if (!confirmed && (site.status!=="draft" || action.media))
+      return propose(action,action.media?"Upload this image to public storage and set it as logo":"Publish "+action.field+" as "+action.value);
+    const doc=JSON.parse(site.content);
+    const content=doc.content||doc;
+    content[action.field]=action.media?await waMedia(env,action,call):action.value;
+    await call(saveSite,{content:doc});
+    return reply("Saved. Send PREVIEW.");
+  }
+  if (action?.domain) {
+    if (site.status!=="published" || site.expires_at<=nowSec() || await sql("SELECT id FROM domain_wishes WHERE site_id=?",site.id).first())
+      return reply("Requires an active site without an existing domain request.");
+    const tld=includedTld(site.plan);
+    if (!confirmed) return propose(action,"Request registration of "+action.domain+tld);
+    await call(submitDomainWish,{choice_1:action.domain,tld});
+    return reply("Submitted to the domain team.");
+  }
+  if (action?.purchase) {
+    const tier=action.purchase.split(" ")[1];
+    const publish=action.purchase==="publish";
+    if (!/^2637\d{8}$/.test(t.sender)) return reply("EcoCash requires a Zimbabwe mobile number.");
+    if (tier ? (site.status!=="published" || site.expires_at<=nowSec() || (addon?.status==="active" && addon.expires_at>nowSec())) :
+        publish ? site.status!=="draft" : !site.published_at) return reply("Unavailable for this site. Send STATUS.");
+    const prices=await pricing();
+    const amount=tier?prices.bookings_usd[tier]:prices.usd[plan];
+    if (!Number.isFinite(amount) || amount<=0) throw Error();
+    if (!confirmed) return propose({...action,amount},action.purchase+" "+(tier?"for 30 days":plan+" for one year and make the site public")+" via EcoCash +"+t.sender+" for USD "+amount);
+    if (amount!==action.amount) return reply("Price changed. Request again.");
+    if (env.WA_TEST_CHECKOUT!=="enabled") return reply("Test checkout disabled.");
+    const details={site_id:site.id,phone:t.sender,email:owner.email,currency:"USD"};
+    const out=tier?await pay("/pay",{...details,kind:"addon",addon_type:"bookings",tier}):
+      await call(publish?publishSite:renewSite,{...details,plan});
+    const receipt=await sql("SELECT reference,status FROM payments WHERE reference=? AND site_id=?",out.reference,site.id).first();
+    if (!receipt) throw Error();
+    return reply("Check EcoCash. Send STATUS for verification.",receipt);
+  }
+  return reply("Send STATUS, PREVIEW, EDIT TAGLINE followed by text, PUBLISH, RENEW, BOOKINGS BASIC, CHECK example.co.zw, REGISTER example or HUMAN.");
+}
+
+async function waMedia(env,action,call) {
+  if (!env.WA_MEDIA_TOKEN || !/^v\d+\.0$/.test(env.WA_GRAPH_VERSION) || !env.ASSETS_PUBLIC_URL || !env.R2_BUCKET_NAME) throw Error();
+  const options={redirect:"error",headers:{Authorization:"Bearer "+env.WA_MEDIA_TOKEN}};
+  const metadata=await waData(await fetch("https://graph.facebook.com/"+env.WA_GRAPH_VERSION+"/"+action.media+"?phone_number_id="+env.WA_PHONE_ID,options));
+  const url=new URL(metadata.url);
+  if (url.origin!=="https://lookaside.fbsbx.com" || metadata.id!==action.media ||
+      !["image/jpeg","image/png"].includes(metadata.mime_type) || !(metadata.file_size>0 && metadata.file_size<=5242880)) throw Error();
+  const response=await fetch(url,options);
+  if (!response.ok) throw Error();
+  const bytes=new Uint8Array(metadata.file_size);
+  let offset=0;
+  for await (const chunk of response.body) {
+    bytes.set(chunk,offset);
+    offset+=chunk.length;
+  }
+  const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  const png=metadata.mime_type==="image/png";
+  if (offset!==bytes.length || btoa(String.fromCharCode(...hash))!==action.hash ||
+      !(png?[137,80,78,71,13,10,26,10]:[255,216,255]).every((b,i)=>bytes[i]===b)) throw Error();
+  const target=await call(getUploadUrl,{type:"logo",content_type:metadata.mime_type,filename:png?"logo.png":"logo.jpg"});
+  const put=await fetch(target.upload_url,{method:"PUT",redirect:"error",headers:{"Content-Type":metadata.mime_type},body:bytes});
+  if (!put.ok) throw Error();
+  return target.public_url;
 }

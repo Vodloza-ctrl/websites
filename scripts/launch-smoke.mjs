@@ -264,3 +264,137 @@ assert.equal(sqlite.prepare("SELECT status FROM payments WHERE reference=?").get
 assert.equal(sqlite.prepare("SELECT stock FROM products WHERE id='one'").get().stock, 1);
 
 console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlaps and deposits, appointment deposit and ledger.');
+
+import render from '../api/websites-cozw-render.js';
+import ai from '../api/websites-cozw-ai.js';
+import { createHmac } from 'node:crypto';
+sqlite.exec(await readFile(new URL('../api/migrations/002_whatsapp.sql',import.meta.url),'utf8'));
+const stage = {
+  ...environment, WA_MODE:'staging',WA_KEY:'fixture',WA_APP_SECRET:'meta',WA_PHONE_ID:'123',
+  WA_ALERT_EMAIL:'staff@example.test',NOTIFY_SHARED_SECRET:'secret',
+  WA_MEDIA_TOKEN:'media',WA_GRAPH_VERSION:'v23.0',R2_BUCKET_NAME:'stage',
+  R2_ACCESS_KEY_ID:'fixture',R2_SECRET_ACCESS_KEY:'fixture',R2_ACCOUNT_ID:'test',
+  ASSETS_PUBLIC_URL:'https://assets.example.test',
+  WA_TEST_CHECKOUT:'enabled',WA_PREVIEW_DOMAIN:'stage.example.test',
+  OTP_HMAC_SECRET:'otp',RESEND_API_KEY:'resend',ADMIN_SECRET:'staff',
+  AI_SERVICE_SECRET:'service',ANTHROPIC_API_KEY:'anthropic',
+  AI_WORKER:{fetch:r=>ai.fetch(r,stage)},
+};
+const paynowFetch=globalThis.fetch;
+let code,uploaded=false;
+const logo=Buffer.from('89504e470d0a1a0a00000000','hex');
+const imageMessage={type:'image',image:{id:'42',sha256:createHash('sha256').update(logo).digest('base64')}};
+globalThis.fetch=async (input,options)=>{
+  const url=new URL(input);
+  if (url.hostname==='graph.facebook.com') return Response.json({id:'42',url:'https://lookaside.fbsbx.com/media',mime_type:'image/png',file_size:logo.length});
+  if (url.hostname==='lookaside.fbsbx.com') return new Response(logo);
+  if (url.hostname==='stage.test.r2.cloudflarestorage.com') {
+    assert.equal(options.method,'PUT');
+    assert.deepEqual(Buffer.from(options.body),logo);
+    uploaded=true;
+    return new Response();
+  }
+  if (url.hostname==='pages.example.test') return new Response(await readFile(new URL('..'+url.pathname,import.meta.url)));
+  if (url.hostname==='api.resend.com') {
+    if (JSON.parse(options.body).text) return Response.json({});
+    code=JSON.parse(options.body).subject.match(/\d{6}/)[0];
+    return Response.json({});
+  }
+  if (url.hostname==='api.anthropic.com') {
+    const result=JSON.parse(options.body).max_tokens===200?{template_id:'beauty-salon'}:
+      {theme:{},content:{business_name:'Test Salon',tagline:'Local hair care'}};
+    return Response.json({content:[{type:'text',text:JSON.stringify(result)}]});
+  }
+  return paynowFetch(input,options);
+};
+const sender='263772111111';
+const route='/integration/whatsapp/v1';
+function signed(body,id,from=sender) {
+  const event={object:'whatsapp_business_account',entry:[{changes:[{field:'messages',
+    value:{metadata:{phone_number_id:'123'},messages:[{id,from,timestamp:String(Math.floor(Date.now()/1000)),...(typeof body==='string'?{type:'text',text:{body}}:body)}]}}]}]};
+  return request(route,event,{Authorization:'Bearer fixture','X-Hub-Signature-256':'sha256='+createHmac('sha256','meta').update(JSON.stringify(event)).digest('hex')});
+}
+async function chat(body,id=crypto.randomUUID(),from=sender) {
+  const response=await auth.fetch(signed(body,id,from),stage);
+  assert.equal(response.status,200);
+  return (await response.json()).results[0];
+}
+const bad=signed('prices','bad');
+bad.headers.delete('X-Hub-Signature-256');
+assert.equal((await auth.fetch(bad,stage)).status,401);
+assert.equal((await auth.fetch(signed('prices','off'),environment)).status,404);
+assert.equal((await chat('How much?')).data.usd.starter,30);
+await chat('link test@example.test');
+assert.match((await chat(code,crypto.randomUUID(),'263772111112')).reply,/LINK/);
+assert.match((await chat(code)).reply,/Linked/);
+assert.match((await chat('use site')).reply,/unavailable/);
+await chat('new Test Salon');
+assert.match((await chat('business hair salon in Harare')).reply,/beauty-salon/);
+const draft=(await chat('create starter','create')).data.site_id;
+assert.equal((await chat('create starter','create')).silent,true);
+assert.equal((await chat('generate')).reply,'Generated. Send PREVIEW.');
+const getDraft=()=>sqlite.prepare("SELECT * FROM sites WHERE id=?").get(draft);
+assert.equal(getDraft().ai_generations_used,1);
+await chat('edit tagline to Fresh hair');
+assert.equal(JSON.parse(getDraft().content).content.tagline,'Fresh hair');
+const preview=new URL((await chat('preview')).reply);
+assert.equal(sqlite.prepare("SELECT site_id FROM preview_tokens WHERE token=? AND expires_at>unixepoch()").get(preview.searchParams.get('preview_token')).site_id,draft);
+const renderStage={...stage,ORDERS_WORKER:{fetch:r=>orders.fetch(new Request(r),stage)},PAGES_ORIGIN:'https://pages.example.test'};
+assert.equal((await render.fetch(new Request(preview.origin),renderStage)).status,404);
+const demo=await render.fetch(new Request(preview),renderStage);
+assert.equal(demo.status,200);
+assert.ok((await demo.text()).includes('Test Salon'));
+const confirmation=async command=>(await chat(command)).reply.match(/CONFIRM [a-f0-9]+/)[0];
+const mediaConsent=await confirmation(imageMessage);
+assert.equal(uploaded,false);
+await chat(mediaConsent);
+assert.ok(uploaded);
+assert.ok(JSON.parse(getDraft().content).content.logo_url.startsWith(stage.ASSETS_PUBLIC_URL+'/sites/'+draft+'/'));
+const stale=await confirmation('publish');
+await chat('edit tagline to A new look');
+assert.match((await chat(stale)).reply,/expired/);
+const approve=await confirmation('publish');
+const before=provider.size;
+const ref=(await chat(approve,'buy')).data.reference;
+await chat(approve,'buy');
+await chat(approve);
+await chat('I paid');
+assert.equal(provider.size,before+1);
+assert.equal((await chat('status')).data.payment,'pending');
+assert.equal(getDraft().status,'pending_payment');
+provider.get(ref).status='Paid';
+const ownerId=getDraft().owner_id;
+sqlite.prepare('INSERT INTO sessions(token,owner_id,created_at,expires_at) VALUES(?,?,unixepoch(),unixepoch()+120)').run('c'.repeat(96),ownerId);
+sqlite.exec("CREATE TRIGGER fail_activation BEFORE UPDATE OF expires_at ON sites BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;");
+const retryStatus=()=>pay('/pay/status?ref='+ref,undefined,{Authorization:'Bearer '+'c'.repeat(96)});
+assert.ok(!(await retryStatus()).ok);
+assert.equal(sqlite.prepare('SELECT status FROM payments WHERE reference=?').get(ref).status,'pending');
+sqlite.exec('DROP TRIGGER fail_activation');
+assert.equal((await chat('status')).data.status,'published');
+const expiry=getDraft().expires_at;
+await chat('status');
+assert.equal(getDraft().expires_at,expiry);
+assert.match((await chat(await confirmation('register testsalon'))).reply,/Submitted/);
+assert.equal(sqlite.prepare("SELECT status FROM domain_wishes WHERE site_id=?").get(draft).status,'pending');
+const bookingRef=(await chat(await confirmation('bookings basic'))).data.reference;
+provider.get(bookingRef).status='Paid';
+assert.equal((await chat('status')).data.bookings.status,'active');
+const renewalRef=(await chat(await confirmation('renew'))).data.reference;
+provider.get(renewalRef).status='Paid';
+assert.ok((await chat('status')).data.expires_at>expiry);
+assert.equal((await chat('human')).alert_sent,true);
+assert.equal((await chat('prices')).silent,true);
+const resume=()=>request('/api/admin/whatsapp',{sender,paused:false},{Authorization:'Bearer staff'});
+assert.equal((await auth.fetch(resume(),stage)).status,200);
+assert.ok((await chat('prices')).reply);
+await chat('unlink');
+await chat('link merchant@example.test');
+assert.match((await chat(code)).reply,/Linked/);
+assert.equal((await chat('sites')).data.sites[0].id,'site');
+stage.AI={run:async()=>({response:'prices'})};
+stage.WA_INTENT_MODEL='fixture';
+assert.equal((await chat('What can I afford?')).data.usd.starter,30);
+stage.AI.run=async()=>({response:'renew'});
+await chat('Please buy this for me');
+assert.equal(sqlite.prepare('SELECT state FROM wa_threads WHERE sender=?').get(sender).state,'{}');
+console.log('WhatsApp smoke passed');
