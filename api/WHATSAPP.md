@@ -1,3 +1,5 @@
+> **Historical v1 only.** For the deployed n8n integration use [the v2 staging runbook](WA-STAGING.md). The staging hostname does not expose the v1 route.
+
 # Websites Zimbabwe • WhatsApp staging contract v1
 
 ## Boundary and deployment status

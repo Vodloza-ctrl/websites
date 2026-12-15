@@ -407,3 +407,85 @@ stage.AI.run=async()=>({response:'renew'});
 await chat('Please buy this for me');
 assert.equal(sqlite.prepare('SELECT state FROM wa_threads WHERE sender=?').get(sender).state,'{}');
 console.log('WhatsApp smoke passed');
+
+// Exercise the isolated deployment entry and transformed n8n payload.
+import {execFileSync} from 'node:child_process';
+function bundle(name) {
+  const source=execFileSync('python3',['scripts/build-wa-stage.py',name],{maxBuffer:3000000});
+  return import('data:text/javascript;base64,'+source.toString('base64')).then(m=>m.default);
+}
+const apiV2=await bundle("api"),renderV2=await bundle("render");
+sqlite.exec(await readFile('api/migrations/003_wa_stage.sql','utf8'));
+const files=new Map(), deliveries=[];
+const v2Sender='263772111118';
+const v2={...stage,WA_TESTERS:v2Sender,WA_KEY:'k'.repeat(32),STAFF_KEY:'t'.repeat(32),
+  WA_SANDBOX:'verified-test-merchant',RENDER_BASE:'https://preview.example.test',WA_SEND_TOKEN:'test',
+  AI:{run:async()=>{throw Error('fixture outage')}},
+  ASSETS:{put:async(k,body,options)=>files.set(k,{body,...options}),delete:async k=>files.delete(k),get:async k=>files.get(k)}};
+const fixtureFetch=globalThis.fetch;
+globalThis.fetch=async (url,opts)=>{
+  if(String(url).includes("graph.facebook.com") && String(url).endsWith('/messages')) {
+    deliveries.push(JSON.parse(opts.body));return Response.json({messages:[{id:'wamid.sent'}]});
+  }
+  return fixtureFetch(url,opts);
+};
+async function inbound(body,id='wamid.'+crypto.randomUUID(),from=v2Sender,seconds=0) {
+  const value={field:'messages',metadata:{phone_number_id:'123'},messaging_product:'whatsapp',contacts:[{wa_id:from}],
+    messages:[{from,id,timestamp:String(Math.floor(Date.now()/1000)-seconds),...(typeof body==='string'?{type:'text',text:{body}}:body)}]};
+  const res=await apiV2.fetch(request('/integration/whatsapp/v2',value,{Authorization:'Bearer '+v2.WA_KEY}),v2);
+  return res.ok?(await res.json()).results[0]:res.status;
+}
+assert.equal(await inbound('hi',undefined,'263772111119'),403);
+assert.equal(await inbound('hi',undefined,v2Sender,600),400);
+assert.match((await inbound('Mhoro')).reply,/email/);
+assert.match((await inbound('Salibonani')).reply,/imeyili/);
+assert.match((await inbound('hello')).reply,/email/);
+await inbound('My email is test-v2@example.test');
+assert.match((await inbound(code)).reply,/called/);
+await inbound('Test Salon');
+sqlite.prepare("UPDATE wa_threads SET state=json_set(state,'$.last',unixepoch()-3700) WHERE sender=?").run(v2Sender);
+assert.match((await inbound('hello')).reply,/called/);
+await inbound('Test Salon');
+await inbound('We offer haircuts');
+await inbound('Harare');
+const made=await inbound('I want Starter','wamid.create2');
+assert.ok(made.reply?.includes('https://preview.example.test/'),JSON.stringify(made));
+assert.ok((await inbound('I want Starter','wamid.create2')).silent);
+const demoUrl=new URL(made.reply.split('\n').at(-1));
+const photo=caption=>inbound({...imageMessage,image:{...imageMessage.image,caption}});
+for(const label of ['Logo','Product soap','Service haircut','Business storefront','Gallery']) await photo(label);
+assert.equal(files.size,5);
+assert.match((await inbound('Show my photos')).reply,/Product soap/);
+await inbound('replace photo 2');
+await photo('Product shampoo');
+await inbound('remove photo 5');
+assert.equal(files.size,4);
+const renderEnv={...v2,ORDERS_WORKER:renderStage.ORDERS_WORKER};
+const previewHTML=await (await renderV2.fetch(new Request(demoUrl),renderEnv)).text();
+assert.ok(previewHTML.includes('Product shampoo'));
+assert.ok(!previewHTML.includes('Product soap'));
+const firstPhoto=new URL(previewHTML.match(/src="(\/view\/[^"]+)"/)[1],demoUrl);
+assert.equal((await renderV2.fetch(new Request(firstPhoto),renderEnv)).status,200);
+firstPhoto.search='';
+assert.equal((await renderV2.fetch(new Request(firstPhoto),renderEnv)).status,404);
+assert.match((await inbound('something unrecognized')).reply,/Would you/);
+assert.match((await inbound('I want to publish')).reply,/USD 30/);
+const checkoutV2=(await inbound('Yes')).data.reference;
+assert.equal((await inbound('I have paid')).data.payment,'pending');
+provider.get(checkoutV2).status='Paid';
+assert.equal((await inbound('check my payment')).data.status,'published');
+const publishedUrl=new URL(demoUrl.origin+demoUrl.pathname.replace("/view/","/site/"));
+assert.equal((await renderV2.fetch(new Request(publishedUrl),renderEnv)).status,200);
+await apiV2.scheduled({},v2);await apiV2.scheduled({},v2);
+assert.equal(deliveries.length,1);
+assert.equal(deliveries[0].to,v2Sender);
+await inbound('register salonstage.co.zw');
+assert.match((await inbound('Yes')).reply,/Submitted/);
+assert.ok((await inbound('I need a human')).notify_admin);
+assert.ok((await inbound('Please help')).silent);
+const staffPost=action=>apiV2.fetch(request('/staff',{sender:v2Sender,action,id:crypto.randomUUID(),body:'Welcome'},{Authorization:'Bearer '+v2.STAFF_KEY}),v2);
+assert.equal((await staffPost('send')).status,200);
+assert.equal((await staffPost('resume')).status,200);
+assert.equal((await staffPost('send')).status,409);
+assert.equal(deliveries.length,2);
+console.log('Transformed WhatsApp staging journey passed');

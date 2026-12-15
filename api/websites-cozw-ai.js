@@ -142,7 +142,7 @@ async function handleGenerate(request, env, origin) {
   const siteId = body && body.site_id;
   const brief  = (body && body.brief) || {};
   if (!siteId) return json({ error: "missing_site_id" }, 400, origin);
-  if (!env.ANTHROPIC_API_KEY) return json({ error: "ai_not_configured" }, 503, origin);
+  if (!env.ANTHROPIC_API_KEY && !env.STAGE_AI) return json({ error: "ai_not_configured" }, 503, origin);
   let site;
   try {
     site = await env.DB.prepare("SELECT id, owner_id, plan, published_at, template_id, COALESCE(ai_generations_used,0) AS used FROM sites WHERE id=?").bind(siteId).first();
@@ -308,6 +308,22 @@ async function handleTune(request, env, origin) {
 async function generateCopy(env, brief, templateId) {
   const model    = env.MODEL || DEFAULT_MODEL;
   const sections = sanitiseSections(brief.sections);
+  if (env.STAGE_AI && !env.ANTHROPIC_API_KEY) {
+    const model="@cf/meta/llama-3.1-8b-instruct";
+    let doc;
+    try {
+      const result=await env.STAGE_AI.run(model,{messages:[
+        {role:"system",content:buildSystemPrompt(sections,templateId)+" Write in the customer's language. No URLs or prices."},
+        {role:"user",content:buildUserPrompt(brief,sections)}
+      ],max_tokens:800});
+      doc=extractJson(result.response);
+      if (!doc.content?.tagline || /[<>]|https?:|www\.|\$|USD/i.test(JSON.stringify(doc))) throw Error();
+    } catch {
+      doc={content:{tagline:brief.description,about:brief.description}};
+    }
+    doc.content.business_name=brief.business_name;
+    return {...validateAndAssemble(doc,sections,brief,templateId),model,usage:{}};
+  }
   const base     = (env.GATEWAY_URL || "https://api.anthropic.com").replace(/\/+$/, "");
   let lastErr, lastUsage = { input_tokens:0, output_tokens:0 };
   for (let attempt = 0; attempt < 2; attempt++) {

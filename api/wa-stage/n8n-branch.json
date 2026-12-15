@@ -1,0 +1,173 @@
+{
+  "name": "WCZ staging | downstream fragment only",
+  "nodes": [
+    {
+      "name": "Forward verified tester event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://wcz-wa-stage-api.yasibomedia.workers.dev/integration/whatsapp/v2",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Success only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        230,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "name": "One result per message",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        460,
+        -100
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.results",
+        "options": {
+          "destinationFieldName": "event"
+        }
+      }
+    },
+    {
+      "name": "Allow customer reply",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        690,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.event.silent && !!$json.event.reply }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "name": "Review HTTP errors",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        460,
+        100
+      ],
+      "parameters": {
+        "errorMessage": "=Staging HTTP {{ $json.statusCode }}. Follow the retry and escalation runbook."
+      }
+    }
+  ],
+  "connections": {
+    "Forward verified tester event": {
+      "main": [
+        [
+          {
+            "node": "Success only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success only": {
+      "main": [
+        [
+          {
+            "node": "One result per message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review HTTP errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One result per message": {
+      "main": [
+        [
+          {
+            "node": "Allow customer reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  }
+}

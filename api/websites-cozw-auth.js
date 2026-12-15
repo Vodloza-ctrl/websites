@@ -731,7 +731,7 @@ async function saveSite(request, env, origin, id) {
   // edit to a published/grace site was liable to keep showing the old
   // version for up to an hour. Both functions handle their own errors
   // internally (never throw), matching how adminUpdateSite() calls them.
-  if (row.status === "published" || row.status === "grace") {
+  if (!env.CHANNEL && (row.status === "published" || row.status === "grace")) {
     await purgePublicCache(env, id);
     const freshSite = await env.DB.prepare("SELECT custom_domain FROM sites WHERE id=?1").bind(id).first();
     if (freshSite && freshSite.custom_domain) await purgeCustomDomainCache(env, freshSite.custom_domain);
@@ -2077,7 +2077,7 @@ async function recommendTemplate(request, env, origin) {
   if (!env.AI_WORKER_URL && !env.AI_WORKER)
     return jsonResp({ error: "ai_not_configured" }, 503, origin);
 
-  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const ip = env.WA_RATE_KEY || request.headers.get('CF-Connecting-IP') || 'unknown';
   const now = nowSec();
   const recent = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM ai_rate_limit_log WHERE ip=?1 AND endpoint='recommend' AND created_at > ?2"
@@ -2899,6 +2899,10 @@ async function waRoute(req,env,admin) {
   let event;
   try { event=JSON.parse(raw); } catch { return waJson({error:"invalid"},400); }
   if (event.object !== "whatsapp_business_account") return waJson({error:"invalid"},400);
+  return waProcess(env,sql,event);
+}
+
+async function waProcess(env,sql,event) {
   const results=[];
   for (const entry of event.entry || []) for (const change of entry.changes || []) {
     const v=change.value;
@@ -2918,9 +2922,17 @@ async function waRoute(req,env,admin) {
       }
       const added=await sql("INSERT OR IGNORE INTO wa_events(id,sender) VALUES (?,?)",id,sender).run();
       let result={silent:true};
+      if (added.meta.changes && env.CHANNEL) {
+        if (thread.updated && state.last && nowSec()-state.last>3600) {
+          for(const k of Object.keys(state)) delete state[k];
+        }
+        state.last=nowSec();
+        if(thread.paused) await sql("INSERT INTO wa_inbox(id,sender,direction,body) VALUES (?,?,'in',?)",id,sender,
+          msg.type==="text"?msg.text.body.replace(/\b\d{6}\b/g,"[hidden]"):"[image]").run();
+      }
       if (added.meta.changes && !thread.paused) {
         try {
-          result=await waCommand(env,sql,thread,state,msg);
+          result=env.CHANNEL?await env.CHANNEL(env,sql,thread,state,msg):await waCommand(env,sql,thread,state,msg);
         } catch {
           thread.paused=1;
           thread.reason="operation_failed";
@@ -3083,8 +3095,9 @@ async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
       ". Payment: "+(status||"none")+". Bookings: "+(bookings?.status||"none"),{...fresh,bookings,payment:status});
   }
   if (cmd==="preview" || cmd==="demo") {
-    if (!/^[a-z0-9.-]+$/.test(env.WA_PREVIEW_DOMAIN||"") || env.WA_PREVIEW_DOMAIN==="websites.co.zw") throw Error();
+    if (!env.CHANNEL && (!/^[a-z0-9.-]+$/.test(env.WA_PREVIEW_DOMAIN||"") || env.WA_PREVIEW_DOMAIN==="websites.co.zw")) throw Error();
     const preview=await call(getPreviewToken,{});
+    if(env.CHANNEL) return reply(env.RENDER_BASE+"/view/"+site.id+"?preview_token="+preview.token,{expires_in:preview.expires_in});
     const url=new URL(preview.preview_url);
     url.hostname=site.draft_subdomain+"."+env.WA_PREVIEW_DOMAIN;
     return reply(url.href,{expires_in:preview.expires_in});
@@ -3102,7 +3115,8 @@ async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
     await waData(result);
     return reply("Generated. Send PREVIEW.");
   }
-  const digest=await hmac(env.WA_KEY,JSON.stringify([site.id,site.site_name,site.custom_domain,site.plan,plan,site.status,site.content,site.expires_at,site.template_id,site.draft_subdomain,owner.email]));
+  const mediaVersion=env.CHANNEL?(await sql("SELECT id FROM wa_photos WHERE site_id=? ORDER BY rowid",site.id).all()).results:null;
+  const digest=await hmac(env.WA_KEY,JSON.stringify([mediaVersion,site.id,site.site_name,site.custom_domain,site.plan,plan,site.status,site.content,site.expires_at,site.template_id,site.draft_subdomain,owner.email]));
   function propose(action,label) {
     const code=uid(5);
     s.pending={action,digest,code,until:nowSec()+300};
@@ -3174,13 +3188,14 @@ async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
     }
     const receipt=await sql("SELECT reference,status FROM payments WHERE reference=? AND site_id=?",out.reference,site.id).first();
     if (!receipt) throw Error();
+    if(env.CHANNEL) await sql("INSERT INTO wa_receipts(reference,sender) VALUES (?,?)",receipt.reference,t.sender).run();
     return reply("Check EcoCash. Send STATUS for verification.",receipt);
   }
   return reply("Send STATUS, PREVIEW, EDIT TAGLINE followed by text, PUBLISH, RENEW, BOOKINGS BASIC, CHECK example.co.zw, REGISTER example or HUMAN.");
 }
 
 async function waMedia(env,action,call) {
-  if (!env.WA_MEDIA_TOKEN || !/^v\d+\.0$/.test(env.WA_GRAPH_VERSION) || !env.ASSETS_PUBLIC_URL || !env.R2_BUCKET_NAME) throw Error();
+  if (!env.WA_MEDIA_TOKEN || !/^v\d+\.0$/.test(env.WA_GRAPH_VERSION) || (!env.CHANNEL && (!env.ASSETS_PUBLIC_URL || !env.R2_BUCKET_NAME))) throw Error();
   const options={redirect:"error",headers:{Authorization:"Bearer "+env.WA_MEDIA_TOKEN}};
   const metadata=await waData(await fetch("https://graph.facebook.com/"+env.WA_GRAPH_VERSION+"/"+action.media+"?phone_number_id="+env.WA_PHONE_ID,options));
   const url=new URL(metadata.url);
@@ -3198,6 +3213,7 @@ async function waMedia(env,action,call) {
   const png=metadata.mime_type==="image/png";
   if (offset!==bytes.length || btoa(String.fromCharCode(...hash))!==action.hash ||
       !(png?[137,80,78,71,13,10,26,10]:[255,216,255]).every((b,i)=>bytes[i]===b)) throw Error();
+  if(env.CHANNEL) return {bytes,type:metadata.mime_type};
   const target=await call(getUploadUrl,{type:"logo",content_type:metadata.mime_type,filename:png?"logo.png":"logo.jpg"});
   const put=await fetch(target.upload_url,{method:"PUT",redirect:"error",headers:{"Content-Type":metadata.mime_type},body:bytes});
   if (!put.ok) throw Error();

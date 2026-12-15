@@ -1636,6 +1636,7 @@ async function confirmPaid(env, payment) {
   ).bind(payment.reference,payment.site_id)]);
   if (res.meta.changes !== 1 || payment.kind === "addon") return;
 
+  if (env.WA_MODE === "staging") return; // No registrar or production cache operations.
   // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
   // payment.domain_name / payment.domain_type are NOT reliable — the
   // checkout page currently only ever posts { plan, currency } to /pay, so
