@@ -3102,7 +3102,7 @@ async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
     await waData(result);
     return reply("Generated. Send PREVIEW.");
   }
-  const digest=await hmac(env.WA_KEY,JSON.stringify([site.id,site.plan,plan,site.status,site.content,site.expires_at,site.template_id,site.draft_subdomain,owner.email]));
+  const digest=await hmac(env.WA_KEY,JSON.stringify([site.id,site.site_name,site.custom_domain,site.plan,plan,site.status,site.content,site.expires_at,site.template_id,site.draft_subdomain,owner.email]));
   function propose(action,label) {
     const code=uid(5);
     s.pending={action,digest,code,until:nowSec()+300};
@@ -3154,8 +3154,24 @@ async function waOwner(env,sql,t,s,msg,text,cmd,reply,pricing,token) {
     if (amount!==action.amount) return reply("Price changed. Request again.");
     if (env.WA_TEST_CHECKOUT!=="enabled") return reply("Test checkout disabled.");
     const details={site_id:site.id,phone:t.sender,email:owner.email,currency:"USD"};
-    const out=tier?await pay("/pay",{...details,kind:"addon",addon_type:"bookings",tier}):
-      await call(publish?publishSite:renewSite,{...details,plan});
+    if (!tier) {
+      const lock=await sql(`INSERT OR IGNORE INTO wa_checkout(site_id,plan,amount)
+        SELECT id,?,? FROM sites WHERE id=? AND owner_id=? AND status=? AND plan=?
+          AND content IS ? AND template_id IS ? AND draft_subdomain IS ?
+          AND site_name IS ? AND custom_domain IS ? AND expires_at IS ?
+          AND NOT EXISTS (SELECT 1 FROM payments WHERE site_id=sites.id AND kind='site_plan' AND status='pending')`,
+        plan,amount,site.id,t.owner_id,site.status,site.plan,site.content,site.template_id,
+        site.draft_subdomain,site.site_name,site.custom_domain,site.expires_at).run();
+      if (!lock.meta.changes) return reply("Site changed or checkout in progress. Send STATUS.");
+    }
+    let out;
+    try {
+      out=tier?await pay("/pay",{...details,kind:"addon",addon_type:"bookings",tier}):
+        await call(publish?publishSite:renewSite,{...details,plan});
+    } finally {
+      if (!tier) await sql(`DELETE FROM wa_checkout WHERE site_id=? AND NOT EXISTS
+        (SELECT 1 FROM payments WHERE site_id=? AND kind='site_plan' AND status='pending')`,site.id,site.id).run();
+    }
     const receipt=await sql("SELECT reference,status FROM payments WHERE reference=? AND site_id=?",out.reference,site.id).first();
     if (!receipt) throw Error();
     return reply("Check EcoCash. Send STATUS for verification.",receipt);
