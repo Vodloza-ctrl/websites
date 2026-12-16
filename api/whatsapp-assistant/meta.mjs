@@ -20,11 +20,11 @@ export async function probe(e) {
   const target=await discover(e,status);
   const phone=target?.phone||{};
   status.phone=!target?null:phone.error?phone:{status:phone.status,verified:phone.code_verification_status,platform:phone.platform_type,canSend:phone.health_status?.can_send_message,quality:phone.quality_rating,number:phone.display_phone_number,entities:phone.health_status?.entities?.map(x=>({type:x.entity_type,canSend:x.can_send_message,errors:x.errors?.map(y=>({code:y.error_code,description:y.error_description?.slice(0,240),solution:y.possible_solution?.slice(0,240)}))}))};
-  const app=await meta(e,'app?fields=id');
+  const app=await meta(e,'app?fields=id,name');status.appName=app.name;
   if(app.error)status.app=app;
   else if(/^\d+$/.test(app.id)){
-    if(target?.account){
-     const linked=await meta(e,target.account+'/subscribed_apps');
+    if(target?.account||e.WABA_ID){
+     const linked=await meta(e,(target?.account||e.WABA_ID)+'/subscribed_apps');
      status.link=linked.error?linked:!!linked.data?.some(row=>row.whatsapp_business_api_data?.id===app.id||row.id===app.id);
     }
     const subs=await meta(e,app.id+'/subscriptions',null,app.id+'|'+e.META_APP_SECRET);
@@ -34,7 +34,7 @@ export async function probe(e) {
       status.subscription=wa?{active:wa.active,host:new URL(wa.callback_url).hostname,exact:wa.callback_url===origin+path,messages:wa.fields?.some(x=>x.name==='messages'||x==='messages')}:null;
     }
   }
-  if(target?.phone?.id && target.phone.status==='CONNECTED' && target.phone.code_verification_status==='VERIFIED' && target.phone.platform_type==='CLOUD_API'){
+  if(target?.phone?.id===e.LOOKUP_ID && status.link===true && status.subscription?.exact && status.subscription?.messages && status.subscription?.active && target.phone.status==='CONNECTED' && target.phone.code_verification_status==='VERIFIED' && target.phone.platform_type==='CLOUD_API'){
     await db.prepare("INSERT OR REPLACE INTO control VALUES ('matched_phone',?)").bind(JSON.stringify({id:target.phone.id,number:e.TARGET_NUMBER})).run();
   }
  } catch {status.network='unconfirmed'}
@@ -50,61 +50,28 @@ const fields='?fields=display_phone_number,status,code_verification_status,platf
 const digits=s=>s?.replace(/\D/g,'');
 const entity=(p,type)=>p?.health_status?.entities?.find(x=>x.entity_type===type)?.id;
 export async function discover(e,status) {
- const accounts=new Set(),checked=new Set();
- const add=id=>{if(/^\d+$/.test(id))accounts.add(id)};
- const matches=p=>digits(p.display_phone_number)===e.TARGET_NUMBER;
- const lookup=async id=>{
-  const p=await meta(e,id+fields);
-  if(p.error){status.lookupError=p.error;return}
-  add(entity(p,'WABA'));
-  return p;
- };
- const suggested=await e.DB.prepare("SELECT value FROM control WHERE key='candidate'").first();
- if(/^\d{6,25}$/.test(suggested?.value)){
-  const p=await lookup(suggested.value);
-  if(p && matches(p))return {phone:p,account:entity(p,'WABA')};
-  status.candidate=p?'different number':'inaccessible';
+ if(!/^\d{6,25}$/.test(e.LOOKUP_ID)||!/^\d{6,25}$/.test(e.WABA_ID))return null;
+ const [who,scopes,account,basic,list]=await Promise.all([
+  'me?fields=id,name','me/permissions',e.WABA_ID+'?fields=id,name',
+  e.LOOKUP_ID+'?fields=id,display_phone_number',e.WABA_ID+'/phone_numbers'
+ ].map(path=>meta(e,path)));
+ status.user=who.error?who:{expectedId:who.id===e.SYSTEM_USER_ID,expectedName:who.name==='WebsitesZimbabweAutomation'};
+ status.scopes=scopes.error?scopes:scopes.data?.filter(x=>/^(whatsapp_business_management|whatsapp_business_messaging|business_management)$/.test(x.permission));
+ status.account=account.error?account:{name:account.name};
+ status.directory=list.error?list:{match:list.data?.some(p=>p.id===e.LOOKUP_ID && digits(p.display_phone_number)===e.TARGET_NUMBER),more:!!list.paging?.next};
+ if(basic.error){status.basic=basic;return null}
+ if(basic.id!==e.LOOKUP_ID||digits(basic.display_phone_number)!==e.TARGET_NUMBER){status.basic='number mismatch';return null}
+ status.basic='exact';
+ let phone=await meta(e,e.LOOKUP_ID+fields);
+ if(phone.error){
+  status.detailError=phone;
+  phone=await meta(e,e.LOOKUP_ID+'?fields=id,display_phone_number,status,code_verification_status,platform_type');
  }
- const seed=await lookup(e.LOOKUP_ID);
- if(seed&&matches(seed))return {phone:seed,account:entity(seed,'WABA')};
- status.search={accounts:0,visibleNumbers:0,errors:[]};
- const search=async()=>{
-  for(const id of accounts){
-   if(checked.has(id)||checked.size>=10)continue;
-   checked.add(id);status.search.accounts++;
-   const list=await meta(e,id+'/phone_numbers?fields=id,display_phone_number&limit=100');
-   if(list.error){status.search.errors.push([list.error,list.reason]);continue}
-   status.search.visibleNumbers+=list.data?.length||0;
-   if(list.paging?.next)status.search.truncated=true;
-   const hit=list.data?.find(matches);
-   if(hit){
-    const p=await lookup(hit.id);
-    if(p&&matches(p))return {phone:p,account:id};
-   }
-  }
- };
- const direct=await search();
- if(direct)return direct;
- const business=entity(seed,'BUSINESS');
- const owned=await meta(e,'me/businesses?fields=id&limit=10');
- if(owned.error)status.search.businessError=owned.error;
- if(/^\d+$/.test(business)){
-  const assigned=await meta(e,'me/assigned_whatsapp_business_accounts?business='+business+'&fields=id&limit=30');
-  for(const row of assigned.data||[])add(row.id);
-  const found=await search();
-  if(found)return found;
- }
- const businesses=new Set([business,...(owned.data||[]).map(x=>x.id)]);
- for(const bid of Array.from(businesses).slice(0,4)){
-  if(!/^\d+$/.test(bid))continue;
-  const lists=await Promise.all(['owned_whatsapp_business_accounts','client_whatsapp_business_accounts'].map(kind=>meta(e,bid+'/'+kind+'?fields=id&limit=20')));
-  for(const list of lists){
-   if(list.error)status.search.errors.push([list.error,list.reason]);
-   for(const row of list.data||[])add(row.id);
-  }
-  const found=await search();
-  if(found)return found;
- }
- return null;
+ if(phone.error){status.platformError=phone;return null}
+ if(phone.id!==e.LOOKUP_ID||digits(phone.display_phone_number)!==e.TARGET_NUMBER)return null;
+ const parent=entity(phone,'WABA');
+ if(parent && parent!==e.WABA_ID){status.parent='different account';return null}
+ if(!parent&&!status.directory?.match){status.parent='unconfirmed';return null}
+ return {phone,account:e.WABA_ID};
 }
 

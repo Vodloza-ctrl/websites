@@ -104,3 +104,24 @@ try{
 
 
 
+
+import {discover} from './meta.mjs';
+const original=globalThis.fetch;
+try{
+ const e={LOOKUP_ID:'111111111',WABA_ID:'222222222',TARGET_NUMBER:'15550000001',SYSTEM_USER_ID:'333333333'};
+ let parent=e.WABA_ID;
+ globalThis.fetch=async url=>{
+  const path=new URL(url).pathname.split('/').pop();
+  if(path==='me')return Response.json({id:e.SYSTEM_USER_ID,name:'WebsitesZimbabweAutomation'});
+  if(path===e.LOOKUP_ID)return Response.json({id:path,display_phone_number:'+1 555 000 0001',health_status:{entities:[{entity_type:'WABA',id:parent}]}});
+  return Response.json({data:[]});
+ };
+ const report={};
+ assert.equal((await discover(e,report)).phone.id,e.LOOKUP_ID);
+ assert.equal(report.user.expectedId,true);
+ parent='444444444';
+ assert.equal(await discover(e,{}),null);
+ assert.equal(await discover({...e,TARGET_NUMBER:'19999999999'},{}),null);
+ console.log('Direct asset lookup and mismatch rejection passed');
+}finally{globalThis.fetch=original}
+
