@@ -187,6 +187,10 @@ async function conversation(env,sql,t,s,msg) {
       s.step="name";
       return say(namePrompt);
     }
+    if(!s.email && env.DIRECT_SALES==="pilot"){
+      const answer=await publicSales(env,s,text,tr);
+      if(answer) return answer;
+    }
     if(text.length>15 && await infer(env,text)==="prices") return price();
     return say(emailPrompt);
   }
@@ -336,4 +340,38 @@ export class StageTimer {
       await this.storage.put("last",{at:Date.now(),ok:false});
     }
   }
+}
+
+// Public sales only. No account reads or model-written links.
+async function publicSales(env,s,text,tr) {
+  const demo='https://www.websites.co.zw/';
+  if (/^(hi|hello|hey|good (morning|afternoon|evening)|mhoro|makadii|salibonani|sawubona)[!. ]*$/i.test(text)) {
+    s.sales=true;
+    return say(tr("Hi! I’m the Websites Zimbabwe AI assistant. What kind of business is your website for? I can show examples or explain prices.",
+      "Mhoro! Ndiri mubatsiri weAI weWebsites Zimbabwe. Munoita bhizinesi rei? Ndinogona kukuratidzai mienzaniso kana mitengo.",
+      "Salibonani! Ngingumsizi we-AI weWebsites Zimbabwe. Lenza ibhizimusi lani? Ngingalitshengisa izibonelo kumbe intengo."));
+  }
+  if(!text || /@|\d{5}|https?:|\b(login|sign in|account|link|otp|publish|renew|payment|status|stop)\b/i.test(text)) return;
+  const options=[
+    ['salon',/salon|spa\b|hairdress|beauty/i,'Salon / Spa'],
+    ['restaurant',/restaurant|catering|bakery|cafe|food/i,'Restaurant'],
+    ['retail',/retail|shop|store|boutique/i,'General / Other']
+  ];
+  let match=options.find(([,pattern])=>pattern.test(text));
+  const example=/\b(demo|examples?|samples?|preview|ndiratidze|ngibonise)\b/i.test(text);
+  if(!match && s.sales && !example && env.AI && text.length<240){
+    try {
+      const result=await env.AI.run('@cf/meta/llama-3.1-8b-instruct',{max_tokens:8,temperature:0,
+        messages:[{role:'system',content:'Classify business type. Reply only salon, restaurant, retail or unknown.'},{role:'user',content:text}]});
+      match=options.find(([id])=>id===result.response?.trim().toLowerCase());
+    } catch {}
+  }
+  if(!match && !example && !s.sales) return;
+  const category=match?.[2]||s.category;
+  if(category) s.category=category;
+  delete s.sales;
+  const intro=category?tr('Try this business category','Edzai chikamu ichi','Zamani isigaba lesi')+' · '+category+'\n':'';
+  return say(intro+tr('Explore the website preview here. Would you like prices or help creating your own site?',
+    'Onai muenzaniso pano. Munoda mitengo here kana rubatsiro rwekugadzira webhusaiti?',
+    'Bonani isibonelo lapha. Lifuna intengo kumbe uncedo lokwakha iwebhusayithi?')+'\n'+demo);
 }
