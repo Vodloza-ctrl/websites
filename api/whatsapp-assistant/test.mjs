@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {createHmac,createHash,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {respond,catalog} from './sales.mjs';
+import {respond,catalog,redact,saveBrief} from './sales.mjs';
 import {origin,path} from './meta.mjs';
 import {inbox} from './staff.mjs';
 const chat={state:'bot',category:'',brand:'',lang:'en',step:''};
@@ -19,6 +19,83 @@ assert.match(await ask('How can I make my business stand out?',undefined,fakeAI)
 assert.match(await ask('Can I show my work?',undefined,{run:async()=>({response:{intent:'question',category:'unknown',reply:'Try a photo gallery.'}})}),/gallery/);
 assert.match(await ask('Can I show my work?',undefined,{run:async()=>({response:'Use a portfolio.'})}),/portfolio/);
 assert.doesNotMatch(await ask('bad',undefined,{run:async()=>({response:'{"reply":"visit https://foo.example now"}'})}),/foo\.example/);
+
+// Simulate independent webhook requests with only the state stored in D1.
+function thread(initial={}){
+ let row={...chat,...initial};
+ return async(input,ai=null)=>{
+  const c={...row};
+  const r=await respond({AI:ai},c,{input:redact(input),kind:'text'},[]);
+  row={...c,step:saveBrief(c)};
+  delete row.brief;
+  return r.output;
+ };
+}
+const client=thread({step:'preview',category:'beauty-salon',brand:'Previous'});
+const intro=await client('I have a salon in Bulawayo');
+assert.match(intro,/Bulawayo.*name/i);assert.doesNotMatch(intro,/https|Previous/);
+assert.match(await client('How much is this?'),/US\$30.*\n.*\n\nWhat public name/);
+const named=await client('Kwabanye Salon');
+assert.match(named,/name=Kwabanye\+Salon&template=beauty-salon/);
+assert.match(named,/Which services/);assert.doesNotMatch(named,/START NOW|Demo:|Bulawayo/);
+assert.match(await client('Can clients book appointments?'),/WhatsApp.*optional/);
+let calls=0;
+const designer={run:async(_,r)=>{
+ calls++;
+ const prompt=JSON.parse(r.messages.at(-1).content);
+ assert.equal(prompt.planning.city,'Bulawayo');
+ assert.equal(prompt.planning.offer,'Braids and nails');
+ return {response:{intent:'question',category:'beauty-salon',reply:'Pair your braids gallery with close-ups of nail designs.'}};
+}};
+assert.match(await client('Braids and nails',designer),/close-ups.*\n\n.*WhatsApp/);
+assert.equal(calls,1);
+assert.match(await client('WhatsApp'),/WhatsApp button.*\n\n.*hours/);
+assert.match(await client('Mon to Sat 8am to 6pm'),/Mon to Sat 8am to 6pm.*\n\n.*photos/);
+const plan=await client('No');
+assert.match(plan,/add your own photos later/);
+assert.match(plan,/Kwabanye Salon in Bulawayo.*Braids and nails.*WhatsApp.*8am to 6pm/);
+assert.match(plan,/14-day trial/);
+const link=await client('Yes please');
+assert.match(link,/www\.websites\.co\.zw\/\?intent=trial&template=beauty-salon#start/);
+assert.doesNotMatch(link,/name=|city=|Braids/);
+assert.match(await client('Show me a restaurant demo'),/template=grill-house/);
+assert.doesNotMatch(await client('Garden Kitchen'),/Kwabanye|salon|Bulawayo/);
+const concise=thread();
+assert.match(await concise('I have a salon called Pretty Hair in Harare'),/name=Pretty\+Hair&template=beauty-salon/);
+assert.match(await concise('We do hair and nails, open 8am to 6pm, WhatsApp for bookings and no photos yet'),/Pretty Hair in Harare.*hair and nails.*WhatsApp.*8am to 6pm/);
+assert.match(await concise('No thanks'),/come back/);
+assert.match(await concise('start over'),/kind|type/);
+assert.doesNotMatch(await concise('I have a school'),/Pretty Hair|Harare/);
+assert.match(await concise('Does it work without photos?'),/description/);
+assert.match(await concise('Bright Futures'),/template=school-institution/);
+assert.match(await concise('I already have a Facebook page'),/Keep your social/);
+assert.match(await concise('I like it'),/14 days/);
+assert.match(await concise('That is too expensive'),/US\$30\/year/);
+assert.match(await concise('How do I start?'),/template=school-institution/);
+for(const refusal of ['rather not','I would rather not give my name','no name yet','skip','prefer not to say']){
+ const anonymous=thread();
+ await anonymous('I have a salon in Bulawayo');
+ assert.doesNotMatch(await anonymous('My name is Junza'),/Junza|live-preview/);
+ assert.match(await anonymous(refusal),/placeholder[\s\S]+name=Bloom\+Studio&template=beauty-salon/);
+}
+const guarded=thread();
+assert.match(await guarded('show me a salon demo'),/Bloom\+Studio/);
+assert.doesNotMatch(await guarded('I am not sure'),/name=I/);
+assert.doesNotMatch(await guarded('My email is a@example.com'),/example\.com|live-preview/);
+assert.doesNotMatch(await guarded('Demo: Secret 12345'),/12345|live-preview/);
+assert.match(await guarded('Demo: Bloom Studio'),/name=Bloom\+Studio/);
+assert.match(await guarded('START NOW'),/intent=trial/);
+assert.match(await guarded('I want to speak to a person'),/paused/);
+assert.equal(await guarded('Hi'),'');
+await guarded('bot');await guarded('STOP');
+assert.equal(await guarded('trial'),'');
+assert.doesNotMatch(await guarded('START'),/Bloom/);
+assert.match(await ask('I am a real estate agent'),/property business/);
+assert.match(await ask('Ndine salon muHarare'),/rinonzi/);
+assert.match(await ask('Ngile salon'),/ibizo/);
+assert.match(await ask('Is my payment paid?'),/dashboard/);
+assert.doesNotMatch(await ask('I need some advice',undefined,{run:async()=>({response:{reply:'I have created your website.'}})}),/created/);
+console.log('Natural demos, private state, AI advice, questions, objections, handoff and tailored trial passed');
 const html=await inbox().text();
 new Function(html.match(/<script [^>]+>([\s\S]*)<\/script>/)[1]);
 console.log('Templates, languages, dashboard links, AI guard and inbox script passed');
@@ -62,11 +139,12 @@ try{
  assert.equal(await post([initial],{legacy:true,bad:true}),200);
  assert.equal(await post([msg('Hi','tooearly',sender,now-40)]),200);
  assert.equal(await db.prepare('SELECT count(*) FROM turns').first('count(*)'),0);
- const batch=[initial,msg('beauty salon'),msg('Demo: Bloom Studio')];
+ const batch=[initial,msg('I have a salon in Bulawayo'),msg('Bloom Studio')];
  await Promise.all([post(batch),post(batch)]);await wait(3);
  assert.ok(sent.every(x=>x.to===sender));
- assert.match(sent[1].text.body,/beauty-salon/);assert.match(sent[2].text.body,/Bloom\+Studio/);
+ assert.match(sent[1].text.body,/Bulawayo.*name/);assert.match(sent[2].text.body,/Bloom\+Studio/);
  assert.equal((await db.prepare('SELECT brand FROM chats').first()).brand,'Bloom Studio');
+ assert.equal(JSON.parse(await db.prepare('SELECT step FROM chats').first('step')).brief.city,'Bulawayo');
  await post([],{statuses:[{id:'wamid.reply1',status:'read'},{id:'wamid.reply1',status:'sent'}]});
  assert.equal((await db.prepare('SELECT status FROM receipts').first()).status,'read');
  console.log('Signature, phone, mode, freshness, duplicate, order, demo, receipt passed');
@@ -193,4 +271,3 @@ try{
  assert.equal(JSON.parse(await db.prepare("SELECT value FROM control WHERE key='candidate_probe'").first('value')).routed,true);
  console.log('Simulated switch, readback, expired request and replay protection passed');
 }finally{await mf2.dispose()}
-

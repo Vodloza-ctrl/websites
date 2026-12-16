@@ -1,4 +1,4 @@
-import {respond,redact} from './sales.mjs';
+import {respond,redact,saveBrief} from './sales.mjs';
 import {meta} from './meta.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
 const time=()=>Math.floor(Date.now()/1000);
@@ -55,7 +55,7 @@ export async function drain(e,phone){
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
     sql(e,"UPDATE turns SET output=?,status=?,model=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",output,status,model,m.seq,phone,lease,chat.revision),
-    sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,chat.step,chat.lang,chat.state,phone,lease,chat.revision)
+    sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision)
    ]);
    if(!claim[0].meta.changes)break;
    if(!output)continue;
@@ -99,5 +99,3 @@ export async function recover(e,cleanup){
  for(const {phone} of rows.results)await drain(e,phone);
  if(await sql(e,"SELECT 1 FROM turns WHERE status IN ('queued','sending') LIMIT 1").first())await schedule(e,true);
 }
-
-

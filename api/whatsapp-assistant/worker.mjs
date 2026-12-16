@@ -19,8 +19,9 @@ async function check(e){
  const test=await sql(e,"UPDATE control SET value='running' WHERE key='test' AND value='pending' RETURNING key").first();
  if(test){
   const results=[];
-  for(const input of ['I want more enquiries for my business. How can a website help?', 'I run a hair salon','Demo: Bloom Studio']){
-   const r=await respond(e,{category:'beauty-salon',state:'bot',lang:'en',step:'',brand:''},{input,kind:'text'},[]);
+  const chat={category:'',state:'bot',lang:'en',step:'',brand:''};
+  for(const input of ['I have a salon in Bulawayo','Bloom Studio','Braids and nails','WhatsApp','8am to 6pm','Yes','Yes please']){
+   const r=await respond(e,chat,{input,kind:'text'},[]);
    results.push([r.model,r.output]);
   }
   await sql(e,"UPDATE control SET value=? WHERE key='test'").bind(JSON.stringify(results)).run();
@@ -51,8 +52,3 @@ export default {
  },
  async queue(batch,e){await recover(await routed(e),batch.messages.some(m=>m.body==='cleanup'))}
 }
-
-
-
-
-
