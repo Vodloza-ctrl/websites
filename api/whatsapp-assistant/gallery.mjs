@@ -87,8 +87,12 @@ async function download(e,row,key,signal){
  const bytes=sanitize(a,info.mime_type==='image/png');
  await e.PHOTOS.put(key,bytes,{httpMetadata:{contentType:info.mime_type,cacheControl:'private, no-store'}});
 }
-async function clear(e,phone,seq){
- const [,removed]=await e.DB.batch([sql(e,"DELETE FROM wa_media WHERE phone=? AND mid IN (SELECT mid FROM turns WHERE phone=? AND seq<=?)",phone,phone,seq),sql(e,'DELETE FROM wa_demos WHERE phone=? AND n>0 RETURNING id,n',phone)]);
+async function clear(e,phone,seq,revoke=true){
+ const pending=sql(e,"DELETE FROM wa_media WHERE phone=? AND mid IN (SELECT mid FROM turns WHERE phone=? AND seq<=?)",phone,phone,seq);
+ // Changing projects discards unapproved uploads. Approved links have their
+ // own expiry and remain scoped to the original sender, brand and template.
+ if(!revoke)return pending.run();
+ const [,removed]=await e.DB.batch([pending,sql(e,'DELETE FROM wa_demos WHERE phone=? AND n>0 RETURNING id,n',phone)]);
  for(const {id,n} of removed.results)await e.PHOTOS.delete([...Array.from({length:n},(_,i)=>'photos/'+id+'/'+i),'photos/'+id+'/cover-v2.jpg']).catch(()=>{});
 }
 const expiry=()=>Math.floor(Date.now()/1000)+86400;
@@ -186,7 +190,7 @@ export async function prepare(e,c,m,history){
  }
  const r=await respond(e,c,m,history);
  if(c.state!=='bot'||oldBrand&&c.brand!==oldBrand||oldCategory&&c.category!==oldCategory||/^(start over|reset|different business|another business)[.! ]*$/i.test(m.input)){
-  await clear(e,c.phone,m.seq);
+  await clear(e,c.phone,m.seq,c.state==='stopped');
  }
  if(!r.output||c.state!=='bot'||!c.category)return r;
  const raw=preview(c.category,c.brand);
