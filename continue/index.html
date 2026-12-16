@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://app.websites.co.zw; base-uri 'none'; form-action 'none'">
+<title>Keep your website · Websites Zimbabwe</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f2;font:16px/1.55 system-ui,sans-serif;color:#112a24}
+main{width:min(100% - 32px,490px);margin:clamp(24px,7vh,72px) auto}
+header{font-size:21px;font-weight:800;letter-spacing:-1px;margin-bottom:22px}header span{color:#137451}
+article{background:white;border:1px solid #dfe7df;border-radius:22px;padding:clamp(20px,6vw,36px);box-shadow:0 12px 32px #14362908}
+small{color:#137451;font-weight:720;letter-spacing:1.4px}h1{font-size:clamp(26px,6.5vw,34px);letter-spacing:-1.2px;line-height:1.12;margin:12px 0;overflow-wrap:anywhere}
+p{color:#50665e;margin:12px 0 20px;overflow-wrap:anywhere}label{display:block;font-weight:600}select,input,button{font:inherit;color:inherit;padding:13px;border-radius:10px;width:100%;border:1px solid #b7c9bf;background:white;margin-top:6px}button{background:#116548;color:white;border:none;font-weight:680;cursor:pointer;margin-top:18px}button:disabled{opacity:.6}button.plain{background:none;color:#126149;padding:0}input[type=checkbox]{width:auto;accent-color:#116548}label.check{font-weight:450;margin-top:16px;font-size:15px}footer{font-size:14px;margin:18px 3px;color:#4d635b}a{color:#126149}#status{margin:12px 0 0;font-size:15px;color:#864417}#details{background:#f3f6f2;padding:14px;border-radius:12px;white-space:pre-line}#code{letter-spacing:6px;font-weight:650}form[hidden],[hidden]{display:none}
+</style>
+<main>
+<header>websites<span>.co.zw</span></header>
+<article>
+<small>YOUR WHATSAPP DEMO</small>
+<h1 id="title">Keep your design</h1>
+<form id="emailForm">
+<p>Verify your email to bring your website into the editor. You’ll review the details before anything is saved.</p>
+<label>Email address<input id="email" type="email" autocomplete="email" placeholder="you@business.com" required></label>
+<button>Send verification code</button>
+</form>
+<form id="verify" hidden>
+<p id="destination"></p>
+<label>Six-digit code<input id="code" required pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" inputmode="numeric"></label>
+<button>Verify email</button><button class="plain" type="button" id="change">Change email or resend</button>
+</form>
+<form id="review" hidden>
+<p id="details"></p>
+<label>Preferred plan<select id="plan"><option value="">Choose later</option><option value=".co.zw">.co.zw · US$30/year</option><option value=".com">.com · US$50/year</option></select></label>
+<label class="check"><input id="contact" type="checkbox"> Use my WhatsApp number for customer enquiries on the site</label>
+<p>Saving copies your approved images to website storage. Anyone with an image URL can view it. Deleting demo photos won’t delete these copies. Review the site in the editor before publishing.</p>
+<button>Save draft and open editor</button>
+</form>
+<p role="status" id="status"></p>
+<a id="help" hidden href="https://wa.me/263791121374?text=LENNI">Ask Lenni for help</a>
+</article>
+<footer>No payment today. Start your 14-day trial when you publish in the editor. Your plan preference doesn’t reserve a domain.</footer>
+</main>
+<script src="/continue/start.js"></script>
+</html>

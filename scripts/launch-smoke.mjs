@@ -305,3 +305,45 @@ assert.equal(sqlite.prepare("SELECT status FROM payments WHERE reference=?").get
 assert.equal(sqlite.prepare("SELECT stock FROM products WHERE id='one'").get().stock, 1);
 
 console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock reservation and release, digital delivery, order fulfilment, room overlaps and deposits, appointment deposit and ledger.');
+
+// Private WhatsApp transfer using local D1 and storage fixtures only.
+{
+  const files = new Map();
+  let manifest = {phone:'15550000000',brand:'Test Studio',id:'sample',template:'beauty-salon',logo:0,cover:2,n:3,accent:'#123456',city:'Bulawayo',offer:'Braids and nails',hours:'9 to 5'};
+  const env = {...environment,
+    WA_TRANSFER:{fetch:async (_,options)=>{
+      const {index,secret}=JSON.parse(options.body);
+      if(secret!=='a'.repeat(32))return new Response('',{status:404});
+      if(index===undefined)return Response.json(manifest);
+      return new Response(String(index),{headers:{'content-type':'image/png'}});
+    }},
+    TRIAL_FILES:{put:async(k,v)=>files.set(k,Buffer.from(v).toString()),delete:async keys=>keys.forEach(k=>files.delete(k))}
+  };
+  const run=(token=ownerToken,confirm=true,secret='a'.repeat(32))=>auth.fetch(request('/api/whatsapp-draft',{secret,confirm,plan:'.com'},{origin:'https://www.websites.co.zw',authorization:'Bearer '+token}),env);
+  assert.equal((await run('bad')).status,401);
+  assert.equal((await run(ownerToken,true,'b'.repeat(32))).status,410);
+  assert.equal((await(await run(ownerToken,false)).json()).brand,'Test Studio');
+  assert.equal(files.size,0);
+  const {id}=await(await run()).json();
+  assert.ok(id);
+  const draft=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(id);
+  assert.equal(draft.status,'draft');
+  const {theme,content}=JSON.parse(draft.content);
+  assert.equal(theme.font_pair,'garamond-jost');
+  assert.equal(theme.custom_accent,'#123456');
+  assert.equal(content.domain_preference,'.com');
+  assert.equal(content.services.length,2);
+  assert.equal(content.location,'Bulawayo');
+  assert.equal(content.images.gallery.length,2);
+  assert.equal(files.get(new URL(content.images.logo).pathname.slice(1)),'0');
+  assert.equal(files.get(new URL(content.images.hero).pathname.slice(1)),'2');
+  assert.equal((await(await run()).json()).id,id);
+  assert.equal(files.size,3);
+  assert.equal((await run(otherToken)).status,409);
+  manifest={...manifest,concept:true};
+  assert.equal((await run()).status,409);
+  manifest={...manifest,id:'retail',concept:false,template:'bold-retail',offer:'Shoes and bags',n:0};
+  const retail=await(await run()).json();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM products WHERE site_id=? AND status='draft'").get(retail.id).n,2);
+  console.log('Verified account, consent, media, theme, products, duplicate recovery and ownership passed');
+}

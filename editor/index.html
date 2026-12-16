@@ -1556,6 +1556,19 @@ function renderProducts() {
       + '<div id="variantBuilder-' + p.id + '" style="display:none;margin-top:10px"></div>'
       + '<div style="margin-top:12px"><button type="button" class="product-del" onclick="removeProductV2(\'' + p.id + '\')">Remove item</button></div>'
       + '</div>';
+    if (p.status === 'draft') {
+      var activate = document.createElement('button');
+      activate.type='button';
+      activate.className='btn btn-pro btn-sm';
+      activate.textContent='Draft · Review and activate';
+      activate.onclick=async function(){
+        if (!(Number(p.base_price)>0)) {toast('Set a price before activation.','err');return;}
+        if (!confirm('Activate '+p.name+' at $'+Number(p.base_price).toFixed(2)+'? Check stock and price before confirming.'))return;
+        await updateProductV2(p.id,'status','active');
+        if(p.status==='active')renderProducts();
+      };
+      card.appendChild(activate);
+    }
     list.insertBefore(card, empty);
   });
 }

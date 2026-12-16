@@ -334,7 +334,8 @@ export default {
       return respond(await handleRequestOtp(request, env), 200, origin);
     if (path === "/auth/verify-otp" && method === "POST")
       return respond(await handleVerifyOtp(request, env), 200, origin);
-    if (path === "/auth/me" && method === "GET")
+    if (path === "/api/whatsapp-draft" && method === "POST") return importWhatsApp(request,env,origin);
+    if (path === "/auth/me"  && method === "GET")
       return respond(await handleMe(request, env), 200, origin);
     if (path === "/auth/logout" && method === "POST")
       return respond(await handleLogout(request, env), 200, origin);
@@ -631,6 +632,92 @@ async function listSites(request, env, origin) {
     "FROM sites WHERE owner_id=?1 ORDER BY COALESCE(published_at,0) DESC, site_name ASC"
   ).bind(ownerId).all();
   return jsonResp({ sites: res?.results || [] }, 200, origin);
+}
+
+// Import into a draft only. A public demo ID cannot be exchanged for a site.
+async function importWhatsApp(request,env,origin) {
+  const fail=(error,status)=>jsonResp({error},status,origin);
+  if(origin!=='https://www.websites.co.zw'||!request.headers.get('Authorization')?.startsWith('Bearer '))return fail('unauthorized',401);
+  const ownerId=await resolveOwner(request,env);
+  if(!ownerId)return fail('unauthorized',401);
+  const {secret,confirm,contact,plan}=await readJson(request);
+  if(!/^[a-f0-9]{32}$/.test(secret))return fail('expired',410);
+  const read=index=>env.WA_TRANSFER.fetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret,index})});
+  const manifest=await read();
+  if(!manifest.ok)return fail('expired',410);
+  const d=await manifest.json();
+  if(!d.brand||!/^\d{8,15}$/.test(d.phone))return fail('invalid',400);
+  let template=d.template,raw={},source=d.id||[d.phone,d.brand,template].join('|');
+  if(d.concept){
+    // Never transfer a named prospect based on a name alone.
+    const rows=await env.DB.prepare("SELECT s.id,s.template_id,s.content FROM sites s JOIN owners o ON s.owner_id=o.id WHERE s.is_prospect_demo=1 AND s.status='draft' AND s.site_name=?1 COLLATE NOCASE AND o.phone IN (?2,?3) LIMIT 2").bind(d.brand,d.phone,'+'+d.phone).all();
+    if(rows.results.length!==1)return fail('needs_review',409);
+    const row=rows.results[0];template=row.template_id;source=row.id;
+    const stored=JSON.parse(row.content||'{}');
+    if(!stored.content)return fail('needs_review',409);
+    raw={theme:stored.theme,content:stored.content,favicon:stored.favicon};
+  }
+  if(!template||PREMIUM_TEMPLATE_IDS[template]||template==='elite-bespoke')return fail('needs_review',409);
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('whatsapp-draft-v1:'+source));
+  const id='site_'+Array.from(new Uint8Array(bytes).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');
+  const lookup=()=>env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(id).first();
+  const result=row=>row?.owner_id===ownerId?jsonResp({id},200,origin):fail('claimed',409);
+  const prev=await lookup();if(prev)return result(prev);
+  if(confirm!==true)return jsonResp({brand:d.brand,template,images:d.n||0,city:d.city,offer:d.items?.length?d.items.map(i=>i.name+(i.price?" $"+i.price:"")).join(", "):d.offer,hours:d.hours,accent:d.accent,hasLogo:d.logo>=0},200,origin);
+  const theme=raw.theme||{palette:paletteFor(template),font_pair:fontFor(template)};
+  const c=raw.content||{};
+  if(!d.concept){
+    const sample=await env.DB.prepare("SELECT json_extract(s.content,'$.theme.palette') palette,json_extract(s.content,'$.theme.font_pair') font FROM sites s JOIN owners o ON o.id=s.owner_id WHERE o.is_demo=1 AND s.template_id=?1 AND json_valid(s.content) ORDER BY CASE s.status WHEN 'published' THEN 0 WHEN 'grace' THEN 1 ELSE 2 END,s.updated_at DESC LIMIT 1").bind(template).first();
+    if(sample?.palette)theme.palette=sample.palette;
+    if(sample?.font)theme.font_pair=sample.font;
+    if(template==='beauty-salon'){theme.palette='blush-plum';theme.font_pair='garamond-jost'}
+    if(/^#[a-f0-9]{6}$/i.test(d.accent)){theme.custom_accent=d.accent;theme.accent=d.accent}
+    const names=(d.offer||'').split(/,|\s+and\s+/i).map(s=>s.trim()).filter(Boolean);
+    const items=d.items?.length?d.items:names.map(name=>({name,price:''}));
+    const retail=d.itemType?d.itemType==='products':['bold-retail','grocery-fmcg','hardware-store','fashion-retail','boutique-fashion'].includes(template);
+    Object.assign(c,{business_name:d.brand,location:d.city,hours:d.hours,tagline:d.offer,hero_headline:d.brand,hi_hero_headline:d.brand,
+      contact:{},images:{gallery:[]},services:retail?[]:items.map(i=>({title:i.name,name:i.name,price:i.price?'$'+i.price:''})),
+      products:[],
+      _brief:{business_name:d.brand,industry:template,city:d.city,services:names,description:d.offer,hours:d.hours,channel:d.channel}});
+    if(retail)c._brief.catalogue=items.slice(0,6);
+    if(template==='grill-house')c.menu=c.services;
+  }
+  if(contact===true)c.contact={...c.contact,whatsapp:d.phone};
+  if(['.com','.co.zw'].includes(plan))c.domain_preference=plan;
+  const files=[];
+  try{
+    for(let i=0;i<(d.n||0);i++){
+      const image=await read(i),type=image.headers.get('content-type');
+      if(!image.ok||!['image/jpeg','image/png'].includes(type))throw Error('media');
+      const key='sites/'+id+'/gallery/'+uid(16)+(type==='image/png'?'.png':'.jpg');
+      const data=await image.arrayBuffer();
+      if(!data.byteLength||data.byteLength>5242880)throw Error('size');
+      await env.TRIAL_FILES.put(key,data,{httpMetadata:{contentType:type}});
+      files.push(key);
+      const url='https://assets.websites.co.zw/'+key;
+      if(i===d.logo)c.images.logo=url;
+      else {c.images.gallery.push(url);if(i===d.cover||!c.images.hero)c.images.hero=url}
+    }
+    const slug=await uniqueSlug(env,slugify(d.brand),null);
+    const valid=await read();
+    if(!valid.ok)throw Error('revoked');
+    await valid.body.cancel();
+    const insert=env.DB.prepare("INSERT OR IGNORE INTO sites(id,owner_id,site_name,status,draft_subdomain,template_id,plan,content,updated_at) VALUES(?1,?2,?3,'draft',?4,?5,'starter',?6,unixepoch())").bind(id,ownerId,d.brand,slug,template,JSON.stringify({...raw,theme,content:c}));
+    // Each insert depends on the one before it in the same atomic D1 batch.
+    // A concurrent retry that loses the site insert cannot add products.
+    const products=d.concept?[]:(c._brief.catalogue||[]);
+    const [saved]=await env.DB.batch([insert,...products.map((item,i)=>env.DB.prepare(
+      "INSERT INTO products(id,site_id,name,base_price,stock,status,position) SELECT ?1,?2,?3,?4,0,'draft',?5 WHERE changes()=1"
+    ).bind('prod_'+uid(10),id,item.name,Number(item.price)||0,i))]);
+    if(saved.meta.changes)return jsonResp({id},200,origin);
+  }catch{
+    // An uncertain write must not remove files referenced by a committed draft.
+    const committed=await env.DB.prepare('SELECT owner_id,content FROM sites WHERE id=?1').bind(id).first();
+    if(committed&&(!files.length||committed.content.includes(files[0])))return result(committed);
+  }
+  if(files.length)await env.TRIAL_FILES.delete(files);
+  const winner=await lookup();
+  return winner?result(winner):fail('retry',503);
 }
 
 async function createSite(request, env, origin) {
