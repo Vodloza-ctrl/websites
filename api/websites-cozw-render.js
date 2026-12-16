@@ -12,8 +12,8 @@
  *     is now fully trackable without any separate analytics service.
  *     Both stamps are non-fatal by design -- a DB error here must never
  *     break rendering the demo or the WhatsApp handoff itself.
- *   - Outreach WhatsApp number hardcoded to 263716173131 in the /claim
- *     handler (Lenni's dedicated outreach line, per direct instruction).
+ *   - Private demo enquiries enter the Websites Zimbabwe assistant.
+ *     The WhatsApp gateway handles requests to reach Lenni directly.
  *
  *
  * v10.36 (reconciliation):
@@ -39,9 +39,6 @@
  *   - Added <meta name="robots" content="noindex,nofollow"> on any
  *     non-live (preview/demo) render, alongside the existing robots.txt
  *     Disallow -- belt-and-suspenders against accidental indexing.
- *   - TODO before first demo goes out: replace DEMO_WHATSAPP_NUMBER in
- *     buildPreviewBanner() with the real WhatsApp number in
- *     international format, no +, e.g. 2637XXXXXXXX.
  *   - This patch was reconciled against the live production worker
  *     (which had independently gained the newsletter-subscribe endpoint
  *     and other work since this file was first pulled into this thread)
@@ -943,8 +940,8 @@ function jsonResp(obj, status, extraHeaders) {
 async function handleClaimRedirect(request, env) {
   const url = new URL(request.url);
   const token = url.searchParams.get('token');
-  const text = url.searchParams.get('text') || '';
-  const OUTREACH_WHATSAPP_NUMBER = '263716173131';
+  const text = url.searchParams.get('text') || "Hi, I viewed the website concept you prepared for my business and I'd like to discuss making it official.";
+  const ASSISTANT_WHATSAPP_NUMBER = '263791121374';
 
   if (token) {
     try {
@@ -964,7 +961,13 @@ async function handleClaimRedirect(request, env) {
     }
   }
 
-  return Response.redirect(`https://wa.me/${OUTREACH_WHATSAPP_NUMBER}?text=${text}`, 302);
+  // Re-encode the decoded text so & and # in business names stay inside
+  // the draft. Only the draft leaves this service, never the preview token.
+  return new Response(null, {status:302, headers:{
+    'Location': `https://wa.me/${ASSISTANT_WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`,
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'private, no-store'
+  }});
 }
 
 async function handleReviewSubmit(request, env) {
@@ -5848,7 +5851,7 @@ function buildPreviewBanner(isDemo, businessName, token) {
     // was rendered with, so the redirect handler can look up the right
     // site and owner phone unambiguously.
     const claimUrl = `/claim?token=${encodeURIComponent(token || '')}&text=${waText}`;
-    return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem 1rem;font-size:.85rem;font-weight:600">PRIVATE WEBSITE CONCEPT -- prepared for ${esc(businessName || 'this business')} by websites.co.zw, not the official website -- <a href="${claimUrl}" style="color:#fff;text-decoration:underline">Claim this website</a></div>`;
+    return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem 1rem;font-size:.85rem;font-weight:600">PRIVATE WEBSITE CONCEPT -- prepared for ${esc(businessName || 'this business')} by websites.co.zw, not the official website -- <a href="${claimUrl}" style="color:#fff;text-decoration:underline">Discuss this website on WhatsApp</a></div>`;
   }
   return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem;font-size:.85rem;font-weight:600">Preview mode -- <a href="https://app.websites.co.zw" style="color:#fff;text-decoration:underline">Go to dashboard</a> to publish</div>`;
 }

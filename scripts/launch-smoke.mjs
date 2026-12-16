@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { Script } from 'node:vm';
 
+import render from '../api/websites-cozw-render.js';
 import auth from '../api/websites-cozw-auth.js';
 import bookings from '../api/websites-bookings-worker.js';
 import commerce from '../api/websites-commerce-sdk-worker.js';
@@ -12,7 +13,7 @@ import orders from '../api/websites-orders-worker.js';
 import renewal from '../api/websites-cozw-renewal-cron.js';
 
 // The public sales links go to the verified Websites Zimbabwe assistant.
-// Merchant numbers and the dedicated private outreach line are independent.
+// Merchant numbers stay independent. Lenni's line is available on handoff.
 const salesWhatsApp = '263791121374';
 for (const [path, count] of [['index.html', 2], ['marketing/index.html', 2], ['editor/index.html', 1]]) {
   const html = await readFile(new URL('../' + path, import.meta.url), 'utf8');
@@ -21,6 +22,35 @@ for (const [path, count] of [['index.html', 2], ['marketing/index.html', 2], ['e
   const destinations = links.map(([, recipient]) => recipient === '${WHATSAPP_NUMBER}' ? number : recipient);
   assert.deepEqual(destinations, Array(count).fill(salesWhatsApp), path + ': check WhatsApp sales links');
 }
+
+// A private demo opens a customer-authored WhatsApp draft, with only its
+// text forwarded. The server keeps the preview credential and click tracking.
+const draft = "Hi, I viewed the website concept you prepared for Tariro & Co and I'd like to discuss making it official.";
+const claim = new URL('https://preview.websites.co.zw/claim');
+claim.searchParams.set('token', 'fixture-private-preview');
+claim.searchParams.set('text', draft);
+let tracked = 0;
+const tracking = { prepare(query) {
+  return { bind(...args) {
+    if (query.startsWith('SELECT')) {
+      assert.equal(args[0], 'fixture-private-preview');
+      return { first: async () => ({ site_id: 'test-site' }) };
+    }
+    assert.match(query, /demo_claimed_at IS NULL/);
+    assert.equal(args[0], 'test-site');
+    return { run: async () => { tracked++; } };
+  } };
+} };
+const redirect = await render.fetch(new Request(claim), { DB: tracking });
+assert.equal(tracked, 1);
+assert.equal(redirect.status, 302);
+assert.equal(redirect.headers.get('referrer-policy'), 'no-referrer');
+const recipient = new URL(redirect.headers.get('location'));
+assert.equal(recipient.origin + recipient.pathname, 'https://wa.me/' + salesWhatsApp);
+assert.deepEqual([...recipient.searchParams], [['text', draft]]);
+assert.equal(recipient.hash, '');
+const noToken = await render.fetch(new Request('https://preview.websites.co.zw/claim'), {});
+assert.equal(new URL(noToken.headers.get('location')).pathname, '/' + salesWhatsApp);
 
 const runtime = registerHooks({
   resolve(specifier, context, nextResolve) {
