@@ -478,6 +478,10 @@
     if (openId) {
       history.replaceState({}, "", location.pathname);
       var target = sites.find(function(s){ return s.id === openId; });
+      if (target && target.pending_purpose) {
+        location.href="/checkout/?site="+encodeURIComponent(target.id)+"&purpose="+encodeURIComponent(target.pending_purpose);
+        return;
+      }
       if (target && typeof window.startPublish === "function") {
         window.startPublish(target.id, target.site_name || target.id, target.status, target.plan, target.wants_com);
       }
@@ -531,13 +535,15 @@
       '<a class="btn btn-ghost" href="'+esc(editorUrl(s))+'">Edit</a>'+
       '<a class="btn btn-quiet" href="'+esc(switchTemplateUrl(s))+'" title="Switch template">&#x229E;</a>';
 
-    // Only show delete for non-demo sites
-    if (!s._is_demo) {
+    // Keep sites available until pending payments settle.
+    if (!s._is_demo && !s.pending_purpose) {
       actions += '<button class="btn btn-danger" onclick="openDeleteModal(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\')" title="Delete site">🗑️</button>';
     }
 
     if (!s._is_demo) {
-      if (s.status==="draft" || s.status==="pending_payment") {
+      if (s.pending_purpose) {
+        actions += '<a class="btn btn-gold" href="/checkout/?site='+encodeURIComponent(s.id)+'&amp;purpose='+encodeURIComponent(s.pending_purpose)+'">Check payment</a>';
+      } else if (s.status==="draft" || s.status==="pending_payment") {
         actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\',\''+esc(s.plan || "starter")+'\', '+(s.wants_com?1:0)+')">🚀 Publish</button>';
       } else if (s.status==="published" && s.plan==="trial") {
         actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\',\''+esc(s.plan || "starter")+'\', '+(s.wants_com?1:0)+')">⭐ Upgrade now</button>';
@@ -927,7 +933,7 @@
       '<div style="text-align:center;padding:4px 0 16px">'+
         '<div style="font-size:44px;margin-bottom:10px">🎉</div>'+
         '<h2 style="font-family:Space Grotesk,sans-serif;font-size:19px;margin:0 0 6px;color:#1a1b22">'+(renewed ? "Your site has been renewed!" : "Your site is live!")+'</h2>'+
-        '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 20px">'+(renewed ? "Payment confirmed. Your subscription has been extended by one year." : "Payment confirmed. Your domain will be registered within 1–2 business days and you\'ll get a WhatsApp notification.")+'</p>'+
+        '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 20px">'+(renewed ? "Payment confirmed. Your subscription has been extended by one year." : "Your website is published. Domain registration and connection are separate. Check your domain status in the dashboard.")+'</p>'+
       '</div>'+
       (renewed ? '' :
       '<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:16px;margin-bottom:16px">'+

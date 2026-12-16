@@ -408,24 +408,31 @@ async function handlePaySitePlan(body, env) {
 
   const reference = `WCZ-${crypto.randomUUID().replace(/-/g, "")}`;
 
-  // Create the pending payment row with domain data
-  await env.DB.prepare(
-    `INSERT INTO payments (id, site_id, reference, integration, currency, amount, purpose, status, kind, 
-                           domain_name, domain_type, domain_cost, checkout_group, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 'site_plan', ?8, ?9, ?10, ?11, unixepoch())`
-  ).bind(
-    crypto.randomUUID(), 
-    siteId, 
-    reference, 
-    creds.kind, 
-    currency, 
-    amount, 
-    purpose,
-    domainData?.name || null,
-    domainData?.type || null,
-    domainData?.cost || null,
-    purpose === "publish" ? "website:" + plan : null
-  ).run();
+  if (body.expected_total != null && Number(body.expected_total) !== amount) {
+    return json({error:"quote_changed"},409,env);
+  }
+  // A single conditional D1 write serializes checkouts across tabs and workers.
+  // Uncertain attempts are held for callback or review, never timed out into a retry.
+  const lock = await env.DB.prepare(
+    `INSERT INTO payments (id,site_id,reference,integration,currency,amount,purpose,status,kind,
+      domain_name,domain_type,domain_cost,checkout_group,created_at)
+     SELECT ?1,?2,?3,?4,?5,?6,?7,'pending','site_plan',?8,?9,?10,?11,unixepoch()
+     FROM sites WHERE id=?2 AND status=?12 AND plan IS ?13 AND owner_id=?14
+     AND NOT EXISTS (SELECT 1 FROM payments WHERE site_id=?2 AND kind='site_plan'
+       AND (status='pending' OR (status='paid' AND purpose=?7 AND confirmed_at>=unixepoch()-600)))`
+  ).bind(crypto.randomUUID(),siteId,reference,creds.kind,currency,amount,purpose,
+    domainData?.name || null,domainData?.type || null,domainData?.cost || null,
+    purpose === "publish" ? "website:" + plan : null,site.status,site.plan,site.owner_id).run();
+  if (lock.meta.changes !== 1) {
+    const existing = await env.DB.prepare(
+      `SELECT reference,status,amount,currency,purpose,checkout_group FROM payments
+       WHERE site_id=?1 AND kind='site_plan' AND (status='pending' OR
+         (status='paid' AND purpose=?2 AND confirmed_at>=unixepoch()-600))
+       ORDER BY status='pending' DESC,created_at DESC LIMIT 1`
+    ).bind(siteId,purpose).first();
+    if (!existing) return json({error:"checkout_changed"},409,env);
+    return json({...existing,resumed:true},200,env);
+  }
 
   // For a first publish, move the site into pending_payment (only from draft).
   if (purpose === "publish") {
@@ -455,27 +462,27 @@ async function handlePaySitePlan(body, env) {
   };
   const hash = await generateFieldsHash(fields, creds.key);
 
-  const pnResp = await fetch(PAYNOW_REMOTE_URL, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ...fields, hash }).toString(),
-  });
-  const parsed = parseForm(await pnResp.text());
-
-  if ((parsed.get("status") || "").toLowerCase() !== "ok") {
-    await markPayment(env, reference, "failed");
-    if (purpose === "publish") await revertToDraft(env, siteId);
-    return json({ error: "paynow_error", detail: parsed.get("error") || "initiate failed" }, 502, env);
+  const unconfirmed = () => json({reference,status:"pending",resumed:true,purpose,amount,currency},202,env);
+  let parsed;
+  try {
+    const pnResp = await fetch(PAYNOW_REMOTE_URL, {
+      method:"POST", signal:AbortSignal.timeout(15000),
+      headers:{"content-type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({...fields,hash}).toString()
+    });
+    if (!pnResp.ok) return unconfirmed();
+    parsed = parseForm(await pnResp.text());
+  } catch { return unconfirmed(); }
+  const outcome = (parsed.get("status") || "").toLowerCase();
+  if (outcome === "error") {
+    await markPayment(env,reference,"failed");
+    if (purpose === "publish") await revertToDraft(env,siteId);
+    return json({error:"paynow_error",detail:parsed.get("error") || "initiate failed"},502,env);
   }
-
   const pollUrl = parsed.get("pollurl");
-  if (!pollUrl) {
-    await markPayment(env, reference, "failed");
-    if (purpose === "publish") await revertToDraft(env, siteId);
-    return json({ error: "paynow_error", detail: "Paynow did not return a poll_url" }, 502, env);
-  }
-  await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE reference=?1")
-    .bind(reference, pollUrl).run();
+  if (outcome !== "ok" || !allowedPollUrl(pollUrl)) return unconfirmed();
+  await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE reference=?1 AND poll_url IS NULL")
+    .bind(reference,pollUrl).run();
 
   // No redirect_url anymore — this is a phone push, not a hosted page.
   // The frontend shows "check your phone" and polls poll_url until paid.
@@ -1558,13 +1565,14 @@ async function pollAndConfirm(env, payment) {
   }
   if (!creds) return "pending";
 
-  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "error" });
+  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10000) });
   const fields = parseForm(await resp.text());
 
   if (!(await verifyPaynowHash(fields, creds.key))) return "pending";
 
   const reference = fields.get("reference");
   const amount = fields.get("amount");
+  if (payment.kind === "site_plan" && (!reference || !amount || !Number.isFinite(Number(amount)))) return "pending";
   if (reference && reference !== payment.reference) return "pending";
   if (amount && Math.round(Number(amount) * 100) !== Math.round(payment.amount * 100)) return "pending";
 
@@ -1572,6 +1580,7 @@ async function pollAndConfirm(env, payment) {
 
   if (PAID_STATUSES.has(status)) {
     await confirmPaid(env, payment);
+    if (payment.kind === "site_plan") return (await loadPayment(env,payment.reference)).status;
     return "paid";
   }
   if (DEAD_STATUSES.has(status)) {
@@ -1622,22 +1631,18 @@ async function confirmPaid(env, payment) {
   if (payment.kind === "deposit") return confirmDepositPaid(env, payment);
   if (payment.kind === "store_purchase") return confirmStorePurchasePaid(env, payment);
   if (payment.kind === "store_payments_subscription") return confirmStorePaymentsSubscriptionPaid(env, payment);
-  const res = await env.DB.prepare(
-    "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending'"
-  ).bind(payment.reference).run();
-
-  // changes === 0 means someone already confirmed it -> do nothing.
-  if (!res.meta || res.meta.changes !== 1) return;
-
   if (payment.kind === "addon") {
-    await confirmPaidAddon(env, payment);
+    const res = await env.DB.prepare(
+      "UPDATE payments SET status='paid', confirmed_at=unixepoch() WHERE reference=?1 AND status='pending'"
+    ).bind(payment.reference).run();
+    if (res.meta.changes === 1) await confirmPaidAddon(env, payment);
     return;
   }
-  // Publish (or renew). published_at is set once; expires_at extends from the
-  // later of "now" and the current expiry, then +1 year.
-  await env.DB.prepare(
+  if (payment.kind !== "site_plan") throw new Error("Unexpected payment type");
+  // Both writes commit together. A repeated callback sees no pending row.
+  const activate = env.DB.prepare(
     `UPDATE sites SET
-       status = 'published',
+       status = 'published', renewal_reminder_stage = NULL,
        plan = CASE WHEN status IN ('draft','pending_payment') OR plan='trial'
                    THEN COALESCE(?3,plan) ELSE plan END,
        published_at = COALESCE(published_at, unixepoch()),
@@ -1645,10 +1650,19 @@ async function confirmPaid(env, payment) {
                           THEN expires_at ELSE unixepoch() END) + ?2,
        ai_generations_used = CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
        updated_at = unixepoch()
-     WHERE id = ?1`
+     WHERE id = ?1 AND EXISTS (SELECT 1 FROM payments
+       WHERE reference=?4 AND site_id=?1 AND kind='site_plan' AND status='pending')`
   ).bind(payment.site_id, YEAR_SECONDS,
     payment.checkout_group === "website:pro" ? "pro" :
-    payment.checkout_group === "website:starter" ? "starter" : null).run();
+    payment.checkout_group === "website:starter" ? "starter" : null, payment.reference);
+
+  const settle = env.DB.prepare(
+    `UPDATE payments SET status='paid',confirmed_at=unixepoch()
+     WHERE reference=?1 AND status='pending' AND kind='site_plan'
+       AND EXISTS (SELECT 1 FROM sites WHERE id=payments.site_id AND status='published')`
+  ).bind(payment.reference);
+  const [, settled] = await env.DB.batch([activate,settle]);
+  if (settled.meta.changes !== 1) return;
 
   // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
   // payment.domain_name / payment.domain_type are NOT reliable — the
@@ -2279,7 +2293,7 @@ function markPayment(env, reference, status) {
 
 function revertToDraft(env, siteId) {
   return env.DB.prepare(
-    "UPDATE sites SET status='draft', updated_at=unixepoch() WHERE id=?1 AND status='pending_payment'"
+    "UPDATE sites SET status='draft', updated_at=unixepoch() WHERE id=?1 AND status='pending_payment' AND NOT EXISTS (SELECT 1 FROM payments WHERE site_id=?1 AND kind='site_plan' AND status='pending')"
   ).bind(siteId).run();
 }
 

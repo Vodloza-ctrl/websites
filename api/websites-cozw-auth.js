@@ -628,6 +628,7 @@ async function listSites(request, env, origin) {
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const res = await env.DB.prepare(
     "SELECT id, site_name, status, plan, draft_subdomain, custom_domain, custom_domain_status, " +
+    "(SELECT purpose FROM payments p WHERE p.site_id=sites.id AND p.kind='site_plan' AND p.status='pending' LIMIT 1) AS pending_purpose, " +
     "CASE WHEN json_valid(content) THEN json_extract(content,'$.content.domain_preference')='.com' ELSE 0 END AS wants_com, " +
     "template_id, published_at, expires_at, COALESCE(ai_generations_used,0) AS ai_generations_used " +
     "FROM sites WHERE owner_id=?1 ORDER BY COALESCE(published_at,0) DESC, site_name ASC"
@@ -752,13 +753,20 @@ async function createSite(request, env, origin) {
   return jsonResp({ site: await loadSite(env, id) }, 200, origin);
 }
 
+async function pendingWebsitePayment(env, id) {
+  return env.DB.prepare(
+    `SELECT reference,purpose,currency,amount,checkout_group,status FROM payments
+     WHERE site_id=?1 AND kind='site_plan' AND status='pending' ORDER BY created_at DESC LIMIT 1`
+  ).bind(id).first();
+}
+
 async function getSite(request, env, origin, id) {
   const ownerId = await resolveOwner(request, env);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const site = await loadSite(env, id);
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  return jsonResp({ site }, 200, origin);
+  return jsonResp({ site, pending_payment:await pendingWebsitePayment(env,id) }, 200, origin);
 }
 
 async function saveSite(request, env, origin, id) {
@@ -884,7 +892,11 @@ async function deleteSite(request, env, origin, id) {
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   if (site.status === "published" || site.status === "grace")
     return jsonResp({ error: "cannot_delete_live_site", message: "Suspend or let the subscription expire first." }, 400, origin);
-  await env.DB.prepare("DELETE FROM sites WHERE id=?1 AND owner_id=?2").bind(id, ownerId).run();
+  const removed = await env.DB.prepare(
+    `DELETE FROM sites WHERE id=?1 AND owner_id=?2 AND status NOT IN ('published','grace')
+     AND NOT EXISTS(SELECT 1 FROM payments WHERE site_id=?1 AND kind='site_plan' AND status='pending')`
+  ).bind(id, ownerId).run();
+  if (!removed.meta.changes) return jsonResp({error:"checkout_changed"},409,origin);
   return jsonResp({ ok: true, deleted: id }, 200, origin);
 }
 
@@ -986,6 +998,7 @@ async function submitDomainWish(request, env, origin, siteId) {
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
 
+  if (await pendingWebsitePayment(env,siteId)) return jsonResp({error:"payment_pending"},409,origin);
   const body = await readJson(request);
   const choice1 = sanitizeSlug(body.choice_1);
   const choice2 = sanitizeSlug(body.choice_2);
@@ -1075,6 +1088,7 @@ async function submitOwnDomain(request, env, origin, siteId) {
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
 
+  if (await pendingWebsitePayment(env,siteId)) return jsonResp({error:"payment_pending"},409,origin);
   const body = await readJson(request);
   const domainName = sanitizeDomainName(body.domain);
 
@@ -1424,10 +1438,26 @@ function resolveAdmin(request, env) {
 
 async function adminStats(request, env, origin) {
   if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
-  const [sites, owners, payments] = await Promise.all([
+  const [sites, owners, payments, review] = await Promise.all([
     env.DB.prepare("SELECT status, COUNT(*) AS n FROM sites GROUP BY status").all(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM owners").first(),
     env.DB.prepare("SELECT status, COUNT(*) AS n, SUM(amount) AS total FROM payments GROUP BY status").all().catch(() => ({ results: [] })),
+    env.DB.prepare(`WITH checks AS (
+      SELECT p.reference,p.amount,p.currency,p.purpose,p.created_at,s.site_name,
+      CASE
+        WHEN p.status='pending' AND p.created_at<unixepoch()-900 THEN
+          CASE WHEN p.poll_url IS NULL THEN 'No Paynow response' ELSE 'Awaiting confirmation' END
+        WHEN p.status='paid' AND EXISTS(SELECT 1 FROM payments prior WHERE prior.kind='site_plan'
+          AND prior.site_id=p.site_id AND prior.status='paid' AND prior.purpose=p.purpose
+          AND prior.id<>p.id AND abs(prior.confirmed_at-p.confirmed_at)<600) THEN 'Check for duplicate settlement'
+        WHEN p.status='paid' AND (s.id IS NULL OR s.expires_at IS NULL OR s.plan='trial'
+          OR (s.status IN ('draft','pending_payment') AND s.expires_at>unixepoch())) THEN 'Check activation'
+        WHEN p.status='paid' AND p.purpose='publish' AND EXISTS(
+          SELECT 1 FROM domain_wishes w WHERE w.site_id=p.site_id AND w.status IN ('pending','pending_auto','failed','registering')
+          AND (w.tld!='.com' OR s.plan='pro')) THEN 'Review domain request'
+        WHEN p.status='paid' AND s.custom_domain_status='pending' THEN 'Check domain connection'
+      END AS reason FROM payments p LEFT JOIN sites s ON s.id=p.site_id WHERE p.kind='site_plan'
+    ) SELECT * FROM checks WHERE reason IS NOT NULL ORDER BY created_at DESC LIMIT 50`).all().catch(()=>null),
   ]);
   const statusCounts = {};
   (sites?.results || []).forEach(r => { statusCounts[r.status] = r.n; });
@@ -1437,6 +1467,7 @@ async function adminStats(request, env, origin) {
   return jsonResp({
     sites: { total: totalSites, published: (statusCounts["published"] || 0) + (statusCounts["active"] || 0), draft: statusCounts["draft"] || 0, grace: statusCounts["grace"] || 0, suspended: statusCounts["suspended"] || 0 },
     owners: { total: owners?.n || 0 },
+    payment_review: review?.results ?? null,
     payments: { paid_count: paidPayments?.n || 0, revenue_usd: paidPayments?.total || 0 },
     ai: { total_generations: aiRow?.total || 0, total_cost_usd: aiRow?.cost || 0 },
     generated_at: nowSec(),
@@ -1753,7 +1784,7 @@ function paymentsApiBase(env) {
   return (env.PAYMENTS_API_URL || "https://api.websites.co.zw").replace(/\/+$/, "");
 }
 
-async function delegateToPaymentsWorker(request, env, origin, siteId, currency, purpose, email, phone, domainData, plan) {
+async function delegateToPaymentsWorker(request, env, origin, siteId, currency, purpose, email, phone, domainData, plan, expectedTotal) {
   const payload = {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + resolveToken(request) },
@@ -1764,6 +1795,7 @@ async function delegateToPaymentsWorker(request, env, origin, siteId, currency, 
       email,
       phone,
       plan,
+      expected_total:expectedTotal,
       domain_data: domainData || null
     }),
   };
@@ -1777,7 +1809,9 @@ async function delegateToPaymentsWorker(request, env, origin, siteId, currency, 
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) return jsonResp({ error: data.error || "payments_worker_error", detail: data.detail || data }, resp.status, origin);
-  return jsonResp({ ok: true, poll_url: data.poll_url, reference: data.reference }, 200, origin);
+  return jsonResp({ ok: true, poll_url: data.poll_url, reference: data.reference,
+    resumed:data.resumed,status:data.status,purpose:data.purpose,currency:data.currency,
+    amount:data.amount,checkout_group:data.checkout_group }, 200, origin);
 }
 
 async function publishSite(request, env, origin, id) {
@@ -1858,7 +1892,7 @@ async function publishSite(request, env, origin, id) {
     choices: domainData?.choices || null
   };
 
-  return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData, plan);
+  return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData, plan, body.expected_total);
 }
 
 // TRIAL_DAYS: the free trial window. Kept as one named constant since the
@@ -1902,9 +1936,12 @@ async function publishTrialSite(request, env, origin, id) {
   const now = nowSec();
   const expiresAt = now + TRIAL_DAYS * 86400;
 
-  await env.DB.prepare(
-    "UPDATE sites SET status='published', plan='trial', published_at=?2, expires_at=?3, updated_at=unixepoch() WHERE id=?1"
+  const trial = await env.DB.prepare(
+    `UPDATE sites SET status='published', plan='trial', published_at=?2, expires_at=?3, updated_at=unixepoch()
+     WHERE id=?1 AND status IN ('draft','pending_payment') AND plan!='trial'
+     AND NOT EXISTS(SELECT 1 FROM payments WHERE site_id=?1 AND kind='site_plan' AND status='pending')`
   ).bind(id, now, expiresAt).run();
+  if (!trial.meta.changes) return jsonResp({error:"checkout_changed"},409,origin);
 
   await purgePublicCache(env, id);
   await pingIndexNowForSite(env, id);
@@ -2012,7 +2049,7 @@ async function renewSite(request, env, origin, id) {
     "UPDATE owners SET email=?2 WHERE id=?1 AND (email IS NULL OR email='')"
   ).bind(ownerId, email).run().catch(() => {});
 
-  return delegateToPaymentsWorker(request, env, origin, id, currency, "renewal", email, phone);
+  return delegateToPaymentsWorker(request, env, origin, id, currency, "renewal", email, phone, null, undefined, body.expected_total);
 }
 
 async function notifyAdminForDomainRegistration(env, siteId, choices) {

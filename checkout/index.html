@@ -341,8 +341,7 @@ async function fetchKnownContact() {
 
 // ── Boot ──────────────────────────────────────────────────────────────────
 (async function init() {
-  // Returning from Paynow with a reference → show polling screen
-  if (ref) return startPolling(ref);
+
 
   if (!siteId) return showError("No site specified. <a href='" + DASH + "'>Go to dashboard →</a>");
 
@@ -365,6 +364,8 @@ async function fetchKnownContact() {
 
   site = r.data.site;
   planParam = checkoutPlan(site, purpose, planParam);
+  if (r.data.pending_payment) return resumePayment(r.data.pending_payment);
+  if (ref && /^WCZ-[a-z0-9-]+$/i.test(ref)) return startPolling(ref);
 
   // If already published and purpose is publish (not renewal), redirect to dashboard
   if (site.status === "published" && site.plan !== "trial" && purpose === "publish") {
@@ -528,7 +529,7 @@ window.startFreeTrial = async function () {
       body: JSON.stringify({}),
     });
   } catch (e) {
-    showFormError("Network error. Check your connection and try again.");
+    showFormError("Connection lost. Refresh this page to check for a pending payment before trying again.");
     if (btn) { btn.disabled = false; btn.textContent = "Or publish free for 14 days →"; }
     return;
   }
@@ -547,6 +548,7 @@ window.startFreeTrial = async function () {
 
 window.startPayment = async function () {
   var btn = document.getElementById("payBtn");
+  if (!btn || btn.disabled) return;
   var err = document.getElementById("errMsg");
   if (err) { err.className = "msg"; err.innerHTML = ""; }
 
@@ -574,8 +576,9 @@ window.startPayment = async function () {
   var endpoint = purpose === "renewal" ? "/renew" : "/publish";
   // The server derives the actual amount from plan + currency itself
   // (see payments-worker.js zigAmountFor) — we never send a client-computed
-  // amount, for either USD or ZiG.
-  var body     = { plan: plan, currency: currency, phone: phone, email: email };
+  // amount for billing. The displayed quote is only a consistency check.
+  var body     = { plan: plan, currency: currency, phone: phone, email: email,
+    expected_total: currency==="ZIG" ? pricingData.zig[plan] : USD_PRICE[plan] };
 
   var r;
   try {
@@ -590,6 +593,10 @@ window.startPayment = async function () {
     return;
   }
 
+  if (r.ok && r.data.resumed && r.data.reference) return resumePayment(r.data);
+  if (r.data.error==="quote_changed" || r.data.error==="checkout_changed" || r.data.error==="already_published") {
+    return showError('Your website or price has changed. <a href="'+esc(location.href)+'">Refresh and review the total</a> before paying.');
+  }
   if (!r.data.poll_url || !r.data.reference) {
     // r.data.detail now carries the actual Paynow-side error (auth-worker
     // no longer wraps it an extra level deep), so this shows the real
@@ -611,7 +618,7 @@ window.startPayment = async function () {
 
   sessionStorage.setItem("wcz_pay_ref", r.data.reference);
 
-  // No redirect — go straight to the phone-push polling screen.
+  // Save the reference in the checkout URL so refresh can recover the result.
   startPolling(r.data.reference, {
     heading: "Check your phone",
     sub: "We've sent an EcoCash approval prompt to " + esc(phone) + ".<br>Approve it, then wait a moment here.",
@@ -619,10 +626,25 @@ window.startPayment = async function () {
 };
 
 // ── Polling screen (phone-push, or returning from Paynow's ?ref=) ──────────
+function resumePayment(payment) {
+  purpose = payment.purpose === "renewal" ? "renewal" : "publish";
+  if (payment.checkout_group === "website:pro") planParam="pro";
+  if (payment.checkout_group === "website:starter") planParam="starter";
+  return startPolling(payment.reference, {
+    heading:"Checking your existing payment",
+    sub:esc(payment.currency)+" "+esc(payment.amount)+" · "+(purpose==="renewal"?"Renewal":"Website publication")+
+      "<br>We are checking the original request. Please do not pay twice."
+  });
+}
 function startPolling(reference, opts) {
+  var url = new URL(location.href);
+  url.searchParams.set("ref",reference);
+  url.searchParams.set("purpose",purpose);
+  url.searchParams.set("plan",planParam);
+  history.replaceState(null,"",url);
   opts = opts || {};
   var heading = opts.heading || "Confirming your payment…";
-  var sub     = opts.sub || "This usually takes under 30 seconds.<br>Don't close this tab.";
+  var sub = opts.sub || "Checking your original EcoCash request. Please do not pay twice.";
   document.getElementById("barLabel").textContent = heading;
   app.innerHTML = "";
   var card = make(
@@ -631,17 +653,24 @@ function startPolling(reference, opts) {
         '<div class="polling-spinner"></div>' +
         '<h2>' + heading + '</h2>' +
         '<p>' + sub + '</p>' +
-        '<button class="btn-ghost" id="manualCheck" style="display:none" onclick="pollNow(\'' + esc(reference) + '\')">Check again</button>' +
+        '<p style="overflow-wrap:anywhere">Reference<br><strong>'+esc(reference)+'</strong></p>'+
+        '<button class="btn-ghost" id="manualCheck" style="display:none">Check again</button>'+
+        '<p><a href="https://wa.me/263791121374?text=Payment%20issue%20'+encodeURIComponent(reference)+'">Get payment help on WhatsApp</a></p>'+
       '</div>' +
     '</div>'
   );
   app.appendChild(card);
 
+  document.getElementById("manualCheck").onclick = function(){ pollNow(reference); };
   var attempts = 0;
   var maxAttempts = 20; // phone-push approval can take longer than the old redirect flow
+  var checking=false;
   var interval = setInterval(async function () {
+    if (checking) return;
+    checking=true;
     attempts++;
     var result = await pollStatus(reference);
+    checking=false;
     if (result === "paid") {
       clearInterval(interval);
       return showSuccess();
@@ -655,8 +684,8 @@ function startPolling(reference, opts) {
       var btn = document.getElementById("manualCheck");
       if (btn) {
         btn.style.display = "inline-flex";
-        var p = btn.previousElementSibling;
-        if (p) p.innerHTML = "Taking longer than expected. If you haven't approved the prompt on your phone yet, do that now, then click below.";
+        var p = card.querySelector(".polling-card p");
+        if (p) p.innerHTML = "Confirmation is taking longer than usual. Check again or send the reference to support. Do not pay again or share your PIN.";
       }
     }
   }, 3000);
@@ -675,8 +704,11 @@ window.pollNow = async function (reference) {
 // itself calls the payments Worker's GET /pay/status. Bearer-authed.
 async function pollStatus(reference) {
   try {
-    var r = await apiFetch(API_DASH + "/payments/" + encodeURIComponent(reference));
-    return (r.data.payment && r.data.payment.status) || "pending";
+    var r = await apiFetch(API_DASH + "/payments/" + encodeURIComponent(reference),{signal:AbortSignal.timeout(15000)});
+    if (r.status===401) { location.replace(DASH+"?next="+encodeURIComponent(location.href)); return "pending"; }
+    var payment=r.data.payment;
+    if (!payment || payment.reference!==reference || payment.site_id!==siteId || payment.purpose!==purpose) return "pending";
+    return payment.status || "pending";
   } catch (e) {
     return "pending";
   }
@@ -700,7 +732,7 @@ function showFailed() {
       '<div class="failed-card">' +
         '<div class="failed-icon">✕</div>' +
         '<h2>Payment not completed</h2>' +
-        '<p>Your payment was cancelled or failed. Your site has been saved as a draft — nothing was lost.</p>' +
+        '<p>Your payment was cancelled or failed. Your website content is saved. If you were charged, contact support before retrying.</p>' +
         '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">' +
           '<button class="btn-pay" style="max-width:200px" onclick="location.href=location.pathname+\'?site=' + esc(siteId) + '&purpose=' + esc(purpose) + '&plan=' + esc(planParam) + '\'">Try again</button>' +
           '<button class="btn-ghost" onclick="location.href=\'' + DASH + '\'">Dashboard</button>' +

@@ -219,6 +219,74 @@ const pay = (path, body, authHeaders) => payments.fetch(request(path, body, auth
   }
   console.log('Annual totals, combined domain requests, cancellations, upgrades and saved-tier renewals passed');
 }
+// Isolated website payment recovery and atomic activation, no external requests.
+{
+  const env={...environment,ADMIN_SECRET:'fixture',PAYNOW_ZIG_ID:'zig',PAYNOW_ZIG_KEY:providerKey,ZIG_RATE:'30'};
+  env.PAYMENTS_WORKER={fetch: r=>payments.fetch(r,env)};
+  const input={currency:'ZIG',plan:'pro',phone:'0772000000',email:'owner@example.test'};
+  sqlite.exec(`INSERT INTO sites(id,owner_id,site_name,status,plan,content,renewal_reminder_stage)
+    VALUES ('atomic','owner','Test','draft','starter','{}',-1),('uncertain','owner','Test','draft','starter','{}',NULL)`);
+  const call=async (path,body)=>auth.fetch(request('/api/sites/'+path,body,headers),env);
+  const start=async (path,body=input)=>{
+    const response=await call(path,body);
+    const data=await response.json();
+    assert.equal(response.status,200,JSON.stringify(data));
+    return data.reference;
+  };
+  const before=provider.size;
+  assert.equal((await call('atomic/publish',{...input,expected_total:1500})).status,409);
+  assert.equal(provider.size,before);
+  const refs=await Promise.all(Array.from({length:5},()=>start('atomic/publish')));
+  const reference=refs[0];
+  assert.ok(reference);
+  assert.equal(new Set(refs).size,1);
+  assert.equal(provider.size,before+1);
+  assert.equal(provider.get(reference).amount,'1590.00');
+  assert.equal((await (await call('atomic')).json()).pending_payment.reference,reference);
+  assert.equal((await call('atomic/publish-trial',{})).status,409);
+  assert.equal((await call('atomic/domain-wish',{choice_1:'test'})).status,409);
+  assert.equal(await start('atomic/publish',{...input,plan:'starter',currency:'USD'}),reference);
+  const state=()=>sqlite.prepare("SELECT s.status,plan,expires_at,renewal_reminder_stage,p.status AS payment FROM sites s JOIN payments p ON s.id=p.site_id WHERE p.reference=?").get(reference);
+  const check=async ref=>payments.fetch(request('/pay/status?ref='+ref,undefined,headers),env);
+  provider.get(reference).status='Paid';
+  // Simulate the second write failing after the first. D1 batch must roll back both.
+  sqlite.exec("CREATE TEMP TRIGGER interrupt_settlement BEFORE UPDATE OF status ON payments WHEN NEW.site_id='atomic' AND NEW.status='paid' BEGIN SELECT RAISE(ABORT,'fixture interrupted'); END");
+  const prior=state();
+  const failed=await check(reference).catch(()=>null);
+  assert.ok(!failed || !failed.ok);
+  assert.deepEqual(state(),prior);
+  sqlite.exec('DROP TRIGGER interrupt_settlement');
+  const callback=()=>payments.fetch(new Request('https://stage.example.test/paynow/result',
+    {method:'POST',body:new URLSearchParams({reference})}),env);
+  await Promise.all([callback(),check(reference),callback()]);
+  assert.equal(state().payment,'paid');
+  assert.equal(state().status,'published');
+  assert.equal(state().plan,'pro');
+  assert.equal(state().renewal_reminder_stage,null);
+  const expiry=state().expires_at;
+  assert.ok(Math.abs(expiry-Date.now()/1000-365*86400)<30);
+  const renew=await start('atomic/renew');
+  assert.equal(await start('atomic/renew'),renew);
+  provider.get(renew).status='Paid';
+  await check(renew);
+  assert.equal(await start('atomic/renew'),renew);
+  assert.equal(state().expires_at,expiry+365*86400);
+  const mock=globalThis.fetch;
+  globalThis.fetch=async()=>{throw new Error('fixture response lost')};
+  let held;
+  try { held=await start('uncertain/publish'); } finally { globalThis.fetch=mock; }
+  assert.ok(held);
+  assert.equal(await start('uncertain/publish'),held);
+  assert.equal(provider.size,before+2);
+  sqlite.prepare("UPDATE payments SET created_at=unixepoch()-1800 WHERE reference=?").run(held);
+  const stats=await auth.fetch(request('/api/admin/stats',undefined,{authorization:'Bearer fixture'}),env);
+  const review=(await stats.json()).payment_review;
+  assert.ok(review.some(r=>r.reference===held && r.reason==='No Paynow response'));
+  assert.ok(review.some(r=>r.reason==='Review domain request'));
+  const recovered=await auth.fetch(request('/api/payments/'+reference,undefined,headers),env);
+  assert.equal((await recovered.json()).payment.status,'paid');
+  console.log('Single prompt, pending recovery, atomic rollback, callback races, ZiG, renewal retry and admin exceptions passed');
+}
 assert.equal((await pay('/pricing')).status, 200);
 assert.equal((await pay('/merchant-credentials/status?site_id=site', undefined, headers)).status, 200);
 assert.equal((await pay('/merchant-credentials/status?site_id=site')).status, 401);
