@@ -1,5 +1,5 @@
-import {respond,redact,saveBrief} from './sales.mjs';
-import {meta} from './meta.mjs';
+import {redact,saveBrief} from './sales.mjs';
+import {mediaRow,prepare,deliver} from './gallery.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
 const time=()=>Math.floor(Date.now()/1000);
 export const mode=async e=>!e.PHONE_ID?'off':(await sql(e,"SELECT value FROM control WHERE key='mode'").first())?.value;
@@ -20,11 +20,13 @@ export async function ingest(e,ctx,data){
      ||Number(m.timestamp)<(e.SINCE||0)||time()-Number(m.timestamp)>900||Number(m.timestamp)>time()+120||['system','unsupported','reaction'].includes(m.type))continue;
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
    const body=m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
-   const kind=body?'text':'media';
-   const input=body?redact(String(body).trim()):'[media]';
+   const kind=body?'text':m.type==='image'?'image':'media';
+   const input=body?redact(String(body).trim()):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
-   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,kind),
-    sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
+   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,kind));
+   const attach=mediaRow(e,m);
+   if(attach)writes.push(attach);
+   writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
    pending.add(m.from);
    if(writes.length>=24)await commit();
   }
@@ -38,9 +40,10 @@ export async function drain(e,phone){
  const chat=await sql(e,"UPDATE chats SET lease=?,until_at=unixepoch()+60 WHERE phone=? AND until_at<unixepoch() RETURNING *",lease,phone).first();
  if(!chat)return;
  try{
-  for(let n=0;n<4;n++){
+  for(let n=0,work=0;n<12&&work<4;n++){
    const m=await sql(e,"SELECT * FROM turns WHERE phone=? AND status='queued' ORDER BY seq LIMIT 1",phone).first();
    if(!m)break;
+   if(m.kind!=='image'&&m.kind!=='media')work++;
    if(time()-m.ts>900 || (m.source==='staff' && chat.last_in<=time()-85500)){
     await sql(e,"UPDATE turns SET status='expired',finish=unixepoch() WHERE seq=?",m.seq).run();continue;
    }
@@ -49,7 +52,7 @@ export async function drain(e,phone){
    if(m.source==='staff')response={output:chat.state==='human'?m.output:'',model:'staff'};
    else {
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
-    response=limited.n>15 && !/^(stop|human|unsubscribe|agent|mira|yima)$/i.test(m.input)?{output:'',model:'limited'}:await respond(e,chat,m,history.results.reverse());
+    response=limited.n>15 && !/^(stop|human|unsubscribe|agent|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
    const {output,model}=response;
    const status=output?'sending':'silent';
@@ -60,9 +63,8 @@ export async function drain(e,phone){
    if(!claim[0].meta.changes)break;
    if(!output)continue;
    // Never retry ambiguous sends. Reconcile a delivery receipt or request staff review.
-   const payload={messaging_product:'whatsapp',to:phone,type:'text',text:{body:output,preview_url:false}};
    let result;
-   try{result=await meta(e,e.PHONE_ID+'/messages',payload)}
+   try{result=await deliver(e,phone,response)}
    catch{result={error:'uncertain'}}
    const gid=result?.messages?.[0]?.id||null;
    await sql(e,'UPDATE turns SET status=?,graph_id=?,error=?,finish=unixepoch() WHERE seq=?',gid?'accepted':'review',gid,gid?null:String(result.error||'unknown'),m.seq).run();
@@ -88,7 +90,9 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped'"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
-  sql(e,"DELETE FROM staff WHERE expires<unixepoch()")
+  sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
+  sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
+  sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()")
  ]);
  await sql(e,"DELETE FROM control WHERE key='cleanup'").run();
  if(await sql(e,"SELECT 1 FROM turns UNION ALL SELECT 1 FROM receipts UNION ALL SELECT 1 FROM staff LIMIT 1").first())await schedule(e,false);

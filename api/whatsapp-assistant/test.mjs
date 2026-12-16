@@ -100,11 +100,35 @@ const html=await inbox().text();
 new Function(html.match(/<script [^>]+>([\s\S]*)<\/script>/)[1]);
 console.log('Templates, languages, dashboard links, AI guard and inbox script passed');
 const secret='s'.repeat(40), sender='15550000001',pid='1234',url=origin+path,sent=[];
-const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],queueProducers:{RECOVERY:'recovery'},
+assert.match(await ask('Can I upload pictures here?'),/USE PHOTOS/);
+const example=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNXsAAAAASUVORK5CYII=','base64');
+const photoBytes=id=>Buffer.concat([example,Buffer.from(String(id))]);
+const photoDigest=id=>createHash('sha256').update(photoBytes(id)).digest('base64');
+let lookups=0;
+const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],queueProducers:{RECOVERY:'recovery'},r2Buckets:['PHOTOS'],
  bindings:{TARGET_NUMBER:'15550000000',LOOKUP_ID:pid,WABA_ID:'account',META_TARGET_APP:'new',WHATSAPP_CANDIDATE_TOKEN:'target',META_CANDIDATE_APP_SECRET:secret,WHATSAPP_ACCESS_TOKEN:'mock',WHATSAPP_VERIFY_TOKEN:secret,META_APP_SECRET:'old',WHATSAPP_REGISTRATION_PIN:'000000'},
+ serviceBindings:{RENDERER:async req=>{
+   const u=new URL(req.url);assert.equal(u.hostname,'preview.websites.co.zw');assert.equal(u.pathname,'/api/live-preview');
+   assert.equal(u.searchParams.get('name'),'Bloom Studio');assert.equal(req.headers.has('cookie'),false);
+   assert.equal(req.headers.has('Authorization'),false);
+   return new Response('<!doctype html><html><head><title>Preview</title></head><body><section class="hero"><img class="hero-bg" src="demo.jpg"></section><script>alert(1)</script></body></html>',{headers:{'content-type':'text/html'}});
+  }},
  outboundService:async req=>{
+  const u=new URL(req.url);
+  if(req.method==='GET'){
+   assert.equal(req.headers.get('Authorization'),'Bearer target');
+   const id=u.pathname.split('/').at(-1);
+   if(u.hostname==='graph.facebook.com'){
+    lookups++;
+    assert.equal(u.searchParams.get('phone_number_id'),pid);
+    return Response.json({id,file_size:id==='9'?6000000:photoBytes(id).length,sha256:photoDigest(id),mime_type:'image/png',url:'https://'+(id==='8'?'invalid.example':'lookaside.fbsbx.com')+'/whatsapp_business/attachments/'+id});
+   }
+   assert.equal(u.hostname,'lookaside.fbsbx.com');
+   return new Response(photoBytes(id==='7'?'6':id),{headers:{'content-type':'image/png'}});
+  }
   assert.equal(req.url,'https://graph.facebook.com/v24.0/'+pid+'/messages');
   assert.equal(req.headers.get('Authorization'),'Bearer target');const v=await req.json();sent.push(v);
+  if(v.to==='15550000009'&&v.type==='interactive')return Response.json({error:{code:131009}},{status:400});
   if(v.to==='15550000004')return Response.json({error:{code:190}},{status:403});
   return Response.json({messages:[{id:'wamid.reply'+sent.length}]});
  }});
@@ -142,7 +166,20 @@ try{
  const batch=[initial,msg('I have a salon in Bulawayo'),msg('Bloom Studio')];
  await Promise.all([post(batch),post(batch)]);await wait(3);
  assert.ok(sent.every(x=>x.to===sender));
- assert.match(sent[1].text.body,/Bulawayo.*name/);assert.match(sent[2].text.body,/Bloom\+Studio/);
+ assert.match(sent[1].text.body,/Bulawayo.*name/);assert.match(sent[2].interactive.body.text,/Bloom Studio/);
+ assert.equal(sent[2].interactive.type,'cta_url');
+ const firstCard=sent[2].interactive.action.parameters.url;
+ assert.ok(firstCard.startsWith(url+'/demo/'));
+ assert.equal(sent[2].interactive.header.image.link,firstCard+'/card.png');
+ const cardPage=await(await mf.dispatchFetch(firstCard)).text();
+ assert.match(cardPage,/og:title" content="Bloom Studio/);
+ assert.match(cardPage,/name=Bloom\+Studio&amp;template=beauty-salon/);
+ const bucket=await mf.getR2Bucket('PHOTOS');
+ const {deflateSync}=await import('node:zlib');
+ await bucket.put('cards-v1-beauty-salon',JSON.stringify({palette:'////',pixels:deflateSync(Buffer.alloc(721*300)).toString('base64')}));
+ const graphic=await mf.dispatchFetch(firstCard+'/card.png');
+ assert.equal(graphic.status,200);assert.equal(graphic.headers.get('content-type'),'image/png');
+ assert.equal(Buffer.from(await graphic.arrayBuffer()).toString('hex',0,8),'89504e470d0a1a0a');
  assert.equal((await db.prepare('SELECT brand FROM chats').first()).brand,'Bloom Studio');
  assert.equal(JSON.parse(await db.prepare('SELECT step FROM chats').first('step')).brief.city,'Bulawayo');
  await post([],{statuses:[{id:'wamid.reply1',status:'read'},{id:'wamid.reply1',status:'sent'}]});
@@ -172,6 +209,56 @@ try{
  await worker.queue('recovery',[{id:'q2',timestamp:new Date(),body:'cleanup',attempts:1}]);
  await wait(10);
  console.log('Queue recovery and cleanup passed');
+
+ const picSender='15550000006',another='15550000007';
+ const pictured=(id,from=picSender)=>({...msg('',randomUUID(),from),type:'image',image:{id:String(id),mime_type:'image/png',sha256:photoDigest(id)}});
+ const album=[1,2,3,4].map(i=>pictured(i));
+ await post([msg('I have a salon called Bloom Studio',randomUUID(),picSender)]);await wait(11);
+ await post(album);await wait(12);await post(album);await wait(12);
+ assert.match(sent[11].text.body,/USE PHOTOS/);
+ assert.equal(lookups,0);
+ assert.equal((await db.prepare("SELECT count(*) n FROM wa_media WHERE state='pending'").first()).n,4);
+ await post([msg('use photos',randomUUID(),another)]);await wait(13);
+ assert.equal(lookups,0);assert.match(sent[12].text.body,/first/);
+ const include=msg('USE PHOTOS',randomUUID(),picSender);
+ await post([include]);await wait(14);
+ assert.equal(lookups,4);
+ assert.match(sent[13].interactive.body.text,/4 photos/);
+ const shared=sent[13].interactive.action.parameters.url;
+ const site=await mf.dispatchFetch(shared+'/site');
+ assert.equal(site.status,200);
+ const copy=await site.text();
+ assert.ok(copy.includes(shared+'/0')&&copy.includes(shared+'/3')&&!copy.includes('<script'));
+ assert.ok(copy.includes('Bloom Studio'));
+ const first=await mf.dispatchFetch(shared+'/0');
+ assert.equal(first.status,200);assert.equal(first.headers.get('content-type'),'image/png');
+ assert.match(first.headers.get('cache-control'),/no-store/);
+ assert.equal((await mf.dispatchFetch(shared+'/4')).status,404);
+ assert.equal((await mf.dispatchFetch(shared.replace(/.$/,v=>v==='a'?'b':'a')+'/0')).status,404);
+ assert.equal((await mf.dispatchFetch(shared)).headers.get('referrer-policy'),'no-referrer');
+ await post([include]);await wait(14);
+ await post([msg('DELETE PHOTOS',randomUUID(),another)]);await wait(15);
+ assert.equal((await mf.dispatchFetch(shared+'/0')).status,200);
+ await post([msg('DELETE PHOTOS',randomUUID(),picSender)]);await wait(16);
+ assert.equal((await mf.dispatchFetch(shared+'/0')).status,404);
+ assert.equal((await mf.dispatchFetch(shared)).status,404);
+ assert.equal((await bucket.list({prefix:'photos/'})).objects.length,0);
+ await db.prepare("UPDATE wa_demos SET expires=unixepoch()-1").run();
+ assert.equal((await mf.dispatchFetch(firstCard)).status,404);
+ assert.equal((await mf.dispatchFetch(firstCard+'/card.png')).status,404);
+ const broken='15550000008';
+ await post([msg('I own a salon called Lotus Hair',randomUUID(),broken)]);await wait(17);
+ await post([pictured(7,broken),pictured(8,broken),pictured(9,broken)]);await wait(18);
+ await post([msg('use photos',randomUUID(),broken)]);await wait(19);
+ assert.match(sent.at(-1).text.body,/No photos were shared/);
+ assert.equal((await bucket.list({prefix:'photos/'})).objects.length,0);
+ await post([msg('stop',randomUUID(),broken)]);await wait(20);
+ await post([pictured(1,broken)]);await sleep(200);assert.equal(sent.length,20);
+ const fallback='15550000009';
+ await post([msg('I own a salon called Sunshine Hair',randomUUID(),fallback)]);await wait(22);
+ assert.equal(sent.at(-1).text.preview_url,true);assert.match(sent.at(-1).text.body,/Sunshine Hair/);
+ assert.ok(sent.at(-1).text.body.startsWith(sent.at(-2).interactive.action.parameters.url));
+ console.log('Named cards, media consent, photo integrity, album deduplication, isolation, revocation, expiry and fallback passed');
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
  assert.equal(await post([msg('private')]),503);

@@ -1,9 +1,9 @@
 export const origin='https://api.websites.co.zw', path='/webhooks/whatsapp';
 export const graph='https://graph.facebook.com/v24.0/';
 export const model='@cf/meta/llama-3.1-8b-instruct-fast';
-export async function meta(e,endpoint,payload,token=e.WHATSAPP_ACCESS_TOKEN) {
+export async function meta(e,endpoint,payload,token=e.WHATSAPP_ACCESS_TOKEN,signal=AbortSignal.timeout(10000)) {
   const r=await fetch(graph+endpoint,{method:payload?'POST':'GET',redirect:'manual',
-    signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    signal,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:payload?JSON.stringify(payload):undefined});
   const result=await r.json();
   if(!r.ok||result.error) return {error:Number(result.error?.code)||r.status,sub:Number(result.error?.error_subcode)||0,
@@ -154,4 +154,3 @@ export async function switchRoute(e){
   db.prepare("INSERT OR REPLACE INTO control VALUES('candidate_probe','pending')")]);
  await candidateProbe(e);
 }
-

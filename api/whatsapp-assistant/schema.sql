@@ -20,3 +20,13 @@ CREATE INDEX IF NOT EXISTS chats_recent ON chats(last_in);
 CREATE TABLE IF NOT EXISTS receipts (
  graph_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, status TEXT NOT NULL, code INTEGER DEFAULT 0, rank INTEGER
 );
+CREATE TABLE IF NOT EXISTS wa_media (
+ mid TEXT PRIMARY KEY,phone TEXT NOT NULL,media TEXT NOT NULL,digest TEXT NOT NULL,ts INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'new'
+);
+CREATE INDEX IF NOT EXISTS wa_media_phone ON wa_media(phone,state,ts);
+CREATE TABLE IF NOT EXISTS wa_demos (
+ id TEXT PRIMARY KEY,phone TEXT NOT NULL,brand TEXT NOT NULL,template TEXT NOT NULL,
+ n INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wa_demo_owner ON wa_demos(phone,expires);

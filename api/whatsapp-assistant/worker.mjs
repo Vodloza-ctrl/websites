@@ -2,6 +2,7 @@ import {origin,path,probe,candidateProbe,switchRoute} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover} from './store.mjs';
 import {staff,inbox} from './staff.mjs';
+import {serveDemo} from './gallery.mjs';
 import {respond} from './sales.mjs';
 const plain=(s,status=200)=>new Response(s,{status,headers:{'Cache-Control':'no-store','Content-Type':'text/plain','X-Content-Type-Options':'nosniff'}});
 // Routing is restricted to the number verified by a read-only Graph lookup.
@@ -31,6 +32,7 @@ export default {
  async fetch(req,e,ctx){
   const url=new URL(req.url);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);
+  if(url.pathname.startsWith(path+'/demo/'))return serveDemo(e,req,url);
   if(url.pathname===path || url.pathname===path+'/websites'){
    if(req.method==='GET')return checkChallenge(url.searchParams,e.WHATSAPP_VERIFY_TOKEN);
    if(req.method==='POST'){
