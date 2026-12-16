@@ -90,6 +90,18 @@ button{cursor:pointer;border:none;background:none}
 .fb-status.ok{color:var(--green);font-weight:600}
 .fb-status.err{color:#b3261e}
 
+/* Keep both WhatsApp actions in reach on narrow phone screens. */
+.claim-layout{display:grid;grid-template-columns:1fr 1fr}
+@media(max-width:640px){
+  .bar{padding:0 10px;flex-wrap:wrap;height:auto;min-height:60px}
+  .bar .zim-flag{display:none}
+  .bar .btn-sm{padding:7px 9px}
+  .claim-layout{grid-template-columns:minmax(0,1fr)}
+  #stepForm{grid-template-columns:minmax(0,1fr)}
+  .fb-row input{min-width:0}
+  #claimWhatsAppBtn{max-width:100%}
+}
+
 .paths-wrap{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:640px){.paths-wrap{grid-template-columns:1fr}}
 .path-option{border:2px solid var(--line);border-radius:14px;padding:16px 18px;transition:.3s;cursor:pointer;background:var(--card)}
@@ -202,7 +214,7 @@ footer{padding:56px 0 40px}
       </div>
 
       <div id="stepForm" style="display:none">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0">
+        <div class="claim-layout">
           <div class="demo-form" style="padding:20px 24px">
             <button type="button" class="btn btn-ghost btn-sm" id="backBtn" style="align-self:flex-start;padding:4px 10px;font-size:.78rem">‹ Back</button>
 
@@ -270,7 +282,7 @@ footer{padding:56px 0 40px}
 <!-- Features, Templates, Pricing sections (abbreviated) -->
 <section style="background:var(--card);border-top:1px solid var(--line);padding:60px 0">
   <div class="wrap">
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:20px;max-width:900px;margin:0 auto">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:20px;max-width:900px;margin:0 auto">
       <div><h3 style="font-size:1.1rem">⚡ Live in minutes</h3><p style="font-size:.9rem;color:var(--ink2)">Choose a template, swap in your content, publish instantly.</p></div>
       <div><h3 style="font-size:1.1rem">🌍 Free .co.zw domain</h3><p style="font-size:.9rem;color:var(--ink2)">Your own address included — or add a .com for $50/yr.</p></div>
       <div><h3 style="font-size:1.1rem">✏️ Edit it yourself</h3><p style="font-size:.9rem;color:var(--ink2)">Change text, colours, images and logo anytime.</p></div>
@@ -341,7 +353,7 @@ footer{padding:56px 0 40px}
 (function(){
 "use strict";
 
-const WHATSAPP_NUMBER = '263719362321';
+const WHATSAPP_NUMBER = '263791121374';
 
 // Server-side endpoints — both already deployed and live.
 const OG_ENDPOINT      = 'https://app.websites.co.zw/api/og';

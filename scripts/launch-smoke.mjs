@@ -11,6 +11,17 @@ import commerce from '../api/websites-commerce-sdk-worker.js';
 import orders from '../api/websites-orders-worker.js';
 import renewal from '../api/websites-cozw-renewal-cron.js';
 
+// The public sales links go to the verified Websites Zimbabwe assistant.
+// Merchant numbers and the dedicated private outreach line are independent.
+const salesWhatsApp = '263791121374';
+for (const [path, count] of [['index.html', 2], ['marketing/index.html', 2], ['editor/index.html', 1]]) {
+  const html = await readFile(new URL('../' + path, import.meta.url), 'utf8');
+  const number = html.match(/\bconst\s+WHATSAPP_NUMBER\s*=\s*['"](\d+)['"]/)?.[1];
+  const links = [...html.matchAll(/https:\/\/wa\.me\/(\d+|\$\{WHATSAPP_NUMBER\})\?text=/g)];
+  const destinations = links.map(([, recipient]) => recipient === '${WHATSAPP_NUMBER}' ? number : recipient);
+  assert.deepEqual(destinations, Array(count).fill(salesWhatsApp), path + ': check WhatsApp sales links');
+}
+
 const runtime = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'cloudflare:workers') {
