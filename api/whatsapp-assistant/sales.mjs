@@ -177,14 +177,17 @@ function handoff(chat,text,history,tr){
  'Ngimise izimpendulo ze-AI. Isicelo senu sisebhokisini lethu ('+b.ref+'). Bhalani lapha kumbe licindezele uMessage Lenni bese lithumela umlayezo. Lingathumeli amaphasiwedi, amakhodi loba imininingwane yokubhadala. Thumelani BOT ukuqala futhi.');
  return {chat,model:'handoff',output:body+'\n'+url,contact:{body:body.replace('open the link below','tap Message Lenni'),url}};
 }
-function annualPlans(tr){
- return tr('Standard websites cost US$30 per year with .co.zw or US$50 per year with .com.',
-  'Website ine .co.zw iUS$30 pagore, kana US$50 pagore ne.com.',
-  'Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka, eye.com yiUS$50 ngomnyaka.');
+function annualPlans(tr,upgrade=false){
+ const website=tr('US$30/year includes your website and a .co.zw domain.',
+  'Website ine .co.zw iUS$30 pagore.',
+  'Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka.');
+ return website+(upgrade?tr(' Add .com for US$20 more per year (US$50 total per year). You keep .co.zw and get priority support.',
+  ' Wedzerai .com neUS$20 pagore (zvose US$50 pagore). .co.zw inoramba iripo.',
+  ' Lingangeza i.com ngeUS$20 ngomnyaka (konke yiUS$50 ngomnyaka). Ligcina le.co.zw.'):'');
 }
-function signup(chat,tr){
+function signup(chat,tr,upgrade=false){
  const url=root+'?intent=trial'+(types.has(chat.category)?'&template='+chat.category:'')+'#start';
- const body=annualPlans(tr)+'\n\n'+tr('Start a free 14-day trial. Enter your business name, choose a template and sign in. Choose your domain when you’re ready to upgrade.',
+ const body=annualPlans(tr,upgrade)+'\n\n'+tr('Start a free 14-day trial. Enter your business name, choose a template and sign in. Choose your domain when you’re ready to upgrade.',
   'Edzai mahara kwemazuva 14. Isai zita rebhizinesi, sarudzai template mozopinda. Sarudzai domain pamunobhadhara.',
   'Zamani mahala okwamalanga angu-14. Fakani ibizo lebhizimusi, likhethe ithemplethi lingene. Khethani idomeyini nxa selibhadhala.')+
   (chat.brief.concept?tr(' This starts a new site. To keep the exact private design, reply LENNI.',
@@ -193,14 +196,14 @@ function signup(chat,tr){
  if(!chat.brief.concept)chat.step='trial';
  return {chat,model:'signup',output:body+'\n'+url,contact:{body,url,button:'Start free trial'}};
 }
-function conceptMenu(chat,tr,pricing=false){
+function conceptMenu(chat,tr,pricing=false,upgrade=false){
  const name=chat.brand?' for '+chat.brand:'';
  const welcome=tr('Thanks for viewing the private website demo'+name+'. I’m the Websites Zimbabwe assistant. What would you like to change, or are you ready to go live?',
   'Maita basa nekuona demo rewebsite. Munoda kuchinja chii kana kuti magadzirira kuti website ibude?',
   'Siyabonga ngokubona idemo yewebhusayithi. Lifuna ukutshintsha ini kumbe selilungele ukuyethula?');
- const price=annualPlans(tr)+' '+tr('Both include hosting, editing and WhatsApp enquiries. The .com plan also includes priority support. Choose Go live to start a free 14-day trial.',
-  'Ose ane hosting, kugadzirisa website uye WhatsApp. Sarudzai Go live kuti muedze mahara kwemazuva 14.',
-  'Womabili alehosting, ukulungisa iwebhusayithi leWhatsApp. Khethani Go live lizame mahala okwamalanga angu-14.');
+ const price=annualPlans(tr,upgrade)+' '+tr('Hosting, editing and WhatsApp enquiries are included. Choose Go live to start a free 14-day trial.',
+  'Munowanawo hosting, kugadzirisa website uye WhatsApp. Sarudzai Go live kuti muedze mahara kwemazuva 14.',
+  'Kulehosting, ukulungisa iwebhusayithi leWhatsApp. Khethani Go live lizame mahala okwamalanga angu-14.');
  const body=(pricing?price:welcome)+' '+tr('Reply LENNI for personal help.','Tumirai LENNI kuti mutaure naye.','Thumelani LENNI ukukhuluma laye.');
  return {chat,model:'concept',output:body,choices:pricing?['Go live','Talk to Lenni']:['Prices','Go live','Talk to Lenni']};
 }
@@ -229,22 +232,23 @@ export async function respond(env,chat,m,history=[]) {
   return conceptMenu(chat,tr);
  }
  if(needsPerson(text))return handoff(chat,text,history,tr);
- const domainChoice=/(?:^|\s)(?:\.(?:co\.zw|com)|dot (?:com|co (?:dot )?zw))\b/i.test(text);
+ const upgrade=/(?:^|\s)(?:\.com|dot com)\b|(?:US)?\$?50\s*(?:plan|package)|\bpro (?:plan|package)\b/i.test(text);
+ const domainChoice=upgrade||/(?:^|\s)(?:\.(?:co\.zw|com)|dot (?:com|co (?:dot )?zw))\b/i.test(text);
  const launch=/\b(?:go live|take (?:my |the )?(?:web)?site live|start now|start (?:my |a |the )?(?:free )?trial|sign me up|ready to (?:start|publish)|make it official)\b/i.test(text);
  const buying=/\b(?:i want|i choose|i prefer|i need|i['’]ll take|go with|choose|buy|get me)\b/i.test(text);
  if(m.kind==='text'&&!/\b(?:not|don['’]?t|cannot|can['’]?t|issue|problem|failed|already paid)\b/i.test(text)){
-  if(((launch&&(chat.step==='concept'||/\bgo live\b/i.test(text)))||(domainChoice&&buying))&&!/\b(?:cost|how much|prices?)\b/i.test(text))return signup(chat,tr);
-  if(domainChoice||/^(?:\$?50|\$?30) plan[?.! ]*$/i.test(text))return conceptMenu(chat,tr,true);
+  if(((launch&&(chat.step==='concept'||/\bgo live\b/i.test(text)))||(domainChoice&&buying))&&!/\b(?:cost|how much|prices?)\b/i.test(text))return signup(chat,tr,upgrade);
+  if(domainChoice||/^(?:\$?50|\$?30) plan[?.! ]*$/i.test(text))return conceptMenu(chat,tr,true,upgrade);
  }
  if(chat.step==='concept'&&m.kind==='text'){
   if(/^(?:start over|reset|different business|another business|bot|menu|start|demo\s*:.*|preview\s*:.*)[!. ]*$/i.test(text)){
    chat.brief={};chat.brand='';chat.step='';chat.category='';
   }else if(/\b(?:prices?|pricing|cost|how much|marii|malini)\b/i.test(text)){
-   return conceptMenu(chat,tr,true);
+   return conceptMenu(chat,tr,true,upgrade);
   }else if(/^(?:hello|hi|hey|help|options|mhoro|sawubona)[!. ]*$/i.test(text)){
    return conceptMenu(chat,tr);
   }else{
-   if(/^(?:yes|yes please|start free trial|sign up|start|ready|activate|publish|i[’']m ready)[.! ]*$/i.test(text))return signup(chat,tr);
+   if(/^(?:yes|yes please|start free trial|sign up|start|ready|activate|publish|i[’']m ready)[.! ]*$/i.test(text))return signup(chat,tr,upgrade);
    // A request to edit the existing private design still needs staff.
    return handoff(chat,text,history,tr);
   }
@@ -252,12 +256,13 @@ export async function respond(env,chat,m,history=[]) {
  if(m.kind!=='text')return say(tr('Please describe what you need in text. Send HUMAN for the team.','Nyorerai zvamunoda. Tumirai HUMAN kuti mubatsirwe nemushandi.','Bhalani elikufunayo. Thumelani HUMAN ukuze lithole uncedo.'));
  const price=()=>{
   if(chat.category&&!/\b(store|checkout|paynow|payments?|online shop|ecocash|packages?|plans?)\b/i.test(text))return say(tr(
-   'For '+(chat.brand||'your '+(pitch[chat.category]?.[0]||'business'))+', I’d start with the US$30/year website. It includes a .co.zw domain, WhatsApp enquiries and editing. A .com site is US$50/year. You can try the design free for 14 days.',
-   'Website ine .co.zw iUS$30 pagore, kana US$50 pagore ne.com. Munogona kuiedza mahara kwemazuva 14.',
-   'Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka, eye.com yiUS$50 ngomnyaka. Lingazama mahala okwamalanga angu-14.')+'\n'+root+'#pricing');
-  return say(tr('Try it free for 14 days. A website with a .co.zw domain is US$30/year, or US$50/year with .com. Store Payments is US$20/month on supported templates and requires your own Paynow account.',
- 'Edzai mahara kwemazuva 14. Website ine .co.zw iUS$30 pagore, kana US$50 pagore ne.com. Store Payments iUS$20 pamwedzi pamatemplate anoitsigira. Munoda Paynow yenyu.',
- 'Zamani mahala okwamalanga angu-14. Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka, eye.com yiUS$50 ngomnyaka. IStore Payments yiUS$20 ngenyanga kumathemplethi ayisekelayo. Kudingeka iPaynow yenu.')+'\n'+root+'#pricing');
+   'For '+(chat.brand||'your '+(pitch[chat.category]?.[0]||'business'))+', I’d start with the US$30/year website. It includes a .co.zw domain, WhatsApp enquiries and editing. You can try the design free for 14 days.',
+   'Website ine .co.zw iUS$30 pagore. Munogona kuiedza mahara kwemazuva 14.',
+   'Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka. Lingazama mahala okwamalanga angu-14.')+'\n'+root+'#pricing');
+  if(!/\b(store|checkout|paynow|payments?|online shop|ecocash)\b/i.test(text))return say(annualPlans(tr)+' '+tr('Hosting, editing and WhatsApp enquiries are included. Try it free for 14 days.','Edzai mahara kwemazuva 14.','Zamani mahala okwamalanga angu-14.')+'\n'+root+'#pricing');
+  return say(tr('Try it free for 14 days. A website with a .co.zw domain is US$30/year. Store Payments is US$20/month on supported templates and requires your own Paynow account.',
+ 'Edzai mahara kwemazuva 14. Website ine .co.zw iUS$30 pagore. Store Payments iUS$20 pamwedzi pamatemplate anoitsigira. Munoda Paynow yenyu.',
+ 'Zamani mahala okwamalanga angu-14. Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka. IStore Payments yiUS$20 ngenyanga kumathemplethi ayisekelayo. Kudingeka iPaynow yenu.')+'\n'+root+'#pricing');
  };
  const login=()=>say(tr('Sign in here to manage your sites, billing, domains and publishing. Enter your verification code only on the site. Send HUMAN if you need help.',
  'Pindai pano kugadzirisa website, kubhadhara kana kuburitsa. Isai kodhi yenyu pawebsite chete.',

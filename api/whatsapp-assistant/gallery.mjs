@@ -185,7 +185,7 @@ async function trial(e,c,requested){
   concept:!!brief.concept,expires:Math.min(demo?.expires||Infinity,Math.floor(Date.now()/1000)+1800),
   items:brief.items||[],itemType:brief.itemType||'',offer:brief.offer||'',hours:brief.hours||'',city:brief.city||'',channel:brief.channel||'',accent:brief.accent||''};
  await sql(e,'INSERT INTO control(key,value) VALUES(?,?)',key,JSON.stringify(data)).run();
- const body='Continue with '+data.brand+'. Verify your email to save your draft. Your private link lasts up to 30 minutes. Please don’t forward it. Review your details before publishing.\n\n.co.zw US$30/year • .com US$50/year';
+ const body='Continue with '+data.brand+'. Verify your email to save your draft. Your private link lasts up to 30 minutes. Please don’t forward it. Review your details before publishing.\n\nUS$30/year including .co.zw. You can add .com at checkout.';
  return {output:body,model:'trial',contact:{button:'Keep my design',body,url:'https://www.websites.co.zw/continue/#'+secret}};
 }
 // Only the account Worker can call this via its service binding.

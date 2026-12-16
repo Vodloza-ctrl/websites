@@ -100,12 +100,14 @@ const privateIntro=name=>"Hi, I viewed the website concept you prepared for "+na
 const interest=thread({category:'beauty-salon',brand:'Earlier',step:'details'});
 assert.match(await interest(privateIntro('Bloom & Beauty')),/private website demo for Bloom & Beauty/);
 assert.match(await interest('Prices'),/US\$30/);
-assert.match(await interest('What about .com?'),/US\$30.*co\.zw.*US\$50.*\.com/);
+assert.match(await interest('What about .com?'),/US\$30.*co\.zw.*\.com.*US\$20.*US\$50/);
 const go=await interest('Go live');
 assert.match(go,/intent=trial/);assert.doesNotMatch(go,/wa\.me|paused/);
 assert.match(await interest('I want .com'),/intent=trial/);
 assert.match(await ask('Go live'),/intent=trial/);
 assert.match(await ask('How much is .com?'),/US\$50/);
+assert.doesNotMatch(await ask('Website prices?'),/US\$50|US\$20/);
+assert.match(await ask('I want .com'),/US\$20.*US\$50/);
 const taking=await interest('Can you change my logo?');
 assert.match(taking,/paused/);
 const direct=new URL(taking.split('\n').at(-1));
@@ -388,7 +390,8 @@ try{
  console.log('Private claim, quick replies, staff reference, reply, closure, fallback and no automatic forwarding passed');
  await post([msg(privateIntro('Test Studio'),randomUUID(),num)]);await wait(47);
  await post([tap('Prices')]);await wait(48);
- assert.match(sent.at(-1).interactive.body.text,/US\$30.*US\$50/);
+ assert.match(sent.at(-1).interactive.body.text,/US\$30/);
+ assert.doesNotMatch(sent.at(-1).interactive.body.text,/US\$50/);
  await post([tap('Go live')]);await wait(49);
  const take=()=>new URL(sent.at(-1).interactive.action.parameters.url).hash.slice(1);
  const transfer=(secret,index)=>mf.dispatchFetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret,index})});
