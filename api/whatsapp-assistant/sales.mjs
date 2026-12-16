@@ -22,6 +22,7 @@ const types=new Map(catalog.map(([id,,title])=>[id,title]));
 const namePattern=/^[\p{L}][\p{L}\p{M}0-9 &'’-]{1,49}$/u;
 const privateText=/@|\d{5}|https?:|www\.|password|secret|one.time|passcode|\botp\b|\bpin\b|[a-z]+\.(com|net|org|co\.zw)\b/i;
 export function redact(text){
+ if(/^brand(?: colou?r)?\s+#[a-f0-9]{6}$/i.test(text))return text;
  return text.replace(/\b(?:password|otp|pin|passcode|secret)\b.*/gi,'[private]').replace(/https?:\/\/\S+|\S+@\S+|(?:\+?\d[ .-]?){5,}/g,'[private]').slice(0,1400);
 }
 function language(t,last){
@@ -307,7 +308,7 @@ export async function respond(env,chat,m,history) {
   return say(tr('You can start with a clear description of what you offer. Add your own photos in the editor when you’re ready.','Munogona kutanga netsananguro mozoisa mapikicha mueditor.','Lingaqala ngencazelo beselifaka imifanekiso ngesikhathi esizayo.')+'\n\n'+followUp());
  }
  if(/\b(photos?|pictures?|images?|pics?|mapikicha|imifanekiso)\b/i.test(text)&&(q||/\b(send|upload|attach|share|add|use)\b/i.test(text)))return say(tr(
- 'Attach up to 6 JPG or PNG photos here, up to 5 MB each. Only send photos you have permission to share. Reply USE PHOTOS when ready. Anyone with the demo link can see them for 24 hours. DELETE PHOTOS revokes access. Add permanent photos in the website editor.',
+ 'Attach up to 6 JPG or PNG photos here, up to 5 MB each. Only send photos you have permission to share. Caption your logo LOGO and your main image COVER. Reply USE PHOTOS when ready. Anyone with the demo link can see them for 24 hours. DELETE PHOTOS revokes access. Add permanent photos in the website editor.',
  'Tumirai mapikicha eJPG kana PNG anosvika 6. Tumirai USE PHOTOS kana mapedza. Vane link vanoaona kwemaawa 24. DELETE PHOTOS inoabvisa.',
  'Thumelani imifanekiso yeJPG kumbe PNG engafika ku-6. Thumelani USE PHOTOS nxa seliqedile. Abalelinki bazayibona okwamahola angu-24. DELETE PHOTOS iyayisusa.'));
  if(chat.brand&&/^(?:i (?:really )?(?:like|love) (?:it|this|that)|looks (?:great|good|nice)|perfect|that looks (?:great|good|nice))[!. ]*$/i.test(text)){
@@ -334,7 +335,7 @@ export async function respond(env,chat,m,history) {
     idea=b.channel==='later'?'':b.channel==='booking'?tr('Online bookings are an optional add-on. I’d place the booking button next to your services.','Kubhuka online kunowedzerwa kana muchida.','Ukubhukha ku-inthanethi kungangezwa.'):
      tr('I’d put a '+b.channel+' button beside each offer.','Ndingaisa bhatani rekukubatai pasevhisi imwe neimwe.','Ngingafaka ibhathani lokuxhumana eduze kwemisebenzi yenu.');
    }else if(step==='hours'&&b.hours!=='flexible')idea=tr('I’d show “'+b.hours+'” beside the contact button.','Nguva dzekuvhura ngadzive pedyo nenhamba dzenhare.','Isikhathi sokuvula singaba seduze kwenombolo yocingo.');
-   else if(step==='photos')idea=b.photos==='ready'?tr('Send up to 6 photos here if you have permission to share them. Reply USE PHOTOS when you’re done. Anyone with the demo link can see them for 24 hours.','Tumirai mapikicha anosvika 6 pano, mozoti USE PHOTOS.','Thumelani imifanekiso engafika ku-6 lapha beselisithi USE PHOTOS.'):tr('You can start with text and add your own photos later.','Munogona kuzoisa mapikicha gare gare.','Lingafaka imifanekiso ngesikhathi esizayo.');
+   else if(step==='photos')idea=b.photos==='ready'?tr('Send up to 6 images you have permission to share. Caption your logo LOGO and your favourite photo COVER. Reply USE PHOTOS to add them to your card and 24-hour demo.','Tumirai mapikicha anosvika 6 pano, mozoti USE PHOTOS.','Thumelani imifanekiso engafika ku-6 lapha beselisithi USE PHOTOS.'):tr('You can start with text and add your own photos later.','Munogona kuzoisa mapikicha gare gare.','Lingafaka imifanekiso ngesikhathi esizayo.');
    if(b.photos==='later'&&step!=='photos'&&/photos?|pictures?|images?/i.test(text))idea+=' '+tr('You can add photos later.','Munogona kuzoisa mapikicha gare gare.','Lingafaka imifanekiso ngesikhathi esizayo.');
    return say([idea,askNext].filter(Boolean).join('\n\n'));
   }

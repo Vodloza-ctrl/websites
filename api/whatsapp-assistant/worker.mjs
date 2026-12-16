@@ -32,7 +32,7 @@ export default {
  async fetch(req,e,ctx){
   const url=new URL(req.url);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);
-  if(url.pathname.startsWith(path+'/demo/'))return serveDemo(e,req,url);
+  if(url.pathname.startsWith(path+'/demo/'))return serveDemo(e,req,url,ctx);
   if(url.pathname===path || url.pathname===path+'/websites'){
    if(req.method==='GET')return checkChallenge(url.searchParams,e.WHATSAPP_VERIFY_TOKEN);
    if(req.method==='POST'){

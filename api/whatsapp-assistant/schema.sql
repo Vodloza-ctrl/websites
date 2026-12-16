@@ -30,3 +30,12 @@ CREATE TABLE IF NOT EXISTS wa_demos (
  n INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS wa_demo_owner ON wa_demos(phone,expires);
+CREATE TABLE IF NOT EXISTS wa_demo_options(
+ id TEXT PRIMARY KEY,logo INTEGER DEFAULT -1,cover INTEGER DEFAULT -1,accent TEXT DEFAULT '',
+ next_render INTEGER DEFAULT 0,render_result TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS wa_demo_metrics(
+ day TEXT NOT NULL,template TEXT NOT NULL,photos INTEGER NOT NULL,
+ opens INTEGER DEFAULT 0,trial_clicks INTEGER DEFAULT 0,
+ PRIMARY KEY(day,template,photos)
+);

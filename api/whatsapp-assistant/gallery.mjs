@@ -1,3 +1,5 @@
+import {capture} from './capture.mjs';
+import {salon} from './salon.mjs';
 import {origin,path,meta} from './meta.mjs';
 import {catalog,preview,loadBrief,respond} from './sales.mjs';
 import {thumbnail} from './thumbnail.mjs';
@@ -15,18 +17,21 @@ const badPhoto=c=>lang(c,'Please resend as a JPG or PNG photo up to 5 MB each, u
 export function mediaRow(e,m){
  const a=m.type==='image'?m.image:null;
  if(!a||!/^\d{1,28}$/.test(a.id)||!(/^[A-Za-z0-9+/]{43}=$|^[a-f0-9]{64}$/i.test(a.sha256)))return null;
- return sql(e,"INSERT OR IGNORE INTO wa_media(mid,phone,media,digest,ts) SELECT ?,?,?,?,? WHERE changes()=1",m.id,m.from,String(a.id),a.sha256,+m.timestamp);
+ const label=String(a.caption||'').trim().toLowerCase();
+ const role=/^#?(?:business )?logo$/.test(label)?'new_logo':/^#?(?:cover|hero|main photo)$/.test(label)?'new_cover':'new';
+ return sql(e,"INSERT OR IGNORE INTO wa_media(mid,phone,media,digest,ts,state) SELECT ?,?,?,?,?,? WHERE changes()=1",m.id,m.from,String(a.id),a.sha256,+m.timestamp,role);
 }
 async function notice(e,c,m){
- const ok=m.kind==='image'&&await sql(e,"UPDATE wa_media SET state='pending' WHERE mid=? AND phone=? RETURNING mid",m.mid,c.phone).first();
+ const ok=m.kind==='image'&&await sql(e,"UPDATE wa_media SET state=CASE state WHEN 'new_logo' THEN 'pending_logo' WHEN 'new_cover' THEN 'pending_cover' ELSE ? END WHERE mid=? AND phone=? RETURNING mid",c.brief.nextPhoto==='logo'?'pending_logo':c.brief.nextPhoto==='cover'?'pending_cover':'pending',m.mid,c.phone).first();
+ if(ok)delete c.brief.nextPhoto;
  const recent=await sql(e,"SELECT 1 FROM turns WHERE phone=? AND kind IN ('image','media') AND seq<? AND ts>? AND status='accepted' AND seq>COALESCE((SELECT MAX(seq) FROM turns x WHERE x.phone=turns.phone AND x.kind='text' AND x.seq<?),0) ORDER BY seq DESC LIMIT 1",c.phone,m.seq,m.ts-60,m.seq).first();
  if(recent)return reply('');
  if(m.kind!=='image')return reply(lang(c,'I can use photos for a demo. For voice notes or documents, please describe what you need in text or ask for a person.','Tumirai mapikicha kana kunyora zvamunoda.','Thumelani imifanekiso kumbe libhale elikufunayo.'));
  if(!ok)return reply(badPhoto(c));
  const next=c.brand&&c.category?'':' First tell me the business type and public name.';
- return reply(lang(c,'Photo received. Send up to 6 photos you have permission to use.'+next+' When finished, reply USE PHOTOS. Anyone with the link can see them for 24 hours. DELETE PHOTOS removes them from the demo.',
- 'Mufananidzo wasvika. Tumirai mapikicha anosvika 6 amunobvumidzwa kushandisa. Tumirai USE PHOTOS kana mapedza. Vane link vanoaona kwemaawa 24. DELETE PHOTOS inoabvisa.',
- 'Umfanekiso ufikile. Thumelani imifanekiso engafika ku-6 elivunyelwe ukuyisebenzisa. Thumelani USE PHOTOS nxa seliqedile. Abalelinki bazayibona okwamahola angu-24. DELETE PHOTOS iyayisusa.'));
+ return reply(lang(c,'Photo received. Send up to 6 images you have permission to share. Caption your logo LOGO and your main photo COVER.'+next+' Reply USE PHOTOS to include them in the card and 24-hour demo. Anyone with the link can view them. DELETE PHOTOS revokes the link. WhatsApp copies may remain.',
+ 'Mufananidzo wasvika. Tumirai mapikicha anosvika 6 amunobvumidzwa kushandisa. Tumirai USE PHOTOS kuaisa pakadhi nemudemo. Vane link vanoaona kwemaawa 24. DELETE PHOTOS inoabvisa.',
+ 'Umfanekiso ufikile. Thumelani imifanekiso engafika ku-6 elivunyelwe ukuyisebenzisa. Thumelani USE PHOTOS ukuwafaka ekhadini lakudemo. Abalelinki bazayibona okwamahola angu-24. DELETE PHOTOS iyayisusa.'));
 }
 function matches(hash,digest){
  if(/^[a-f0-9]{64}$/i.test(digest))return Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')===digest.toLowerCase();
@@ -84,11 +89,40 @@ async function download(e,row,key,signal){
 }
 async function clear(e,phone,seq){
  const [,removed]=await e.DB.batch([sql(e,"DELETE FROM wa_media WHERE phone=? AND mid IN (SELECT mid FROM turns WHERE phone=? AND seq<=?)",phone,phone,seq),sql(e,'DELETE FROM wa_demos WHERE phone=? AND n>0 RETURNING id,n',phone)]);
- for(const {id,n} of removed.results)await e.PHOTOS.delete(Array.from({length:n},(_,i)=>'photos/'+id+'/'+i)).catch(()=>{});
+ for(const {id,n} of removed.results)await e.PHOTOS.delete([...Array.from({length:n},(_,i)=>'photos/'+id+'/'+i),'photos/'+id+'/cover-v2.jpg']).catch(()=>{});
 }
 const expiry=()=>Math.floor(Date.now()/1000)+86400;
+// A logo may arrive after the gallery. Give the customer a fresh link, keep
+// the existing link unchanged and never extend the original media deadline.
+async function addLogo(e,c,photo){
+ const prior=await sql(e,"SELECT d.id,d.n,d.expires,o.logo,o.cover,o.accent FROM wa_demos d LEFT JOIN wa_demo_options o ON d.id=o.id WHERE d.phone=? AND d.brand=? AND d.template=? AND d.n>0 AND d.expires>unixepoch()+60 ORDER BY d.rowid DESC LIMIT 1",c.phone,c.brand,c.category).first();
+ if(!prior)return null;
+ const replacing=(prior.logo??-1)>=0;
+ if(!replacing&&prior.n>=limit)return reply(lang(c,'This preview already has six images. Please send a new selection of up to five photos to go with the logo, then reply USE PHOTOS.','Tumirai mapikicha matsva anosvika 5 nelogo, mozoti USE PHOTOS.','Thumelani imifanekiso emitsha engafika ku-5 lelogo, beselisithi USE PHOTOS.'));
+ const n=prior.n+(replacing?0:1),logo=replacing?prior.logo:prior.n,id=uuid();
+ const keys=Array.from({length:n},(_,i)=>'photos/'+id+'/'+i);
+ try{
+  const results=await Promise.allSettled(keys.map(async (key,i)=>{
+   if(i===logo)return download(e,photo,key,AbortSignal.timeout(14000));
+   const source=await e.PHOTOS.get('photos/'+prior.id+'/'+i);
+   if(!source||source.size>bytesLimit)throw Error('missing');
+   await e.PHOTOS.put(key,source.body,{httpMetadata:source.httpMetadata});
+  }));
+  if(results.some(x=>x.status==='rejected')||prior.expires<=Math.floor(Date.now()/1000))throw Error('incomplete');
+  await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,?,?)',id,c.phone,c.brand,c.category,n,prior.expires),
+   sql(e,'INSERT INTO wa_demo_options(id,logo,cover,accent) VALUES(?,?,?,?)',id,logo,prior.cover??-1,c.brief.accent||prior.accent||''),
+   sql(e,"DELETE FROM wa_media WHERE phone=? AND state='pending_logo'",c.phone)]);
+ }catch{
+  await e.PHOTOS.delete(keys).catch(()=>{});
+  return reply(lang(c,'I couldn’t add the logo to the gallery. Your previous link is unchanged. Please try USE PHOTOS again.','Logo haina kuiswa. Edzai USE PHOTOS zvakare.','Ilogo kayingenanga. Zamani USE PHOTOS futhi.'),'photo_error');
+ }
+ c.step='ready';
+ return card(c,id,lang(c,'Here’s '+c.brand+' with your logo. This new link expires at the same time as the original. DELETE PHOTOS revokes both links. Would you like to try this design free for 14 days?',
+ 'Heino demo ine logo yenyu. Nguva yekupera haina kuchinja. Munoda kuedza mahara kwemazuva 14 here?',
+ 'Nansi idemo elelogo yenu. Isikhathi sokuphela asitshintshanga. Lifuna ukuzama amahala okwamalanga angu-14?'));
+}
 async function include(e,c,m){
- const pending=(await sql(e,"SELECT a.* FROM wa_media a JOIN turns t ON t.mid=a.mid WHERE a.phone=? AND a.ts>unixepoch()-86400 AND t.seq<? AND a.state='pending' ORDER BY t.seq LIMIT 60",c.phone,m.seq).all()).results;
+ const pending=(await sql(e,"SELECT a.* FROM wa_media a JOIN turns t ON t.mid=a.mid WHERE a.phone=? AND a.ts>unixepoch()-86400 AND t.seq<? AND a.state IN ('pending','pending_logo','pending_cover') ORDER BY t.seq LIMIT 60",c.phone,m.seq).all()).results;
  if(!pending.length)return reply(lang(c,'Please send the photos here first, then reply USE PHOTOS.','Tumirai mapikicha kutanga, mozoti USE PHOTOS.','Thumelani imifanekiso kuqala beselisithi USE PHOTOS.'));
  if(!c.brand||!c.category){
   if(c.category)c.step='name';else c.step='category';
@@ -96,6 +130,9 @@ async function include(e,c,m){
    'Tumirai zita nerudzi rwebhizinesi, mozoti USE PHOTOS.','Thumelani ibizo lomhlobo webhizimusi, beselisithi USE PHOTOS.'));
  }
  const rows=[...new Map(pending.map(a=>[a.digest,a])).values()].slice(0,limit);
+ if(rows.length===1&&rows[0].state==='pending_logo'){
+  const update=await addLogo(e,c,rows[0]);if(update)return update;
+ }
  const id=uuid(),signal=AbortSignal.timeout(14000),keys=rows.map((_,i)=>'photos/'+id+'/'+i);
  let n=0;
  for(let i=0;i<rows.length&&!signal.aborted;i+=2){
@@ -109,10 +146,13 @@ async function include(e,c,m){
   return reply(lang(c,'I couldn’t load the full set. No photos were shared. Try USE PHOTOS again, or send DELETE PHOTOS and resend JPG or PNG photos up to 5 MB each.',
   'Handina kukwanisa kuisa mapikicha. Edzai USE PHOTOS zvakare.','Imifanekiso kayingenanga. Zamani USE PHOTOS futhi.'),'photo_error');
  }
+ const logo=rows.findIndex(a=>a.state==='pending_logo');
+ const cover=rows.findIndex(a=>a.state==='pending_cover');
  await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,?,?)',id,c.phone,c.brand,c.category,n,expiry()),
-  sql(e,"DELETE FROM wa_media WHERE phone=? AND state='pending'",c.phone)]);
+  sql(e,'INSERT INTO wa_demo_options(id,logo,cover,accent) VALUES(?,?,?,?)',id,logo,cover,c.brief.accent||''),
+  sql(e,"DELETE FROM wa_media WHERE phone=? AND state IN ('pending','pending_logo','pending_cover')",c.phone)]);
  c.brief.photos='ready';c.step='ready';
- const message=lang(c,c.brand+' • '+n+(n===1?' photo':' photos')+' included. Anyone with the link can see this demo for 24 hours. Other details are examples. DELETE PHOTOS revokes access.'+(pending.length>limit?' I used up to 6 different photos.':'')+'\n\nWould you like to start a free 14-day trial?',
+ const message=lang(c,c.brand+' • '+n+(n===1?' image':' images')+' included'+(logo>=0?' with your logo':'')+'. Anyone with the link can see this demo for 24 hours. Sample details. DELETE PHOTOS revokes access.'+(pending.length>limit?' I used up to 6 different photos.':'')+'\n\nWould you like to try this design free for 14 days? No card needed.',
  c.brand+' • Mapikicha '+n+' ari mudemo kwemaawa 24. DELETE PHOTOS inoabvisa. Munoda kuedza mahara kwemazuva 14 here?',
  c.brand+' • Imifanekiso '+n+' ikudemo okwamahola angu-24. DELETE PHOTOS iyayisusa. Lifuna ukuzama amahala okwamalanga angu-14?');
  return card(c,id,message);
@@ -130,6 +170,20 @@ export async function prepare(e,c,m,history){
  }
  if(c.state==='bot'&&m.kind!=='text')return notice(e,c,m);
  if(c.state==='bot'&&use.test(m.input))return include(e,c,m);
+ if(c.state==='bot'&&m.kind==='text'){
+  const accent=m.input.match(/^brand(?: colou?r)?\s+(#[a-f0-9]{6})$/i);
+  if(accent){
+   c.brief.accent=accent[1];
+   return reply(lang(c,'I’ll use '+accent[1]+' as the accent on your next demo. Send your images and reply USE PHOTOS.','Ruvara rwedemo rinotevera ndi'+accent[1]+'.','Umbala wedemo elandelayo ngu'+accent[1]+'.'));
+  }
+  if(/^(?:logo|cover)$/i.test(m.input)){
+   c.brief.nextPhoto=m.input.toLowerCase();
+   return reply(lang(c,'Send the '+c.brief.nextPhoto+' image next. Send the rest of your pictures before replying USE PHOTOS.','Tumirai mufananidzo wacho iye zvino.','Thumelani umfanekiso khathesi.'));
+  }
+  if(/\b(?:my logo|our logo|have a logo|brand colours?|brand colors?|branding|add a logo|upload a logo|use a logo)\b/i.test(m.input)){
+   return reply(lang(c,'Attach your logo with the caption LOGO and your favourite photo with COVER. A transparent PNG works well for a logo. For your colour, send BRAND followed by a hex code, like BRAND #894357. Then reply USE PHOTOS for the card and 24-hour demo.','Tumirai logo ine shoko LOGO uye pikicha ine COVER. Tumirai USE PHOTOS kana mapedza.','Thumelani ilogo ebhalwe LOGO lomfanekiso obhalwe COVER. Beselithumela USE PHOTOS.'));
+  }
+ }
  const r=await respond(e,c,m,history);
  if(c.state!=='bot'||oldBrand&&c.brand!==oldBrand||oldCategory&&c.category!==oldCategory||/^(start over|reset|different business|another business)[.! ]*$/i.test(m.input)){
   await clear(e,c.phone,m.seq);
@@ -139,31 +193,140 @@ export async function prepare(e,c,m,history){
  if(!r.output.includes(raw))return r;
  const title=c.brand||catalog.find(a=>a[0]===c.category)?.[2];
  if(!title)return r;
- const active=await sql(e,"SELECT id,n FROM wa_demos WHERE phone=? AND brand=? AND template=? AND n>0 AND expires>unixepoch() ORDER BY expires DESC LIMIT 1",c.phone,title,c.category).first();
+ const active=await sql(e,"SELECT id,n FROM wa_demos WHERE phone=? AND brand=? AND template=? AND n>0 AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1",c.phone,title,c.category).first();
  if(active&&c.brand)return card(c,active.id,lang(c,'Here’s the latest photo demo for '+title+'. The original 24-hour expiry still applies. Send DELETE PHOTOS to revoke it.','Heino demo ine mapikicha ye'+title+'.','Nansi idemo elemifanekiso ye'+title+'.'));
  const id=uuid();
- const pending=await sql(e,"SELECT 1 FROM wa_media WHERE phone=? AND state='pending' AND ts>unixepoch()-86400",c.phone).first();
+ const pending=await sql(e,"SELECT 1 FROM wa_media WHERE phone=? AND state IN ('pending','pending_logo','pending_cover') AND ts>unixepoch()-86400",c.phone).first();
  const extra=pending&&c.brand?lang(c,'\n\nReply USE PHOTOS to include your photos for 24 hours. Anyone with the link can see them.','\n\nTumirai USE PHOTOS kuisa mapikicha kwemaawa 24.','\n\nThumelani USE PHOTOS ukufaka imifanekiso okwamahola angu-24.'):'';
- await sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,0,unixepoch()+2592000)',id,c.phone,title,c.category).run();
+ await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,0,unixepoch()+2592000)',id,c.phone,title,c.category),sql(e,'INSERT INTO wa_demo_options(id,accent) VALUES(?,?)',id,c.brief.accent||'')]);
  return card(c,id,r.output.replace(raw,'').replace(/\n{3,}/g,'\n\n').trim()+extra);
 }
 
 const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const headers={'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow, noarchive','Referrer-Policy':'no-referrer'};
 const unavailable=()=>new Response('This demo is unavailable or has expired. Ask for a new preview on WhatsApp.',{status:404,headers});
-export async function serveDemo(e,request,url){
- const match=url.pathname.slice(prefix.length).match(/^([0-9a-f]{32})(?:\/(card\.png|site|[0-5]))?$/);
+
+const readDemo=(e,id)=>sql(e,'SELECT d.brand,d.template,d.n,d.expires,coalesce(o.logo,-1) logo,coalesce(o.cover,-1) cover,o.accent FROM wa_demos d LEFT JOIN wa_demo_options o ON o.id=d.id WHERE d.id=? AND d.expires>unixepoch()',id).first();
+function dimensions(a){
+ const dv=new DataView(a.buffer,a.byteOffset,a.length);
+ if(a[0]===137)return dv.getUint32(16)>dv.getUint32(20);
+ for(let p=2;p+9<a.length&&a[p]===255;){
+  if([192,193,194].includes(a[p+1]))return dv.getUint16(p+7)>dv.getUint16(p+5);
+  p+=2+dv.getUint16(p+2);
+ }
+ return false;
+}
+function as64(array){
+ let out='';
+ for(let i=0;i<array.length;i+=24576)out+=btoa(String.fromCharCode(...array.subarray(i,i+24576)));
+ return out;
+}
+// Inline small attachments once. Large files stay behind their expiring links.
+// A chat may have at most six files. Never buffer the entire set of large photos.
+async function visuals(e,id,d,shot){
+ const base=urlFor(id);
+ let budget=shot?500000:920000;
+ const assets=await Promise.all(Array.from({length:d.n},async(_,i)=>{
+  const src=base+'/'+i;
+  if(shot&&d.template==='beauty-salon'&&i!==d.logo&&i!==(d.cover>=0?d.cover:d.logo===0?1:0))return {i,src};
+  try{
+   const obj=await e.PHOTOS.get('photos/'+id+'/'+i);
+   if(!obj)return null;
+   const type=obj.httpMetadata?.contentType;
+   if(!['image/jpeg','image/png'].includes(type)){await obj.body.cancel();return null}
+   if(obj.size>budget||obj.size>460000){await obj.body.cancel();return {i,src}}
+   budget-=obj.size;
+   const bytes=new Uint8Array(await obj.arrayBuffer());
+   return {i,wide:dimensions(bytes),src:'data:'+type+';base64,'+as64(bytes)};
+  }catch{return {i,src}}
+ }));
+ return assets.filter(Boolean);
+}
+function social(d,base){
+ const title=escape(d.brand);
+ return '<meta charset="utf-8"><meta name="color-scheme" content="only light"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+' · Website preview</title>'+
+ '<meta name="referrer" content="no-referrer"><meta property="og:site_name" content="Websites Zimbabwe"><meta property="og:title" content="'+title+' · Website preview">'+
+ '<meta property="og:type" content="website"><meta property="og:url" content="'+base+'"><meta property="og:description" content="Explore the website preview for '+title+'. Sample details.">'+
+ '<meta property="og:image" content="'+base+'/cover.jpg"><meta property="og:image:width" content="1080"><meta property="og:image:height" content="567"><meta property="og:image:alt" content="'+title+' website preview">';
+}
+const policy="default-src 'none'; img-src data: https://api.websites.co.zw https://assets.websites.co.zw https://images.unsplash.com; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const sheetHeaders={...headers,'Content-Type':'text/html;charset=utf-8','Content-Security-Policy':policy+"; frame-ancestors 'self'"};
+async function content(e,d,id,shot=false){
+ const base=urlFor(id),head=social(d,base)+'<meta http-equiv="Content-Security-Policy" content="'+policy+'">';
+ if(d.template==='beauty-salon')return salon(d,base,await visuals(e,id,d,shot),head,shot);
+ const demo=preview(d.template,d.brand),title=escape(d.brand);
+ const [r,assets]=await Promise.all([e.RENDERER.fetch(new Request(demo,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(6000)})).catch(()=>null),visuals(e,id,d,shot)]);
+ const pics=assets.filter(a=>a.i!==d.logo),logo=assets.find(a=>a.i===d.logo),cover=pics.find(a=>a.i===d.cover)||pics[0];
+ const gallery=!pics.length||shot?'':'<section style="padding:24px 5%;background:#fff;color:#172031"><h2 style="margin:0 0 18px">'+title+'</h2><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:10px">'+
+ pics.map((a,j)=>'<a href="'+base+'/'+a.i+'" target="_blank" rel="noopener noreferrer"><img alt="'+title+' photo '+(j+1)+'" style="width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:6px" loading="lazy" src="'+a.src+'"></a>').join('')+'</div></section>';
+ const bar=shot?'':'<footer style="position:fixed;inset:auto 0 0;z-index:2147483640;display:flex;align-items:center;justify-content:space-between;padding:12px 4%;font:500 14px system-ui;color:white;background:#142133"><span>Website demo · Sample details</span><a style="padding:10px 14px;background:#fff;color:#142133;border-radius:6px" href="'+base+'/start">Try free for 14 days</a></footer>';
+ const brand=logo?'<img style="max-width:112px;max-height:48px;object-fit:contain" src="'+logo.src+'" alt="'+title+'">':'';
+ if(!r?.ok||!r.headers.get('content-type')?.includes('text/html')){
+  if(shot)throw Error('template');
+  return '<!doctype html><head>'+head+'</head><body style="padding:5% 4% 80px;font:16px system-ui">'+brand+'<h1>'+title+'</h1>'+gallery+'<a href="'+escape(demo)+'">View original design</a>'+bar+'</body>';
+ }
+ let inserted=false,branded=false;
+ const add={element(el){if(!inserted&&gallery){el.after(gallery,{html:true});inserted=true}}};
+ const hero={element(el){if(cover){el.setAttribute('src',cover.src);el.removeAttribute('srcset');el.setAttribute('alt',d.brand);el.setAttribute('fetchpriority','high')}}};
+ const accent=/^#[a-f0-9]{6}$/i.test(d.accent)?':root{--accent:'+d.accent+'!important;--gold:'+d.accent+'!important;--accent-color:'+d.accent+'!important}':'';
+ const clean=new HTMLRewriter()
+  .on('script,iframe,object,embed,base,meta[http-equiv],title,meta[property^="og:"],.wcz-wa-fab,.fab,body > div[style*="position:fixed"]',{element(el){el.remove()}})
+  .on('a',{element(el){if(!el.getAttribute('href')?.startsWith('#'))el.removeAttribute('href')}})
+  .on('head',{element(el){el.prepend(head,{html:true});el.append('<style>'+accent+'.fade-up,.reveal,[class*="anim"]{opacity:1!important;visibility:visible!important;transform:none!important}button,input{pointer-events:none!important}*{animation:none!important}body{padding-bottom:74px!important}.hero-overlay{opacity:.65}</style>',{html:true})}})
+  .on('img.logo-img,img[src*="/logo/"]',{element(el){el.remove()}})
+  .on('header,nav',{element(el){if(brand&&!branded){el.prepend(brand,{html:true});branded=true}}})
+  .on('img.hero-bg,.hero-bg img,.hero-media img,.si-hero__bg img,.gh-hero-bg img,.cs-hero img',hero)
+  .on('div.hero-bg[style]',{element(el){if(cover)el.setAttribute('style','background-image:url('+cover.src+')')}})
+  .on('section.hero,section#hero,section.si-hero,section.gh-hero,section.cs-hero,section:first-of-type',add)
+  .on('body',{element(el){el.onEndTag(end=>{if(brand&&!branded)end.before(brand,{html:true});if(!inserted)end.before(gallery,{html:true});end.before(bar,{html:true})})}});
+ return clean.transform(new Response(r.body,{headers:{'Content-Type':'text/html;charset=utf-8'}})).text();
+}
+function bytesResponse(img,type,head){
+ return new Response(head?null:img,{headers:{...headers,'Content-Type':type,'Content-Length':String(img.length)}});
+}
+async function coverImage(e,d,id,head){
+ const key='photos/'+id+'/cover-v2.jpg';
+ const cached=await e.PHOTOS.get(key);
+ if(cached)return new Response(head?null:cached.body,{headers:{...headers,'Content-Type':'image/jpeg','Content-Length':String(cached.size)}});
+ if(e.BROWSER){
+  // Claim once per demo. This also bounds failed renders and concurrent link crawlers.
+  const lock=await sql(e,"INSERT INTO wa_demo_options(id,next_render) VALUES(?,unixepoch()+90) ON CONFLICT(id) DO UPDATE SET next_render=excluded.next_render WHERE next_render<=unixepoch() RETURNING id",id).first();
+  if(lock){
+   try{
+    const image=await capture(e.BROWSER,await content(e,d,id,true));
+    if(!await readDemo(e,id))return unavailable();
+    await e.PHOTOS.put(key,image,{httpMetadata:{contentType:'image/jpeg',cacheControl:'private, no-store'}});
+    await sql(e,"UPDATE wa_demo_options SET render_result='ok',next_render=unixepoch()+3600 WHERE id=?",id).run();
+    return bytesResponse(image,'image/jpeg',head);
+   }catch(err){
+    const code=/^(?:cdp_[a-zA-Z]+|launch_\d+|connect_\d+|layout|timeout|ended|screenshot|template)$/.test(err.message)?err.message:'unavailable';
+    await sql(e,'UPDATE wa_demo_options SET render_result=? WHERE id=?',code,id).run();
+   }
+  }
+ }
+ // If remote rendering is busy, a sender with photos still sees their own cover.
+ const index=d.cover>=0?d.cover:d.logo===0?1:0;
+ if(index<d.n){
+  const photo=await e.PHOTOS.get('photos/'+id+'/'+index);
+  if(photo)return new Response(head?null:photo.body,{headers:{...headers,'Content-Type':photo.httpMetadata.contentType,'Content-Length':String(photo.size)}});
+ }
+ const art=await e.PHOTOS.get('cards-v1-'+d.template);
+ if(!art||art.size>300000)return unavailable();
+ return bytesResponse(await thumbnail(await art.json(),d.brand),'image/png',head);
+}
+export async function serveDemo(e,request,url,ctx){
+ const match=url.pathname.slice(prefix.length).match(/^([0-9a-f]{32})(?:\/(card\.png|cover\.jpg|site|start|[0-5]))?$/);
  if(!match||!['HEAD','GET'].includes(request.method))return unavailable();
  const [,id,part]=match;
- const d=await sql(e,'SELECT brand,template,n FROM wa_demos WHERE id=? AND expires>unixepoch()',id).first();
+ const d=await readDemo(e,id);
  if(!d||!catalog.some(c=>c[0]===d.template))return unavailable();
  const base=urlFor(id),title=escape(d.brand),head=request.method==='HEAD';
- if(part==='card.png'){
-  const art=await e.PHOTOS.get('cards-v1-'+d.template);
-  if(!art||art.size>300000)return unavailable();
-  const img=await thumbnail(await art.json(),d.brand);
-  return new Response(head?null:img,{headers:{...headers,'Content-Type':'image/png','Content-Length':String(img.length)}});
+ if(part==='card.png'||part==='cover.jpg')return coverImage(e,d,id,head);
+ if(ctx&&!head&&(!part||part==='start')&&request.headers.get('sec-fetch-dest')==='document'&&request.headers.get('sec-fetch-user')==='?1'){
+  const click=part==='start'?1:0;
+  ctx.waitUntil(sql(e,"INSERT INTO wa_demo_metrics VALUES(date('now'),?,?,?,?) ON CONFLICT(day,template,photos) DO UPDATE SET opens=opens+excluded.opens,trial_clicks=trial_clicks+excluded.trial_clicks",d.template,d.n?1:0,1-click,click).run().catch(()=>{}));
  }
+ if(part==='start')return new Response(null,{status:302,headers:{...headers,Location:'https://www.websites.co.zw/?intent=trial&template='+d.template+'#start'}});
  if(part&&part!=='site'){
   if(+part>=d.n)return unavailable();
   const stored=await e.PHOTOS.get('photos/'+id+'/'+part);
@@ -171,42 +334,14 @@ export async function serveDemo(e,request,url){
   if(!stored||!['image/png','image/jpeg'].includes(type))return unavailable();
   return new Response(head?null:stored.body,{headers:{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'none'; sandbox"}});
  }
+ if(d.n||d.template==='beauty-salon')return new Response(head?null:await content(e,d,id),{headers:sheetHeaders});
  const demo=preview(d.template,d.brand);
- if(part==='site'){
-  if(!d.n)return unavailable();
-  const opts={headers:{...headers,'Content-Type':'text/html;charset=utf-8','Content-Security-Policy':"sandbox; default-src 'none'; img-src https://api.websites.co.zw https://assets.websites.co.zw https://images.unsplash.com data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; base-uri 'none'; form-action 'none'; frame-ancestors https://api.websites.co.zw"}};
-  const gallery='<section style="padding:24px 4%;background:#fff;color:#172031;font:600 20px system-ui"><h2 style="font:inherit;margin:0 0 14px">'+title+' · Photos</h2><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px">'+
-   Array.from({length:d.n},(_,i)=>'<img alt="'+title+' photo '+(i+1)+'" style="width:100%;height:auto;max-height:65vh;object-fit:contain;border-radius:10px" src="'+base+'/'+i+'">').join('')+'</div></section>';
-  if(head)return new Response(null,opts);
-  try{
-   // The hostname uses a same-zone wildcard route. Send only a clean GET through
-   // the renderer's binding. No inbound request headers, photo handles or credentials.
-   const view=new Request(demo,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(7000)});
-   const r=await e.RENDERER.fetch(view);
-   if(!r.ok||!r.headers.get('content-type')?.includes('text/html'))throw Error();
-   let inserted=false;
-   const add={element(el){if(!inserted){el.after(gallery,{html:true});inserted=true}}};
-   const hero={element(el){el.setAttribute('src',base+'/0');el.removeAttribute('srcset');el.setAttribute('alt',d.brand)}};
-   const clean=new HTMLRewriter()
-    .on('script,iframe,object,embed,base,meta[http-equiv],img.logo-img,.wcz-wa-fab,.fab,body > div[style*="position:fixed"]',{element(el){el.remove()}})
-    .on('a',{element(el){if(!el.getAttribute('href')?.startsWith('#'))el.removeAttribute('href')}})
-    .on('head',{element(el){el.append('<style>.fade-up,.reveal,[class*="anim"]{opacity:1!important;visibility:visible!important;transform:none!important}button,input{pointer-events:none!important}*{animation:none!important}</style>',{html:true})}})
-    .on('img.hero-bg,.hero-bg img,.hero-media img,.si-hero__bg img,.gh-hero-bg img,.cs-hero img',hero)
-    .on('div.hero-bg[style]',{element(el){el.setAttribute('style','background-image:url('+base+'/0)')}})
-    .on('section.hero,section#hero,section.si-hero,section.gh-hero,section.cs-hero,section:first-of-type',add)
-    .on('body',{element(el){el.onEndTag(end=>{if(!inserted)end.before(gallery,{html:true})})}});
-   return clean.transform(new Response(r.body,opts));
-   }catch{
-   const fallback='<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font:16px system-ui}header{height:54vh;display:flex;align-items:end;padding:28px;background:linear-gradient(#14213400,#142134bc),url('+base+'/0) center/cover}h1{color:white;font-size:clamp(30px,6vw,64px)}</style><header><h1>'+title+'</h1></header>'+gallery;
-   return new Response(fallback,opts);
-  }
- }
  const site=d.n?base+'/site':escape(demo);
- const trial='https://www.websites.co.zw/?intent=trial&amp;template='+d.template+'#start';
+ const trial=base+'/start';
  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
   '<title>'+title+' · Website preview</title><meta property="og:title" content="'+title+' · Website preview"><meta property="og:site_name" content="Websites Zimbabwe">'+
   '<meta property="og:type" content="website"><meta property="og:url" content="'+base+'"><meta property="og:description" content="Open the live website demo for '+title+'. Sample content by Websites Zimbabwe.">'+
-  '<meta property="og:image" content="'+base+'/card.png"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="720"><meta property="og:image:height" content="378"><meta property="og:image:alt" content="'+title+' website design">'+
+  '<meta property="og:image" content="'+base+'/cover.jpg"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1080"><meta property="og:image:height" content="567"><meta property="og:image:alt" content="'+title+' website design">'+
   '<style>*{box-sizing:border-box}body{color:#fff;margin:0;background:#172335;font:14px system-ui;height:100vh;height:100dvh;display:flex;flex-direction:column}header{display:flex;align-items:center;gap:12px;padding:10px 4%}div{flex:1;min-width:0}strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}small{color:#c6d4e4}a{background:#a5ecd7;color:#12372d;padding:9px 14px;text-decoration:none;border-radius:20px;font-size:13px;font-weight:650}iframe{border:0;flex:1;width:100%;background:white}</style></head>'+
   '<body><header><div><strong>'+title+'</strong><small>'+(d.n?'Photo demo · 24h · sample details':'Website demo · sample content')+'</small></div><a href="'+trial+'">Try free for 14 days</a></header>'+
   '<iframe referrerpolicy="no-referrer" sandbox="'+(d.n?'':'allow-scripts allow-same-origin allow-popups')+'" title="'+title+' demo" src="'+site+'"></iframe></body></html>';
@@ -217,7 +352,7 @@ export async function deliver(e,phone,r){
  const send=message=>meta(e,e.PHONE_ID+'/messages',{...base,...message});
  if(r.card){
   const {url,message,button}=r.card;
-  const response=await send({type:'interactive',interactive:{type:'cta_url',header:{type:'image',image:{link:url+'/card.png'}},
+  const response=await send({type:'interactive',interactive:{type:'cta_url',header:{type:'image',image:{link:url+'/cover.jpg'}},
     body:{text:message},action:{name:'cta_url',parameters:{display_text:button,url}}}});
   // Retry as text only after a definitive format/media rejection, never an ambiguous send.
   if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;

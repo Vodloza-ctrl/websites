@@ -92,7 +92,8 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
-  sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()")
+  sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),
+  sql(e,"DELETE FROM wa_demo_options WHERE NOT EXISTS(SELECT 1 FROM wa_demos d WHERE d.id=wa_demo_options.id)")
  ]);
  await sql(e,"DELETE FROM control WHERE key='cleanup'").run();
  if(await sql(e,"SELECT 1 FROM turns UNION ALL SELECT 1 FROM receipts UNION ALL SELECT 1 FROM staff LIMIT 1").first())await schedule(e,false);
