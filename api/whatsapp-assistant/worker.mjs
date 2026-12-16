@@ -1,4 +1,4 @@
-import {origin,path,probe} from './meta.mjs';
+import {origin,path,probe,candidateProbe} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover} from './store.mjs';
 import {staff,inbox} from './staff.mjs';
@@ -12,7 +12,7 @@ async function routed(e){
  return {...e,PHONE_ID:allowed?parsed.id:''};
 }
 async function check(e){
- await probe(e);
+ await Promise.all([probe(e),candidateProbe(e)]);
  const test=await sql(e,"UPDATE control SET value='running' WHERE key='test' AND value='pending' RETURNING key").first();
  if(test){
   const results=[];
@@ -47,6 +47,7 @@ export default {
  },
  async queue(batch,e){await recover(await routed(e),batch.messages.some(m=>m.body==='cleanup'))}
 }
+
 
 
 

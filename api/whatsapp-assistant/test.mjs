@@ -125,3 +125,23 @@ try{
  console.log('Direct asset lookup and mismatch rejection passed');
 }finally{globalThis.fetch=original}
 
+
+import {candidateProbe} from './meta.mjs';
+try{
+ let saved;
+ const DB={prepare(q){assert.ok(q.includes("key='candidate_probe'"));return {first:async()=>({key:'candidate_probe'}),bind(s){saved=s;return {run:async()=>{}}}}}};
+ globalThis.fetch=async (url,opts)=>{
+  assert.equal(opts.method,'GET');
+  const other=opts.headers.Authorization==='Bearer initial';
+  if(url.includes('app?'))return Response.json({id:other?'1':'2',name:'Application'});
+  assert.equal(opts.headers.Authorization,'Bearer secondary');
+  if(url.includes('subscribed_apps'))return Response.json({data:[{id:'2'}]});
+  return Response.json({data:[]});
+ };
+ await candidateProbe({DB,LOOKUP_ID:'1234567',WABA_ID:'2345678',WHATSAPP_ACCESS_TOKEN:'initial',WHATSAPP_CANDIDATE_TOKEN:'secondary'});
+ assert.equal(JSON.parse(saved).sameApp,false);
+ assert.equal(JSON.parse(saved).linked,true);
+ assert.doesNotMatch(saved,/initial|secondary/);
+ console.log('Separate diagnostic credentials and read-only requests passed');
+}finally{globalThis.fetch=original}
+

@@ -75,3 +75,47 @@ export async function discover(e,status) {
  return {phone,account:e.WABA_ID};
 }
 
+
+// Isolated Graph reads only. No writes to routing, credentials or active phone.
+export async function candidateProbe(env){
+ const db=env.DB;
+ const task=await db.prepare("UPDATE control SET value='running' WHERE key='candidate_probe' AND value='pending' RETURNING key").first();
+ if(!task)return;
+ const report={at:new Date().toISOString()};
+ try{
+  const token=env.WHATSAPP_CANDIDATE_TOKEN?.trim();
+  if(!token)throw Error('absent');
+  const e={...env,WHATSAPP_ACCESS_TOKEN:token};
+  const [app,old]=await Promise.all([meta(e,'app?fields=id,name'),meta(env,'app?fields=id')]);
+  if(app.error)report.tokenError=app;
+  else if(/^\d+$/.test(app.id)){
+   report.app=app.name;
+   report.appId=app.id;
+   report.sameApp=old.id===app.id;
+   const info=await discover(e,report);
+   if(info?.phone){
+    const p=info.phone;
+    report.phone={status:p.status,verification:p.code_verification_status,platform:p.platform_type,quality:p.quality_rating,send:p.health_status?.can_send_message,
+     entities:p.health_status?.entities?.map(x=>({type:x.entity_type,send:x.can_send_message,codes:(x.errors||[]).map(y=>y.error_code)}))};
+   }
+   const links=await meta(e,e.WABA_ID+'/subscribed_apps');
+   if(links.error)report.linkError=links;
+   else{
+    const rows=links.data||[];
+    const current=rows.find(r=>(r.whatsapp_business_api_data?.id||r.id)===app.id);
+    report.linked=!!current;
+    report.otherApps=rows.filter(r=>r!==current).length;
+    report.override=current?.override_callback_uri?new URL(current.override_callback_uri).hostname:null;
+   }
+   const secret=report.sameApp?env.META_APP_SECRET:env.META_CANDIDATE_APP_SECRET;
+   report.hasMatchingSecret=!!secret;
+   const subs=await meta(e,app.id+'/subscriptions',null,secret?app.id+'|'+secret:token);
+   if(subs.error)report.subscriptionError=subs;
+   else{
+    const sub=subs.data?.find(r=>r.object==='whatsapp_business_account');
+    report.callback=sub?{host:new URL(sub.callback_url).hostname,active:sub.active,messages:sub.fields?.some(x=>(x.name||x)==='messages'),exact:sub.callback_url===origin+path}:null;
+   }
+  }
+ }catch{report.incomplete=true}
+ await db.prepare("UPDATE control SET value=? WHERE key='candidate_probe'").bind(JSON.stringify(report)).run();
+}
