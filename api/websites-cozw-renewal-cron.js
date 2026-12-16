@@ -607,7 +607,7 @@ function buildTrialEmail(event, site, extra) {
         subject: `Your free trial for ${name} ends in ${extra.daysLeft} day${extra.daysLeft === 1 ? "" : "s"}`,
         html: wrap(
           `⏳ ${extra.daysLeft} day${extra.daysLeft === 1 ? "" : "s"} left on your free trial`,
-          `Your site <strong>${esc(name)}</strong> is still live for now, but your 14-day free trial is almost up. Upgrade any time to keep it published — nothing you've built will be lost either way.`,
+          `Your site <strong>${esc(name)}</strong> is still live for now, but your 14-day free trial is almost up. Keep it online for US$30/year including hosting and a .co.zw domain. Your work stays saved.`,
           "Upgrade now →"
         ),
       };
@@ -616,7 +616,7 @@ function buildTrialEmail(event, site, extra) {
         subject: `Your free trial for ${name} has ended`,
         html: wrap(
           "Your free trial has ended",
-          `<strong>${esc(name)}</strong> is no longer live on the web — your 14-day free trial ran out. Nothing is lost: your site is saved exactly as you left it. Upgrade any time to publish it again.`,
+          `<strong>${esc(name)}</strong> is no longer live on the web — your 14-day free trial ran out. Nothing is lost: your site is saved exactly as you left it. Publish again for US$30/year including hosting and a .co.zw domain.`,
           "Upgrade & republish →"
         ),
       };
@@ -706,9 +706,11 @@ function buildMessage(event, site, extra) {
   const slug    = site.draft_subdomain || "";
   const renewUrl = "https://app.websites.co.zw/dashboard/customer.html";
 
+  const annual = site.plan === "pro" ? "Website with .com upgrade · US$50/year (US$30 + US$20)." :
+    site.plan === "starter" ? "Website including .co.zw · US$30/year." : "Check your annual total in your dashboard.";
   switch (event) {
     case "grace_started":
-      return (
+      return (annual + "\n\n" +
         `⚠️ Your websites.co.zw subscription for *${name}* has expired.\n\n` +
         `Your site is still live for the next *${extra.graceDays} days* while you renew.\n\n` +
         `👉 Renew now to keep it online: ${renewUrl}\n\n` +
@@ -716,7 +718,7 @@ function buildMessage(event, site, extra) {
       );
 
     case "suspended":
-      return (
+      return (annual + "\n\n" +
         `🔴 *${name}* is now offline.\n\n` +
         `Your grace period has ended and your site has been suspended.\n\n` +
         `To bring it back online, renew your subscription at:\n${renewUrl}\n\n` +
@@ -724,7 +726,7 @@ function buildMessage(event, site, extra) {
       );
 
     case "renewal_reminder":
-      return (
+      return (annual + "\n\n" +
         `💡 Reminder: your websites.co.zw subscription for *${name}* expires in ` +
         `*${extra.daysLeft} day${extra.daysLeft === 1 ? "" : "s"}*.\n\n` +
         `Renew now to keep your site live: ${renewUrl}`
@@ -765,7 +767,7 @@ function buildAddonMessage(event, addon, extra) {
 
 async function querySites(env, where, params) {
   const res = await env.DB.prepare(
-    `SELECT id, owner_id, site_name, status, expires_at, draft_subdomain, custom_domain, custom_domain_status
+    `SELECT id, owner_id, site_name, status, plan, expires_at, draft_subdomain, custom_domain, custom_domain_status
      FROM sites WHERE ${where}`
   ).bind(...params).all();
   return res?.results || [];

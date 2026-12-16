@@ -479,7 +479,7 @@
       history.replaceState({}, "", location.pathname);
       var target = sites.find(function(s){ return s.id === openId; });
       if (target && typeof window.startPublish === "function") {
-        window.startPublish(target.id, target.site_name || target.id, target.status);
+        window.startPublish(target.id, target.site_name || target.id, target.status, target.plan, target.wants_com);
       }
     }
   }
@@ -515,13 +515,13 @@
       ? '<a href="'+esc(pub)+'" target="_blank" rel="noopener">'+esc(pub.replace(/^https:\/\//,""))+'</a>'
       : '<span class="off">'+esc(pub ? pub.replace(/^https:\/\//,"") : "no address yet")+' \u00b7 not public yet</span>';
 
-    var planLabel = s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Pro" : "Starter");
+    var planLabel = s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Website with .com · US$50/year" : "Website · US$30/year");
     var d = daysLeft(s);
     var expiry = s._is_demo
       ? "Demo site — no billing"
       : (s.expires_at
           ? (d>0
-              ? (s.plan==="trial" ? "Free trial ends in "+d+" day"+(d===1?"":"s") : "Renews in "+d+" day"+(d===1?"":"s"))
+              ? (s.plan==="trial" ? "Free trial ends in "+d+" day"+(d===1?"":"s") : "Renewal due in "+d+" day"+(d===1?"":"s"))
               : (s.plan==="trial" ? "Trial ended" : "Expired"))
           : (s.plan==="trial" ? "Free trial used — upgrade to republish" : "Not published"));
 
@@ -538,11 +538,11 @@
 
     if (!s._is_demo) {
       if (s.status==="draft" || s.status==="pending_payment") {
-        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\')">🚀 Publish</button>';
+        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\',\''+esc(s.plan || "starter")+'\', '+(s.wants_com?1:0)+')">🚀 Publish</button>';
       } else if (s.status==="published" && s.plan==="trial") {
-        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\')">⭐ Upgrade now</button>';
+        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\',\''+esc(s.plan || "starter")+'\', '+(s.wants_com?1:0)+')">⭐ Upgrade now</button>';
       } else if (s.status==="grace" || s.status==="suspended" || (s.status==="published" && d!=null && d<=14)) {
-        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\')">↺ Renew</button>';
+        actions += '<button class="btn btn-gold" onclick="startPublish(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\',\''+esc(s.status)+'\',\''+esc(s.plan || "starter")+'\', '+(s.wants_com?1:0)+')">↺ Renew</button>';
       }
     }
 
@@ -601,11 +601,7 @@
 <!-- ═══════════════════════════════════════════════════════════════════════
   PUBLISH / DOMAIN WISH / EMAIL ROUTING MODAL
 
-  v2 CHANGE — domains are bundled into plan pricing, never sold or priced
-  separately. No per-domain $ shown anywhere. Domain-collection step is
-  gated by plan: Starter ($30) only ever offers the free .co.zw wishlist;
-  the bundle plan ($50) offers BOTH a free .com (checked live against the
-  Cloudflare Registrar) and a free .co.zw wishlist, since both are included.
+  Keep existing plan keys and renewals. Offer .com as an opt-in at publication.
 ════════════════════════════════════════════════════════════════════════ -->
 <div id="pub-overlay" style="display:none;position:fixed;inset:0;background:rgba(13,15,20,.55);z-index:200;align-items:center;justify-content:center;padding:20px">
   <div style="background:#fff;border-radius:16px;width:100%;max-width:480px;overflow:hidden;box-shadow:0 8px 40px rgba(0,0,0,.18);max-height:92vh;display:flex;flex-direction:column">
@@ -623,9 +619,6 @@
   var API      = "https://app.websites.co.zw/api";
   var CHECKOUT = "https://www.websites.co.zw/checkout/";
 
-  // Bundle pricing — domains are NEVER priced or sold separately.
-  // Starter: free .co.zw (3-choice wishlist, admin-registered).
-  // Bundle:  free .com (auto-checked) AND free .co.zw (3-choice wishlist).
   var PLAN_PRICES = { starter: 30, pro: 50 };
 
   var pubSiteId   = null;
@@ -633,15 +626,17 @@
   var pubPlan     = null;
   var pubIsRenew  = false;
 
-  window.startPublish = function(id, name, status) {
+  var wantsCom;
+  window.startPublish = function(id, name, status, currentPlan, preference) {
+    wantsCom = !!preference;
     pubSiteId   = id;
     pubSiteName = name;
-    pubPlan     = null;
-    pubIsRenew  = (status === "grace" || status === "suspended");
+    pubPlan = currentPlan === "pro" ? "pro" : "starter";
+    pubIsRenew = status === "grace" || status === "suspended" || (status === "published" && currentPlan !== "trial");
     document.getElementById("pub-modal-title").textContent = pubIsRenew ? "Renew your site" : "Publish your site";
     document.getElementById("pub-overlay").style.display = "flex";
     // Renewals keep the site's existing plan — skip straight to a confirm step.
-    if (pubIsRenew) { pubPlan = null; renderRenewConfirm(); }
+    if (pubIsRenew) { renderRenewConfirm(); }
     else renderStep1_Plan();
   };
 
@@ -655,43 +650,21 @@
 
   function renderRenewConfirm() {
     setBody(
-      '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 18px;line-height:1.6">Renew <strong>'+esc(pubSiteName)+'</strong> for another year at its current plan.</p>'+
+      '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 18px;line-height:1.6">Renew <strong>'+esc(pubSiteName)+'</strong> for another year. Your current website'+(pubPlan==="pro" ? " with the .com upgrade" : "")+' stays at <strong>US$'+PLAN_PRICES[pubPlan]+'/year</strong>.</p>'+
       '<button class="btn btn-gold" style="width:100%;justify-content:center" onclick="_goToCheckout()">Continue to payment →</button>'
     );
   }
 
   function renderStep1_Plan() {
-    var action = "Publishing";
     setBody(
-      '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 18px;line-height:1.6">'+action+' <strong>'+esc(pubSiteName)+'</strong>. Choose your plan:</p>'+
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'+
-        '<div style="border:2px solid #15924B;border-radius:12px;padding:14px">'+
-          '<div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#15924B;margin-bottom:4px">Starter</div>'+
-          '<div style="font-family:Space Grotesk,sans-serif;font-size:24px;font-weight:800">$'+PLAN_PRICES.starter+'<span style="font-size:12px;font-weight:400;color:#868a96">/yr</span></div>'+
-          '<div style="font-size:12px;color:#868a96;margin:4px 0 10px">Free .co.zw domain included</div>'+
-          '<div style="font-size:12px;color:#4a4d59;display:flex;flex-direction:column;gap:3px;margin-bottom:12px">'+
-            '<span>✓ AI content generation</span>'+
-            '<span>✓ Products &amp; gallery</span>'+
-            '<span>✓ Up to 3 email forwards</span>'+
-            '<span>✓ WhatsApp button</span>'+
-          '</div>'+
-          '<button class="btn btn-gold" style="width:100%;justify-content:center" onclick="_selectPlan(\'starter\')">Choose Starter — $'+PLAN_PRICES.starter+'/yr</button>'+
-        '</div>'+
-        '<div style="border:2px solid #7c3aed;border-radius:12px;padding:14px">'+
-          '<div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#7c3aed;margin-bottom:4px">Pro ⭐</div>'+
-          '<div style="font-family:Space Grotesk,sans-serif;font-size:24px;font-weight:800">$'+PLAN_PRICES.pro+'<span style="font-size:12px;font-weight:400;color:#868a96">/yr</span></div>'+
-          '<div style="font-size:12px;color:#868a96;margin:4px 0 10px">Free .com + .co.zw included</div>'+
-          '<div style="font-size:12px;color:#4a4d59;display:flex;flex-direction:column;gap:3px;margin-bottom:12px">'+
-            '<span>✓ Everything in Starter</span>'+
-            '<span>✓ Free .com AND .co.zw domain</span>'+
-            '<span>✓ Up to 10 email forwards</span>'+
-            '<span>✓ 4 free industry templates</span>'+
-            '<span>✓ Priority support</span>'+
-          '</div>'+
-          '<button style="width:100%;justify-content:center;background:#f3eeff;color:#7c3aed;border:none;font-family:inherit;font-weight:600;font-size:14px;padding:10px 16px;border-radius:var(--r-sm,9px);cursor:pointer;display:inline-flex;align-items:center" onclick="_selectPlan(\'pro\')">Choose Pro — $'+PLAN_PRICES.pro+'/yr</button>'+
-        '</div>'+
-      '</div>'+
-      '<p style="font-size:12px;color:#868a96;text-align:center;margin-top:12px">All prices in USD · Annual · Secure payment via Paynow</p>'
+      '<h3 style="margin:0">Website · US$30/year</h3>'+
+      '<p style="line-height:1.6">Hosting, a .co.zw domain, WhatsApp enquiries and unlimited edits for <strong>'+esc(pubSiteName)+'</strong>.</p>'+
+      (wantsCom ? '<p>You asked about .com on WhatsApp. Tick the box to include it.</p>' : '')+
+      '<label style="display:flex;gap:12px;align-items:baseline;padding:14px;border:1px solid #ccc;border-radius:12px;margin:16px 0;cursor:pointer">'+
+        '<input type="checkbox" id="addCom" '+(pubPlan==="pro"?"checked":"")+' onchange="document.getElementById(\'annualTotal\').textContent=this.checked?50:30">'+
+        '<span><strong>Add .com · +US$20/year</strong><br>Optional. Keep .co.zw and get priority support and unlimited catalogue products.</span></label>'+
+      '<p aria-live="polite">Annual total <strong>US$<span id="annualTotal">'+PLAN_PRICES[pubPlan]+'</span>/year</strong></p>'+
+      '<button class="btn btn-gold" style="width:100%;justify-content:center" onclick="_selectPlan(document.getElementById(\'addCom\').checked?\'pro\':\'starter\')">Choose domains →</button>'
     );
   }
 
@@ -708,8 +681,8 @@
     var isPro = pubPlan === "pro";
     var comSection = isPro ?
       '<div style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid #e3e5ea">'+
-        '<div style="font-size:13px;font-weight:700;color:#1a1b22;margin-bottom:4px">🌐 Your .com domain (included free)</div>'+
-        '<p style="font-size:12.5px;color:#868a96;margin:0 0 10px;line-height:1.5">Type a name and tap Check — this is a real, live availability check against the registrar. It\'ll register automatically once payment is confirmed.</p>'+
+        '<div style="font-size:13px;font-weight:700;color:#1a1b22;margin-bottom:4px">🌐 Your .com upgrade (+US$20/year)</div>'+
+        '<p style="font-size:12.5px;color:#868a96;margin:0 0 10px;line-height:1.5">Type a name and tap Check — this is a real, live availability check against the registrar. Our team confirms registration after payment.</p>'+
         _domainField("dw_com","","e.g. elitesports",".com","_checkComDomain(this)","dw_com_result")+
       '</div>' : '';
     var cozwLabel = "Your .co.zw domain (included free)";
@@ -733,7 +706,7 @@
           '🔗 I already own a domain and want to use it instead'+
         '</label>'+
         '<div id="dw_own_section" style="display:none;margin-top:10px">'+
-          '<p style="font-size:12px;color:#868a96;margin:0 0 8px;line-height:1.5">Enter the domain you already own. We\'ll connect it to your site once payment is confirmed and send you the DNS records to add at your registrar — the free domain choices above are skipped.</p>'+
+          '<p style="font-size:12px;color:#868a96;margin:0 0 8px;line-height:1.5">Enter the domain you already own. We\'ll connect it to your site once payment is confirmed and send you the DNS records to add at your registrar — the domain choices above are skipped.</p>'+
           '<input id="dw_own_domain" type="text" placeholder="e.g. mybusiness.com" style="width:100%;border:1px solid #e3e5ea;border-radius:9px;padding:11px 12px;font-size:14px;font-family:inherit;outline:none;box-sizing:border-box" oninput="this.value=this.value.toLowerCase().replace(/[^a-z0-9.-]/g,\'\')">'+
         '</div>'+
       '</div>'+
@@ -918,19 +891,25 @@
     var headers = { "Content-Type": "application/json", "Authorization": "Bearer " + (token || "") };
 
     try {
-      // Always save the free .co.zw wishlist.
-      await fetch(API + "/sites/" + encodeURIComponent(pubSiteId) + "/domain-wish", {
-        method: "POST", headers: headers,
-        body: JSON.stringify({ choice_1: c1, choice_2: c2 || null, choice_3: c3 || null, tld: ".co.zw" })
-      });
-      // Bundle plan also gets a free .com — save that preference separately.
-      if (isPro && comName) {
-        await fetch(API + "/sites/" + encodeURIComponent(pubSiteId) + "/domain-wish", {
-          method: "POST", headers: headers,
-          body: JSON.stringify({ choice_1: comName, tld: ".com" })
+      async function saveWish(payload) {
+        var response = await fetch(API + "/sites/" + encodeURIComponent(pubSiteId) + "/domain-wish", {
+          method: "POST", headers: headers, body: JSON.stringify(payload)
         });
+        var result = await response.json();
+        if (!response.ok || !result.ok) throw new Error("Could not save your domain choices. Please retry.");
+        if (payload.tld === ".com" && result.auto_register_available === false) throw new Error("Please check availability and try another .com name.");
       }
-    } catch(e) { /* non-fatal — checkout can still proceed */ }
+      await saveWish({choice_1:c1, choice_2:c2 || null, choice_3:c3 || null, tld:".co.zw", plan:pubPlan});
+      if (isPro) await saveWish({choice_1:comName, tld:".com", plan:pubPlan});
+    } catch(e) {
+      renderStep2_Domain();
+      ["dw_c1","dw_c2","dw_c3","dw_com"].forEach(function(id,i){
+        var input=document.getElementById(id);
+        if(input) input.value=[c1,c2,c3,comName][i];
+      });
+      alert(e.message || "Please retry saving your domain choices.");
+      return;
+    }
 
     _goToCheckout();
   };
@@ -1029,7 +1008,7 @@
           document.getElementById("pub-modal-title").textContent = "Your site is live!";
           document.getElementById("pub-overlay").style.display = "flex";
           setBody(
-            '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 16px;line-height:1.6">Your site is published free for the next <strong>14 days</strong>. Share it, show it around, see how it feels — upgrade any time to keep it live for good.</p>'+
+            '<p style="font-size:13.5px;color:#4a4d59;margin:0 0 16px;line-height:1.6">Your site is published free for the next <strong>14 days</strong>. Share it, show it around, see how it feels — keep it online for US$30/year with a .co.zw domain.</p>'+
             '<button class="btn btn-gold" style="width:100%;justify-content:center" onclick="closePubModal()">Got it →</button>'
           );
         }

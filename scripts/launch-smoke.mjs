@@ -179,6 +179,46 @@ environment.BOOKINGS_WORKER = { fetch: (input, options) => bookings.fetch(new Re
 environment.ORDERS_WORKER = { fetch: input => orders.fetch(input, environment) };
 const pay = (path, body, authHeaders) => payments.fetch(request(path, body, authHeaders), environment);
 
+{
+  const html = await readFile(new URL('../checkout/index.html',import.meta.url),'utf8');
+  const choose = new Script('('+html.match(/function checkoutPlan[^]*?\n}/)[0]+')').runInNewContext();
+  const cron = await readFile(new URL('../api/websites-cozw-renewal-cron.js',import.meta.url),'utf8');
+  const message = new Script('('+cron.match(/function buildMessage[^]*?\n}/)[0]+')').runInNewContext();
+  for (const plan of ['starter','pro']) {
+    const id='pricing-'+plan, other=plan==='pro'?'starter':'pro', price=plan==='pro'?'50.00':'30.00';
+    assert.equal(choose({plan},'renewal',other),plan);
+    assert.equal(choose({plan:'trial'},'publish',plan),plan);
+    assert.ok(message('renewal_reminder',{plan},{daysLeft:3}).includes('US$'+parseInt(price)+'/year'));
+    sqlite.prepare("INSERT INTO sites(id,owner_id,site_name,status,plan,content) VALUES(?,'owner','Test','published','trial','{}')").run(id);
+    const site=()=>sqlite.prepare("SELECT plan,status FROM sites WHERE id=?").get(id);
+    const post=async (action,body)=> {
+      const r=await auth.fetch(request('/api/sites/'+id+'/'+action,body,headers),environment);
+      const data=await r.json();
+      assert.equal(r.status,200,JSON.stringify(data));
+      return data;
+    };
+    await post('domain-wish',{plan,tld:'.co.zw',choice_1:'local'});
+    if(plan==='pro') {
+      await post('domain-wish',{plan,tld:'.com',choice_1:'global'});
+      assert.equal(sqlite.prepare('SELECT COUNT(DISTINCT tld) AS n FROM domain_wishes WHERE site_id=?').get(id).n,2);
+    }
+    const input={phone:'0772000000',email:'owner@example.test',currency:'USD',plan};
+    const attempt=await post('publish',input);
+    assert.equal(site().plan,'trial');
+    provider.get(attempt.reference).status='Cancelled';
+    assert.equal((await (await pay('/pay/status?ref='+attempt.reference,undefined,headers)).json()).status,'cancelled');
+    assert.equal(site().plan,'trial');
+    assert.equal(site().status,'published');
+    for(const action of ['publish','renew']) {
+      const {reference}=await post(action,{...input,plan:action==='publish'?plan:other});
+      assert.equal(provider.get(reference).amount,price);
+      provider.get(reference).status='Paid';
+      assert.equal((await (await pay('/pay/status?ref='+reference,undefined,headers)).json()).status,'paid');
+      assert.equal(site().plan,plan);
+    }
+  }
+  console.log('Annual totals, combined domain requests, cancellations, upgrades and saved-tier renewals passed');
+}
 assert.equal((await pay('/pricing')).status, 200);
 assert.equal((await pay('/merchant-credentials/status?site_id=site', undefined, headers)).status, 200);
 assert.equal((await pay('/merchant-credentials/status?site_id=site')).status, 401);

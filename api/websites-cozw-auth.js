@@ -628,6 +628,7 @@ async function listSites(request, env, origin) {
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const res = await env.DB.prepare(
     "SELECT id, site_name, status, plan, draft_subdomain, custom_domain, custom_domain_status, " +
+    "CASE WHEN json_valid(content) THEN json_extract(content,'$.content.domain_preference')='.com' ELSE 0 END AS wants_com, " +
     "template_id, published_at, expires_at, COALESCE(ai_generations_used,0) AS ai_generations_used " +
     "FROM sites WHERE owner_id=?1 ORDER BY COALESCE(published_at,0) DESC, site_name ASC"
   ).bind(ownerId).all();
@@ -998,12 +999,12 @@ async function submitDomainWish(request, env, origin, siteId) {
   }
 
   const tld = body.tld || (site.plan === 'pro' ? '.com' : '.co.zw');
-  const plan = site.plan || 'starter';
+  const plan = tld === '.com' || body.plan === 'pro' || site.plan === 'pro' ? 'pro' : 'starter';
   const now = nowSec();
-
+  // The optional .com must never replace the customer's local-domain choices.
   const existing = await env.DB.prepare(
-    "SELECT id FROM domain_wishes WHERE site_id=?1"
-  ).bind(siteId).first();
+    "SELECT id FROM domain_wishes WHERE site_id=?1 AND tld=?2 AND status='pending' ORDER BY updated_at DESC LIMIT 1"
+  ).bind(siteId, tld).first();
 
   const wishId = existing?.id || "dwsh_" + uid(8);
 
@@ -1030,6 +1031,8 @@ async function submitDomainWish(request, env, origin, siteId) {
 
   if (tld === '.com') {
     const domainCheck = await checkDomainAvailability(choice1 + '.com', env);
+    if (domainCheck.error) return jsonResp({ok:true, wish_id:wishId, preview, requires_manual:true,
+      message:"Your .com request is saved for manual availability confirmation."},200,origin);
     if (domainCheck.available) {
       return jsonResp({
         ok: true,
@@ -1037,7 +1040,7 @@ async function submitDomainWish(request, env, origin, siteId) {
         preview,
         auto_register_available: true,
         domain: choice1 + '.com',
-        message: `✅ ${choice1}.com is available! It's included free with your plan — we'll register it automatically after payment.`,
+        message: `✅ ${choice1}.com is available! The .com upgrade adds US$20/year (US$50 total/year). Registration is confirmed after payment.`,
         requires_payment: true
       }, 200, origin);
     } else {
@@ -1083,7 +1086,7 @@ async function submitOwnDomain(request, env, origin, siteId) {
   const now = nowSec();
 
   const existing = await env.DB.prepare(
-    "SELECT id FROM domain_wishes WHERE site_id=?1"
+    "SELECT id FROM domain_wishes WHERE site_id=?1 AND tld='own' AND status='pending_auto'"
   ).bind(siteId).first();
 
   const wishId = existing?.id || "dwsh_" + uid(8);
@@ -1750,7 +1753,7 @@ function paymentsApiBase(env) {
   return (env.PAYMENTS_API_URL || "https://api.websites.co.zw").replace(/\/+$/, "");
 }
 
-async function delegateToPaymentsWorker(request, env, origin, siteId, currency, purpose, email, phone, domainData) {
+async function delegateToPaymentsWorker(request, env, origin, siteId, currency, purpose, email, phone, domainData, plan) {
   const payload = {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + resolveToken(request) },
@@ -1760,6 +1763,7 @@ async function delegateToPaymentsWorker(request, env, origin, siteId, currency, 
       purpose,
       email,
       phone,
+      plan,
       domain_data: domainData || null
     }),
   };
@@ -1796,9 +1800,7 @@ async function publishSite(request, env, origin, id) {
   if (!phone) return jsonResp({ error: "missing_phone", message: "Enter the phone number you'll approve the EcoCash prompt on." }, 400, origin);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonResp({ error: "missing_or_invalid_email", message: "Enter a valid email for your Paynow receipt." }, 400, origin);
 
-  await env.DB.prepare("UPDATE sites SET plan=?2, updated_at=unixepoch() WHERE id=?1")
-    .bind(id, plan).run();
-
+  // The payment preserves this choice. Keep the current trial until payment clears.
   const domainData = body.domain_data;
 
   if (domainData) {
@@ -1856,7 +1858,7 @@ async function publishSite(request, env, origin, id) {
     choices: domainData?.choices || null
   };
 
-  return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData);
+  return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData, plan);
 }
 
 // TRIAL_DAYS: the free trial window. Kept as one named constant since the
@@ -2767,7 +2769,7 @@ async function provisionCustomHostname(request, env, origin, siteId) {
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   if (site.plan !== "pro")
-    return jsonResp({ error: "pro_required", message: "Custom domains require the Pro plan ($50/yr)." }, 403, origin);
+    return jsonResp({ error: "pro_required", message: "Custom domains require the optional .com upgrade (+US$20/year, US$50/year total)." }, 403, origin);
   if (!site.custom_domain)
     return jsonResp({ error: "no_domain", message: "No domain assigned to this site yet." }, 400, origin);
 

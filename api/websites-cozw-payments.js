@@ -265,7 +265,7 @@ export class PaymentReconciler extends WorkerEntrypoint {
 async function reconcilePendingPayments(env) {
   const { results } = await env.DB.prepare(
     `SELECT reference, id, booking_id, site_id, poll_url, integration, currency, amount, purpose, status, kind,
-            addon_type, addon_tier FROM payments
+            addon_type, addon_tier, checkout_group FROM payments
       WHERE status='pending' AND poll_url IS NOT NULL AND created_at BETWEEN unixepoch()-7*86400 AND unixepoch()-120
       ORDER BY created_at DESC LIMIT 20`
   ).all();
@@ -395,23 +395,24 @@ async function handlePaySitePlan(body, env) {
     .bind(siteId).first();
   if (!site) return json({ error: "site_not_found" }, 404, env);
 
-  // Amount: USD from the price list. ZiG is derived server-side from
-  // env.ZIG_RATE — we NEVER trust a client-supplied amount for money owed.
-  let amount;
-  if (currency === "USD") {
-    amount = USD_PRICE[site.plan] ?? USD_PRICE.starter;
-  } else {
-    amount = zigAmountFor(site.plan, env);
-    if (amount == null) return json({ error: "zig_rate_not_configured" }, 503, env);
-  }
+  // Fix the purchased tier to this payment so a cancelled attempt cannot
+  // change a trial, and an older checkout cannot change a paid renewal.
+  const canPublish = ["draft","pending_payment"].includes(site.status) ||
+    (site.status === "published" && site.plan === "trial");
+  if (purpose === "publish" && !canPublish) return json({error:"already_published"},409,env);
+  if (purpose === "renewal" && (site.plan === "trial" || canPublish)) return json({error:"publish_first"},409,env);
+  const plan = purpose === "publish" && ["starter","pro"].includes(body.plan)
+    ? body.plan : site.plan === "pro" ? "pro" : "starter";
+  const amount = currency === "USD" ? USD_PRICE[plan] : zigAmountFor(plan, env);
+  if (amount == null) return json({ error: "zig_rate_not_configured" }, 503, env);
 
   const reference = `WCZ-${crypto.randomUUID().replace(/-/g, "")}`;
 
   // Create the pending payment row with domain data
   await env.DB.prepare(
     `INSERT INTO payments (id, site_id, reference, integration, currency, amount, purpose, status, kind, 
-                           domain_name, domain_type, domain_cost, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 'site_plan', ?8, ?9, ?10, unixepoch())`
+                           domain_name, domain_type, domain_cost, checkout_group, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 'site_plan', ?8, ?9, ?10, ?11, unixepoch())`
   ).bind(
     crypto.randomUUID(), 
     siteId, 
@@ -422,7 +423,8 @@ async function handlePaySitePlan(body, env) {
     purpose,
     domainData?.name || null,
     domainData?.type || null,
-    domainData?.cost || null
+    domainData?.cost || null,
+    purpose === "publish" ? "website:" + plan : null
   ).run();
 
   // For a first publish, move the site into pending_payment (only from draft).
@@ -1636,13 +1638,17 @@ async function confirmPaid(env, payment) {
   await env.DB.prepare(
     `UPDATE sites SET
        status = 'published',
+       plan = CASE WHEN status IN ('draft','pending_payment') OR plan='trial'
+                   THEN COALESCE(?3,plan) ELSE plan END,
        published_at = COALESCE(published_at, unixepoch()),
        expires_at = (CASE WHEN expires_at IS NOT NULL AND expires_at > unixepoch()
                           THEN expires_at ELSE unixepoch() END) + ?2,
        ai_generations_used = CASE WHEN published_at IS NULL THEN 0 ELSE ai_generations_used END,
        updated_at = unixepoch()
      WHERE id = ?1`
-  ).bind(payment.site_id, YEAR_SECONDS).run();
+  ).bind(payment.site_id, YEAR_SECONDS,
+    payment.checkout_group === "website:pro" ? "pro" :
+    payment.checkout_group === "website:starter" ? "starter" : null).run();
 
   // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
   // payment.domain_name / payment.domain_type are NOT reliable — the
@@ -1660,7 +1666,7 @@ async function confirmPaid(env, payment) {
   // 'registering' and proceeds; the other sees changes===0 and backs off.
   try {
     const claim = await env.DB.prepare(
-      "UPDATE domain_wishes SET status='registering', updated_at=unixepoch() WHERE site_id=?1 AND tld='.com' AND status='pending_auto'"
+      "UPDATE domain_wishes SET status='registering', updated_at=unixepoch() WHERE site_id=?1 AND tld='.com' AND status='pending_auto' AND EXISTS (SELECT 1 FROM sites WHERE id=?1 AND plan='pro')"
     ).bind(payment.site_id).run();
 
     if (claim.meta && claim.meta.changes === 1) {
@@ -2260,7 +2266,7 @@ async function handleAddonStatus(url, env) {
 function loadPayment(env, reference) {
   return env.DB.prepare(
     `SELECT id, site_id, booking_id, reference, poll_url, integration, currency, amount, purpose, status,
-            kind, addon_type, addon_tier, domain_name, domain_type, domain_cost, domain_status
+            kind, addon_type, addon_tier, checkout_group, domain_name, domain_type, domain_cost, domain_status
        FROM payments WHERE reference = ?1`
   ).bind(reference).first();
 }

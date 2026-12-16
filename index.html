@@ -203,7 +203,7 @@ svg{display:block}
 .step p{font-size:.9rem;color:var(--ink2)}
 
 /* ── Pricing ──────────────────────────────────────────────────────────── */
-.price-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:44px}
+.price-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:44px}
 @media(max-width:1000px){.price-grid{grid-template-columns:1fr 1fr}} @media(max-width:640px){.price-grid{grid-template-columns:1fr}}
 .price-card{border:1px solid var(--line);border-radius:var(--r);padding:28px 24px;background:var(--card)}
 .price-card.popular{border:2px solid var(--ink);position:relative}
@@ -273,7 +273,7 @@ footer{padding:56px 0 40px}
   <div class="wrap">
     <span class="eyebrow"><span class="pulse"></span>Live in seconds — not a mockup</span>
     <h1>websites.co.zw — Get your business online <span class="g">today.</span></h1>
-    <p class="lead">websites.co.zw is a website builder and hosting platform for Zimbabwean businesses, operated by Yasibo Media (PBC). Create, edit, publish and manage a business website without coding. Explore the platform and preview a website without signing in.</p>
+    <p class="lead">websites.co.zw is a website builder and hosting platform for Zimbabwean businesses, operated by Yasibo Media (PBC). Create, edit, publish and manage a business website without coding. Preview without signing in. Try it free for 14 days, then pay US$30/year including a .co.zw domain.</p>
     <p style="margin:12px auto 20px;text-align:center;max-width:75ch;color:var(--ink2);font-size:.95rem">Google sign-in is optional and is used only to identify you, securely access your account and link your existing websites. <a href="https://www.websites.co.zw/privacy/">Privacy Policy</a> · <a href="/terms/">Terms of Service</a> · <a href="#about-platform">About websites.co.zw</a></p>
 
     <div class="builder" id="builder">
@@ -418,7 +418,7 @@ footer{padding:56px 0 40px}
   <div class="wrap">
     <h2>Your business deserves to be found.</h2>
     <p>Join the businesses getting online with websites — affordable, simple, and proudly Zimbabwean.</p>
-    <a class="btn btn-primary" href="#start" style="background:#fff;color:var(--ink);margin-top:20px">Build my site — from $30/yr</a>
+    <a class="btn btn-primary" href="#start" style="background:#fff;color:var(--ink);margin-top:20px">Build my site — US$30/year</a>
   </div>
 </section>
 
@@ -1039,7 +1039,7 @@ DOM.trustBar.innerHTML = [
 // ── Feature strip ───────────────────────────────────────────────────────
 DOM.featureGrid.innerHTML = [
   ['zap', 'Live in minutes', 'Choose a template, swap in your content, publish instantly.'],
-  ['globe', 'Free .co.zw domain', 'Your own address included — or add a .com for $50/yr.'],
+  ['globe', 'Free .co.zw domain', 'Your .co.zw address is included in the US$30 annual website price.'],
   ['pencil', 'Edit it yourself', 'Change text, colours, images and logo anytime.'],
   ['message', 'WhatsApp ready', 'Every site ships with a WhatsApp enquiry button for your customers.'],
 ].map(([ic, title, body]) => `
@@ -1077,18 +1077,13 @@ DOM.priceGrid.innerHTML = `
   </div>
   <div class="price-card">
     <h3>Website</h3>
-    <div class="price">$30 <span>/yr</span></div>
-    <ul>${priceList(['Free .co.zw domain', 'WhatsApp integration', 'Self-edit'])}</ul>
+    <div class="price">US$30 <span>/yr</span></div>
+    <ul>${priceList(['.co.zw domain and hosting', 'WhatsApp enquiries', 'Edit your site anytime'])}</ul>
+    <p style="font-size:.9rem;margin-bottom:16px">Optional .com upgrade · +US$20/year</p>
     <a href="/?intent=domain#start" class="btn btn-ghost" style="width:100%">Start</a>
   </div>
   <div class="price-card">
-    <h3>Website + .com</h3>
-    <div class="price">$50 <span>/yr</span></div>
-    <ul>${priceList(['Everything in Website', 'Your own .com', 'Priority support'])}</ul>
-    <a href="/?intent=domain#start" class="btn btn-ghost" style="width:100%">Get .com</a>
-  </div>
-  <div class="price-card">
-    <h3>Store Payments</h3>
+    <h3>Store Payments add-on</h3>
     <div class="price">$20 <span>/mo</span></div>
     <ul>${priceList(['EcoCash checkout on supported templates', 'Requires your own Paynow account', 'WhatsApp catalogue available separately'])}</ul>
     <a href="/?intent=store#start" class="btn btn-ghost" style="width:100%">Add store</a>
