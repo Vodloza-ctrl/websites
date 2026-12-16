@@ -39,6 +39,14 @@ Open the gateway at /webhooks/whatsapp/inbox on api.websites.co.zw. Use the D1 C
 
 Customers can request HUMAN, resume with BOT, opt out with STOP and restart with START. Automatic sends only respond to new incoming messages. Staff can reply after taking over an existing conversation until 23 hours and 45 minutes after the last inbound message. Only pair authorised staff.
 
+## Private demo enquiries and support
+
+The site renderer routes the private demo button to the verified assistant. A customer must send the WhatsApp draft before the gateway can respond. This message cannot establish ownership. The assistant offers pricing, a go-live conversation and direct support. It cannot publish a site. The preview credential stays on the renderer.
+
+Customers can type LENNI or HUMAN. The staff inbox shows the request, business, category and WZ reference. Use search to locate the reference, review the conversation and reply from the business number within the messaging window. Use **Resolve and resume AI** when finished. Customers can also send BOT. STOP still opts out.
+
+**Message Lenni** opens a separate WhatsApp draft addressed to the existing outreach line. The customer must send it. Only the validated business name, a predefined topic and the reference are included. Direct replies stay in the separate chat. Monitor the staff inbox as well, since a customer may choose to stay in the original thread. Resolve the corresponding request there after helping on the direct line. No private history or attachments are forwarded automatically.
+
 ## Release checks
 
 Run `npm install --no-save --package-lock=false miniflare@4.20260730.0` and `node test.mjs` here using Node 24. Tests run local D1, synthetic signed events, mocked Meta, AI fixtures and recovery. No credentials required.

@@ -47,12 +47,12 @@ export async function drain(e,phone){
    if(time()-m.ts>900 || (m.source==='staff' && chat.last_in<=time()-85500)){
     await sql(e,"UPDATE turns SET status='expired',finish=unixepoch() WHERE seq=?",m.seq).run();continue;
    }
-   const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' ORDER BY seq DESC LIMIT 4",phone).all();
+   const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept') ORDER BY seq DESC LIMIT 4",phone).all();
    let response;
    if(m.source==='staff')response={output:chat.state==='human'?m.output:'',model:'staff'};
    else {
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
-    response=limited.n>15 && !/^(stop|human|unsubscribe|agent|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
+    response=limited.n>15 && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
    const {output,model}=response;
    const status=output?'sending':'silent';

@@ -141,7 +141,55 @@ function gather(brief,text,stage){
    brief.offer=list;
 }
 
-export async function respond(env,chat,m,history) {
+// Private demos are enquiries. Text sent via wa.me never proves ownership.
+const conceptMessage=/^Hi, I viewed the website concept you prepared for (.{1,240}) and I['’]d like to discuss making it official[.! ]*$/iu;
+const directRequest=/^(?:support(?: please)?|help from the team|team|consultant|live chat|talk to lenni|lenni|owner|manager|go live)[?!. ]*$|\b(human|customer service|customer support|(?:need|want|contact|get|reach) (?:technical )?support|(?:talk|speak) (?:with|to) (?:support|a consultant|an advisor)|(?<!estate |travel |insurance |property )agent|person|staff|someone|representative|(?:talk|speak) to (?:the |your )?team|complaint|refund|munhu|umuntu|mushandi|isisebenzi|(?:speak to|talk to|contact|reach|chat with|message|ask|connect me (?:to|with)) (?:the |your )?(?:owner|manager|lenni)|(?:hi|hello|please|hey) lenni)\b|^lenni\b/i;
+const urgentIssue=/\b(?:payment (?:failed|missing|not (?:showing|reflecting|received)|issue|problem)|(?:already )?paid (?:but|and|twice)|(?:my )?(?:web)?site (?:is |has gone )?(?:down|offline|broken|not (?:working|loading))|(?:locked out|can['’]?t|cannot|unable to) (?:log ?in|sign ?in|access my (?:site|account))|charged twice|still (?:not working|waiting)|unresolved)\b/i;
+export function needsPerson(text){
+ return directRequest.test(text)||urgentIssue.test(text);
+}
+function topicOf(text,concept){
+ if(/\b(?:paid|pay|payment|receipt|charged|refund|billing|invoice|ecocash)\b/i.test(text))return 'Payment support';
+ if(/\b(?:log ?in|sign ?in|account|locked out|password|access)\b/i.test(text))return 'Account access';
+ if(/\b(?:down|offline|broken|not working|not loading|domain)\b/i.test(text))return 'Website issue';
+ if(/\b(?:publish|go live|ready|activate|make it official|launch)\b/i.test(text))return 'Going live';
+ if(/\b(?:change|changes|edit|update|logo|photo|photos|colours?|design)\b/i.test(text))return 'Design changes';
+ if(/\b(?:price|cost|quote|pricing)\b/i.test(text))return 'Pricing';
+ return concept?'Private demo':'Website support';
+}
+function handoff(chat,text,history,tr){
+ const onHold=chat.state==='human';
+ const b=chat.brief;
+ if(!onHold||!b.ref){
+  b.ref='WZ-'+crypto.randomUUID().slice(0,8).toUpperCase();
+  let topic=topicOf(text,b.concept);
+  if(topic==='Website support'&&/^(?:lenni|support|human|team|staff|agent|talk to lenni)[!. ]*$/i.test(text)&&history.at(-1)?.input)topic=topicOf(history.at(-1).input,false);
+  b.topic=topic;
+ }
+ chat.state='human';chat.step='';
+ // Only a validated display name, a fixed topic and a random reference can
+ // enter the editable draft. Never copy free-form complaints or private URLs.
+ const name=safeName(chat.brand||'');
+ const draft='Hi Lenni, I need help with '+b.topic.toLowerCase()+(name?' for '+name:'')+'. Ref '+b.ref+'.';
+ const url='https://wa.me/263716173131?text='+encodeURIComponent(draft);
+ const body=tr('To reach Lenni directly, open the link below and press Send. You can add a short description before sending. Leave out passwords, codes and payment details.\n\nYour request is also in the team inbox ('+b.ref+'). I’ve paused automatic replies here. Send BOT to resume.',
+ 'Ndambomisa mhinduro dzeAI. Chikumbiro chenyu chiri mubhokisi redu ('+b.ref+'). Nyorerai pano kana kudzvanya Message Lenni mozotumira meseji yacho. Musatumira mapassword, makodhi kana ruzivo rwekubhadhara. Tumirai BOT kudzoka.',
+ 'Ngimise izimpendulo ze-AI. Isicelo senu sisebhokisini lethu ('+b.ref+'). Bhalani lapha kumbe licindezele uMessage Lenni bese lithumela umlayezo. Lingathumeli amaphasiwedi, amakhodi loba imininingwane yokubhadala. Thumelani BOT ukuqala futhi.');
+ return {chat,model:'handoff',output:body+'\n'+url,contact:{body:body.replace('open the link below','tap Message Lenni'),url}};
+}
+function conceptMenu(chat,tr,pricing=false){
+ const name=chat.brand?' for '+chat.brand:'';
+ const welcome=tr('Thanks for viewing the private website demo'+name+'. I’m the Websites Zimbabwe assistant. What would you like to change, or are you ready to go live?',
+  'Maita basa nekuona demo rewebsite. Munoda kuchinja chii kana kuti magadzirira kuti website ibude?',
+  'Siyabonga ngokubona idemo yewebhusayithi. Lifuna ukutshintsha ini kumbe selilungele ukuyethula?');
+ const price=tr('Our standard .co.zw websites start at US$30 a year. Lenni can confirm the price for this particular design before you commit.',
+  'Mawebsite e.co.zw anotangira paUS$30 pagore. Lenni anogona kusimbisa mutengo wedhizaini iyi.',
+  'Amawebhusayithi e.co.zw aqala ku-US$30 ngomnyaka. ULenni angaqinisekisa intengo yedizayini le.');
+ const body=(pricing?price:welcome)+' '+tr('Reply LENNI for personal help.','Tumirai LENNI kuti mutaure naye.','Thumelani LENNI ukukhuluma laye.');
+ return {chat,model:'concept',output:body,choices:pricing?['Go live','Talk to Lenni']:['Prices','Go live','Talk to Lenni']};
+}
+
+export async function respond(env,chat,m,history=[]) {
  loadBrief(chat);
  const text=m.input.trim();
  chat.lang=language(text,chat.lang);
@@ -152,15 +200,30 @@ export async function respond(env,chat,m,history) {
   return say(tr('Automatic replies are off. Send START to resume.','Mhinduro dzamiswa. Tumirai START kuti mutangezve.','Izimpendulo zimisiwe. Thumelani START ukuqala futhi.'));
  }
  if(chat.state!=='bot'){
+  if(chat.state==='human'&&/^(?:lenni|talk to lenni)[!. ]*$/i.test(text))return handoff(chat,text,history,tr);
   if(!/^(start|resume|bot)[.! ]*$/i.test(text))return say('');
   chat.state='bot';chat.step='';
+  delete chat.brief.ref;delete chat.brief.topic;delete chat.brief.concept;
   return say(tr('I’m back. Would you like prices or a demo?','Ndadzoka. Munoda mitengo here kana demo?','Sengibuyile. Lifuna intengo kumbe idemo?'));
  }
- if(/^(?:support|help from the team|team|consultant|live chat)[!. ]*$/i.test(text)||/\b(human|customer service|(?:talk|speak) (?:with|to) (?:support|a consultant|an advisor)|(?<!estate |travel |insurance |property )agent|person|staff|someone|representative|talk to (?:the |your )?team|speak to (?:the |your )?team|complaint|refund|munhu|umuntu|mushandi|isisebenzi)\b/i.test(text)){
-  chat.state='human';chat.step='';
-  return say(tr('I’ve queued your request for the team and paused automatic replies. Leave your question here without passwords or payment details. Send BOT to resume.',
-   'Ndaisa chikumbiro chenyu kumushandi. Siyai mubvunzo pano. Musatumira mapassword kana ruzivo rwekubhadhara. Tumirai BOT kudzoka.',
-   'Isicelo senu sesikuluhlu lwezisebenzi. Tshiyani umbuzo lapha. Lingathumeli amaphasiwedi. Thumelani BOT ukubuyela.'));
+ const concept=text.match(conceptMessage);
+ if(concept){
+  chat.brand=concept[1]==='my business'?'':safeName(concept[1].trim());
+  chat.category='';chat.step='concept';chat.brief={concept:true};
+  return conceptMenu(chat,tr);
+ }
+ if(needsPerson(text))return handoff(chat,text,history,tr);
+ if(chat.step==='concept'&&m.kind==='text'){
+  if(/^(?:start over|reset|different business|another business|bot|menu|start|demo\s*:.*|preview\s*:.*)[!. ]*$/i.test(text)){
+   chat.brief={};chat.brand='';chat.step='';chat.category='';
+  }else if(/\b(?:prices?|pricing|cost|how much|marii|malini)\b/i.test(text)){
+   return conceptMenu(chat,tr,true);
+  }else if(/^(?:hello|hi|hey|help|options|mhoro|sawubona)[!. ]*$/i.test(text)){
+   return conceptMenu(chat,tr);
+  }else{
+   // The existing private design needs a person for changes or activation.
+   return handoff(chat,text,history,tr);
+  }
  }
  if(m.kind!=='text')return say(tr('Please describe what you need in text. Send HUMAN for the team.','Nyorerai zvamunoda. Tumirai HUMAN kuti mubatsirwe nemushandi.','Bhalani elikufunayo. Thumelani HUMAN ukuze lithole uncedo.'));
  const price=()=>{

@@ -1,7 +1,7 @@
 import {capture} from './capture.mjs';
 import {salon} from './salon.mjs';
 import {origin,path,meta} from './meta.mjs';
-import {catalog,preview,loadBrief,respond} from './sales.mjs';
+import {catalog,preview,loadBrief,respond,needsPerson} from './sales.mjs';
 import {thumbnail} from './thumbnail.mjs';
 
 const prefix=path+'/demo/';
@@ -172,9 +172,12 @@ export async function prepare(e,c,m,history){
   await clear(e,c.phone,m.seq);delete c.brief.photos;
   return reply(c.state==='bot'?lang(c,'Your photos have been removed from the demos and pending list. Previously saved copies are outside this chat.','Mapikicha abviswa.','Imifanekiso isisusiwe.'):'');
  }
+ if(c.state==='bot'&&c.step==='concept'&&m.kind!=='text'){
+  return reply(lang(c,'For a private demo, describe the change here or reply LENNI to share files directly with Lenni.','Tumirai LENNI kuti mutaure naye.','Thumelani LENNI ukukhuluma laye.'));
+ }
  if(c.state==='bot'&&m.kind!=='text')return notice(e,c,m);
- if(c.state==='bot'&&use.test(m.input))return include(e,c,m);
- if(c.state==='bot'&&m.kind==='text'){
+ if(c.state==='bot'&&c.step!=='concept'&&use.test(m.input))return include(e,c,m);
+ if(c.state==='bot'&&c.step!=='concept'&&m.kind==='text'&&!needsPerson(m.input)&&!/^Hi, I viewed the website concept /i.test(m.input)){
   const accent=m.input.match(/^brand(?: colou?r)?\s+(#[a-f0-9]{6})$/i);
   if(accent){
    c.brief.accent=accent[1];
@@ -354,10 +357,18 @@ export async function serveDemo(e,request,url,ctx){
 export async function deliver(e,phone,r){
  const base={messaging_product:'whatsapp',to:phone};
  const send=message=>meta(e,e.PHONE_ID+'/messages',{...base,...message});
- if(r.card){
-  const {url,message,button}=r.card;
-  const response=await send({type:'interactive',interactive:{type:'cta_url',header:{type:'image',image:{link:url+'/cover.jpg'}},
-    body:{text:message},action:{name:'cta_url',parameters:{display_text:button,url}}}});
+ if(r.card||r.contact||r.choices){
+  let interactive;
+  if(r.choices){
+   interactive={type:'button',body:{text:r.output},action:{buttons:r.choices.map(title=>({
+    type:'reply',reply:{id:'demo_'+title.toLowerCase().replaceAll(' ','_'),title}
+   }))}};
+  }else{
+   const {url,message,button}=r.card||{url:r.contact.url,message:r.contact.body,button:'Message Lenni'};
+   interactive={type:'cta_url',body:{text:message},action:{name:'cta_url',parameters:{display_text:button,url}}};
+   if(r.card)interactive.header={type:'image',image:{link:url+'/cover.jpg'}};
+  }
+  const response=await send({type:'interactive',interactive});
   // Retry as text only after a definitive format/media rejection, never an ambiguous send.
   if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;
  }
