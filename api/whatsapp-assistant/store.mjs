@@ -21,7 +21,7 @@ export async function ingest(e,ctx,data){
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
    const body=m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
    const kind=body?'text':m.type==='image'?'image':'media';
-   const input=body?redact(String(body).trim()):kind==='image'?'[photo]':'[media]';
+   const input=body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,kind));
    const attach=mediaRow(e,m);
@@ -90,6 +90,7 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped'"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
   sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),

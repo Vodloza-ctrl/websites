@@ -165,9 +165,62 @@ function card(c,id,message){
  const url=urlFor(id);
  return {output:message+'\n'+url,model:'card',card:{url,message,button:lang(c,'View website','Onai website','Bona iwebhusayithi')}};
 }
+// A shareable demo is never a claim credential. Mint a short-lived, private
+// capability only for the signed sender. Persist its digest, never its value.
+async function transferKey(secret){
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(secret));
+ return 'trial:'+Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function trial(e,c,requested){
+ if(!requested&&c.category&&c.brand&&await sql(e,"SELECT 1 FROM wa_media WHERE phone=? AND state LIKE 'pending%' AND ts>unixepoch()-86400",c.phone).first())return reply('You have photos waiting for approval. Reply USE PHOTOS to include them before continuing, or DELETE PHOTOS to remove your demo photos.');
+ const demo=requested?await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND id=?",c.phone,requested).first():
+  await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND brand=? AND template=? ORDER BY rowid DESC LIMIT 1",c.phone,c.brand,c.category).first();
+ if(!demo&&!requested&&!c.brief.concept&&!c.brand)return null;
+ if(!demo&&requested||demo&&demo.expires<=Date.now()/1000)return reply('This demo is unavailable for this WhatsApp number or has expired. Ask for a fresh demo here.');
+ if(!demo&&(!c.brand||!c.brief.concept&&!c.category))return null;
+ const same=!demo||demo.brand===c.brand&&demo.template===c.category;
+ const brief=same?c.brief:{};
+ const secret=uuid(),key=await transferKey(secret);
+ const data={phone:c.phone,id:demo?.id||'',brand:demo?.brand||c.brand,template:demo?.template||c.category,
+  concept:!!brief.concept,expires:Math.min(demo?.expires||Infinity,Math.floor(Date.now()/1000)+1800),
+  items:brief.items||[],itemType:brief.itemType||'',offer:brief.offer||'',hours:brief.hours||'',city:brief.city||'',channel:brief.channel||'',accent:brief.accent||''};
+ await sql(e,'INSERT INTO control(key,value) VALUES(?,?)',key,JSON.stringify(data)).run();
+ const body='Continue with '+data.brand+'. Verify your email to save your draft. Your private link lasts up to 30 minutes. Please don’t forward it. Review your details before publishing.\n\n.co.zw US$30/year • .com US$50/year';
+ return {output:body,model:'trial',contact:{button:'Keep my design',body,url:'https://www.websites.co.zw/continue/#'+secret}};
+}
+// Only the account Worker can call this via its service binding.
+export async function transfer(req,e){
+ const {secret,index}=await req.json();
+ if(!/^[a-f0-9]{32}$/.test(secret))return unavailable();
+ const key=await transferKey(secret);
+ const row=await sql(e,'SELECT value FROM control WHERE key=?',key).first();
+ if(!row)return unavailable();
+ const info=JSON.parse(row.value);
+ if(info.expires<=Date.now()/1000)return unavailable();
+ const d=info.id?await readDemo(e,info.id):null;
+ if(info.id&&!d)return unavailable();
+ if(index===undefined)return Response.json({...info,...d,accent:d?.accent||info.accent,expires:info.expires},{headers});
+ if(!d||!Number.isInteger(index)||index<0||index>=d.n)return unavailable();
+ const image=await e.PHOTOS.get('photos/'+info.id+'/'+index);
+ if(!image)return unavailable();
+ return new Response(image.body,{headers:{...headers,'Content-Type':image.httpMetadata.contentType}});
+}
+
 export async function prepare(e,c,m,history){
  loadBrief(c);
  const oldBrand=c.brand,oldCategory=c.category;
+ const list=m.input.match(/^(products|services):\s*([\s\S]+)$/i);
+ if(list&&c.state==='bot'&&c.brand&&c.category){
+  const items=list[2].split(/[,;\n]/).map(part=>{
+   const match=part.trim().match(/^([\p{L}0-9 &'’.-]{1,60}?)(?:\s+(?:US)?\$(\d{1,4}(?:\.\d\d?)?))?$/iu);
+   return match&&{name:match[1].trim(),price:match[2]||''};
+  });
+  if(items.length>6||items.some(x=>!x?.name))return reply('List up to six items separated by commas. Example: Products: T-shirts $12, Shoes $25');
+  c.brief.items=items;c.brief.itemType=list[1].toLowerCase();c.brief.offer=items.map(i=>i.name).join(', ');
+  return reply('Saved for your draft. '+items.map(i=>i.name+(i.price?' $'+i.price:'')).join(', ')+'. Send GO LIVE to continue.');
+ }
+ const request=m.input.match(/^GO LIVE ([a-f0-9]{32})$/i);
+ if(request&&c.state==='bot')return trial(e,c,request[1].toLowerCase());
  if(m.kind==='text'&&forget.test(m.input)){
   await clear(e,c.phone,m.seq);delete c.brief.photos;
   return reply(c.state==='bot'?lang(c,'Your photos have been removed from the demos and pending list. Previously saved copies are outside this chat.','Mapikicha abviswa.','Imifanekiso isisusiwe.'):'');
@@ -194,6 +247,11 @@ export async function prepare(e,c,m,history){
  const r=await respond(e,c,m,history);
  if(c.state!=='bot'||oldBrand&&c.brand!==oldBrand||oldCategory&&c.category!==oldCategory||/^(start over|reset|different business|another business)[.! ]*$/i.test(m.input)){
   await clear(e,c.phone,m.seq,c.state==='stopped');
+ }
+ if(c.state==='stopped')await sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phone') END=?",c.phone).run();
+ if(c.state==='bot'&&(r.model==='signup'||r.output.includes('https://www.websites.co.zw/?intent=trial'))){
+  const saved=await trial(e,c);
+  if(saved)return saved;
  }
  if(!r.output||c.state!=='bot'||!c.category)return r;
  const raw=preview(c.category,c.brand);
@@ -333,7 +391,7 @@ export async function serveDemo(e,request,url,ctx){
   const click=part==='start'?1:0;
   ctx.waitUntil(sql(e,"INSERT INTO wa_demo_metrics VALUES(date('now'),?,?,?,?) ON CONFLICT(day,template,photos) DO UPDATE SET opens=opens+excluded.opens,trial_clicks=trial_clicks+excluded.trial_clicks",d.template,d.n?1:0,1-click,click).run().catch(()=>{}));
  }
- if(part==='start')return new Response(null,{status:302,headers:{...headers,Location:'https://www.websites.co.zw/?intent=trial&template='+d.template+'#start'}});
+ if(part==='start')return new Response(null,{status:302,headers:{...headers,Location:'https://wa.me/'+e.TARGET_NUMBER+'?text=GO%20LIVE%20'+id}});
  if(part&&part!=='site'){
   if(+part>=d.n)return unavailable();
   const stored=await e.PHOTOS.get('photos/'+id+'/'+part);
@@ -372,5 +430,5 @@ export async function deliver(e,phone,r){
   // Retry as text only after a definitive format/media rejection, never an ambiguous send.
   if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;
  }
- return send({type:'text',text:{body:r.card?r.card.url+'\n\n'+r.card.message:r.output,preview_url:!!r.card}});
+ return send({type:'text',text:{body:r.card?r.card.url+'\n\n'+r.card.message:r.model==='trial'?r.output+'\n'+r.contact.url:r.output,preview_url:!!r.card}});
 }
