@@ -17,7 +17,7 @@ export async function ingest(e,ctx,data){
   if(!enabled)continue;
   for(const m of (Array.isArray(v.messages)?v.messages:[])){
    if(!/^[1-9]\d{7,14}$/.test(m?.from)||!/^wamid\.[\w+/=-]{5,480}$/.test(m?.id)||!/^\d{10}$/.test(m.timestamp)
-     ||time()-Number(m.timestamp)>900||Number(m.timestamp)>time()+120||['system','unsupported','reaction'].includes(m.type))continue;
+     ||Number(m.timestamp)<(e.SINCE||0)||time()-Number(m.timestamp)>900||Number(m.timestamp)>time()+120||['system','unsupported','reaction'].includes(m.type))continue;
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
    const body=m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
    const kind=body?'text':'media';
@@ -99,4 +99,5 @@ export async function recover(e,cleanup){
  for(const {phone} of rows.results)await drain(e,phone);
  if(await sql(e,"SELECT 1 FROM turns WHERE status IN ('queued','sending') LIMIT 1").first())await schedule(e,true);
 }
+
 

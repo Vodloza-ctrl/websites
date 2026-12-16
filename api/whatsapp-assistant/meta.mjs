@@ -34,9 +34,6 @@ export async function probe(e) {
       status.subscription=wa?{active:wa.active,host:new URL(wa.callback_url).hostname,exact:wa.callback_url===origin+path,messages:wa.fields?.some(x=>x.name==='messages'||x==='messages')}:null;
     }
   }
-  if(target?.phone?.id===e.LOOKUP_ID && status.link===true && status.subscription?.exact && status.subscription?.messages && status.subscription?.active && target.phone.status==='CONNECTED' && target.phone.code_verification_status==='VERIFIED' && target.phone.platform_type==='CLOUD_API'){
-    await db.prepare("INSERT OR REPLACE INTO control VALUES ('matched_phone',?)").bind(JSON.stringify({id:target.phone.id,number:e.TARGET_NUMBER})).run();
-  }
  } catch {status.network='unconfirmed'}
  try {
   const r=await e.AI.run(model,{messages:[{role:'user',content:'Say hello in one word.'}],max_tokens:12});
@@ -55,10 +52,10 @@ export async function discover(e,status) {
   'me?fields=id,name','me/permissions',e.WABA_ID+'?fields=id,name',
   e.LOOKUP_ID+'?fields=id,display_phone_number',e.WABA_ID+'/phone_numbers'
  ].map(path=>meta(e,path)));
- status.user=who.error?who:{expectedId:who.id===e.SYSTEM_USER_ID,expectedName:who.name==='WebsitesZimbabweAutomation'};
+ status.user=who.error?who:{systemId:who.id,expectedId:who.id===e.SYSTEM_USER_ID,expectedName:who.name==='WebsitesZimbabweAutomation'};
  status.scopes=scopes.error?scopes:scopes.data?.filter(x=>/^(whatsapp_business_management|whatsapp_business_messaging|business_management)$/.test(x.permission));
  status.account=account.error?account:{name:account.name};
- status.directory=list.error?list:{match:list.data?.some(p=>p.id===e.LOOKUP_ID && digits(p.display_phone_number)===e.TARGET_NUMBER),more:!!list.paging?.next};
+ status.directory=list.error?list:{count:list.data?.length,match:list.data?.some(p=>p.id===e.LOOKUP_ID && digits(p.display_phone_number)===e.TARGET_NUMBER),more:!!list.paging?.next};
  if(basic.error){status.basic=basic;return null}
  if(basic.id!==e.LOOKUP_ID||digits(basic.display_phone_number)!==e.TARGET_NUMBER){status.basic='number mismatch';return null}
  status.basic='exact';
@@ -95,7 +92,7 @@ export async function candidateProbe(env){
    const info=await discover(e,report);
    if(info?.phone){
     const p=info.phone;
-    report.phone={status:p.status,verification:p.code_verification_status,platform:p.platform_type,quality:p.quality_rating,send:p.health_status?.can_send_message,
+    report.phone={id:p.id,status:p.status,verification:p.code_verification_status,platform:p.platform_type,quality:p.quality_rating,send:p.health_status?.can_send_message,
      entities:p.health_status?.entities?.map(x=>({type:x.entity_type,send:x.can_send_message,codes:(x.errors||[]).map(y=>y.error_code)}))};
    }
    const links=await meta(e,e.WABA_ID+'/subscribed_apps');
@@ -104,6 +101,7 @@ export async function candidateProbe(env){
     const rows=links.data||[];
     const current=rows.find(r=>(r.whatsapp_business_api_data?.id||r.id)===app.id);
     report.linked=!!current;
+    report.routed=current?.override_callback_uri===origin+path+'/websites';
     report.otherApps=rows.filter(r=>r!==current).length;
     report.override=current?.override_callback_uri?new URL(current.override_callback_uri).hostname:null;
    }
@@ -119,3 +117,41 @@ export async function candidateProbe(env){
  }catch{report.incomplete=true}
  await db.prepare("UPDATE control SET value=? WHERE key='candidate_probe'").bind(JSON.stringify(report)).run();
 }
+
+export function eligible(e,r) {
+ return r.appId===e.META_TARGET_APP && r.hasMatchingSecret && r.sameApp===false &&
+  r.user?.expectedName && r.phone?.id===e.LOOKUP_ID && r.phone.status==='CONNECTED' &&
+  r.phone.verification==='VERIFIED' && r.phone.platform==='CLOUD_API' &&
+  r.phone.send!=='BLOCKED' && r.directory?.match && r.directory.count===1 && !r.directory.more &&
+  r.basic==='exact' && r.linked && r.otherApps===0 && !r.override && r.callback?.active &&
+  r.callback.messages && r.callback.host==='yasibo.app.n8n.cloud' &&
+  ['whatsapp_business_management','whatsapp_business_messaging'].every(p=>r.scopes?.some(x=>x.permission===p&&x.status==='granted'));
+}
+// Only a short-lived, single-use D1 operator command can initiate this change.
+// The app's default URL and workflow are untouched. No HTTP input supplies any parameter.
+export async function switchRoute(e){
+ const db=e.DB;
+ const job=await db.prepare("DELETE FROM control WHERE key='cutover_once' RETURNING value").first();
+ if(!job)return;
+ const mark=v=>db.prepare("INSERT OR REPLACE INTO control VALUES('cutover_result',?)").bind(JSON.stringify(v)).run();
+ const op=JSON.parse(job.value);
+ const ttl=op.deadline-Date.now()/1000;
+ if(!(ttl>0&&ttl<=300)||op.phone!==e.LOOKUP_ID||op.app!==e.META_TARGET_APP||op.account!==e.WABA_ID)return mark('expired or different target');
+ await db.prepare("INSERT OR REPLACE INTO control VALUES('candidate_probe','pending')").run();
+ await candidateProbe(e);
+ const r=JSON.parse((await db.prepare("SELECT value FROM control WHERE key='candidate_probe'").first()).value);
+ if(!eligible(e,r)||!e.WHATSAPP_VERIFY_TOKEN||e.WHATSAPP_VERIFY_TOKEN.length<32)return mark('blocked by preflight');
+ const matched={number:e.TARGET_NUMBER,id:e.LOOKUP_ID,app:e.META_TARGET_APP,account:e.WABA_ID,since:Math.floor(Date.now()/1000)};
+ await db.prepare("INSERT OR REPLACE INTO control VALUES('matched_phone',?)").bind(JSON.stringify(matched)).run();
+ await mark('requesting');
+ let result;
+ try{
+  result=await meta(e,e.WABA_ID+'/subscribed_apps',{override_callback_uri:origin+path+'/websites',verify_token:e.WHATSAPP_VERIFY_TOKEN},e.WHATSAPP_CANDIDATE_TOKEN.trim());
+ }catch{return mark('check status before retrying')}
+ if(!result.success)return mark({error:result.error,sub:result.sub});
+ await db.batch([db.prepare("UPDATE control SET value='inbound' WHERE key='mode' AND value='off'"),
+  db.prepare("INSERT OR REPLACE INTO control VALUES('cutover_result','success')"),
+  db.prepare("INSERT OR REPLACE INTO control VALUES('candidate_probe','pending')")]);
+ await candidateProbe(e);
+}
+

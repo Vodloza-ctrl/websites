@@ -1,4 +1,4 @@
-import {origin,path,probe,candidateProbe} from './meta.mjs';
+import {origin,path,probe,candidateProbe,switchRoute} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover} from './store.mjs';
 import {staff,inbox} from './staff.mjs';
@@ -8,11 +8,14 @@ const plain=(s,status=200)=>new Response(s,{status,headers:{'Cache-Control':'no-
 async function routed(e){
  const conf=await sql(e,"SELECT value FROM control WHERE key='matched_phone'").first();
  const parsed=JSON.parse(conf?.value||'{}');
- const allowed=parsed.number===e.TARGET_NUMBER && /^\d+$/.test(parsed.id);
- return {...e,PHONE_ID:allowed?parsed.id:''};
+ const allowed=parsed.number===e.TARGET_NUMBER && parsed.id===e.LOOKUP_ID && parsed.app===e.META_TARGET_APP &&
+  parsed.account===e.WABA_ID && !!e.META_CANDIDATE_APP_SECRET && !!e.WHATSAPP_CANDIDATE_TOKEN;
+ return {...e,META_APP_SECRET:e.META_CANDIDATE_APP_SECRET?.trim(),WHATSAPP_ACCESS_TOKEN:e.WHATSAPP_CANDIDATE_TOKEN?.trim(),
+  PHONE_ID:allowed?parsed.id:'',SINCE:parsed.since||0};
 }
 async function check(e){
  await Promise.all([probe(e),candidateProbe(e)]);
+ await switchRoute(e);
  const test=await sql(e,"UPDATE control SET value='running' WHERE key='test' AND value='pending' RETURNING key").first();
  if(test){
   const results=[];
@@ -27,11 +30,12 @@ export default {
  async fetch(req,e,ctx){
   const url=new URL(req.url);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);
-  if(url.pathname===path){
+  if(url.pathname===path || url.pathname===path+'/websites'){
    if(req.method==='GET')return checkChallenge(url.searchParams,e.WHATSAPP_VERIFY_TOKEN);
    if(req.method==='POST'){
     const active=await routed(e);
-    if(!active.PHONE_ID && !active.TARGET_NUMBER)return plain('',503);
+    if(url.pathname===path)return receive(req,{...e,LEGACY_ONLY:true},ctx);
+    if(!active.PHONE_ID)return plain('',503);
     return receive(req,active,ctx);
    }
    return plain('',405);
@@ -47,6 +51,7 @@ export default {
  },
  async queue(batch,e){await recover(await routed(e),batch.messages.some(m=>m.body==='cleanup'))}
 }
+
 
 
 

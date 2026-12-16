@@ -24,10 +24,10 @@ new Function(html.match(/<script [^>]+>([\s\S]*)<\/script>/)[1]);
 console.log('Templates, languages, dashboard links, AI guard and inbox script passed');
 const secret='s'.repeat(40), sender='15550000001',pid='1234',url=origin+path,sent=[];
 const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],queueProducers:{RECOVERY:'recovery'},
- bindings:{TARGET_NUMBER:'15550000000',LOOKUP_ID:'1111',WHATSAPP_ACCESS_TOKEN:'mock',WHATSAPP_VERIFY_TOKEN:secret,META_APP_SECRET:secret,WHATSAPP_REGISTRATION_PIN:'000000'},
+ bindings:{TARGET_NUMBER:'15550000000',LOOKUP_ID:pid,WABA_ID:'account',META_TARGET_APP:'new',WHATSAPP_CANDIDATE_TOKEN:'target',META_CANDIDATE_APP_SECRET:secret,WHATSAPP_ACCESS_TOKEN:'mock',WHATSAPP_VERIFY_TOKEN:secret,META_APP_SECRET:'old',WHATSAPP_REGISTRATION_PIN:'000000'},
  outboundService:async req=>{
   assert.equal(req.url,'https://graph.facebook.com/v24.0/'+pid+'/messages');
-  const v=await req.json();sent.push(v);
+  assert.equal(req.headers.get('Authorization'),'Bearer target');const v=await req.json();sent.push(v);
   if(v.to==='15550000004')return Response.json({error:{code:190}},{status:403});
   return Response.json({messages:[{id:'wamid.reply'+sent.length}]});
  }});
@@ -35,14 +35,14 @@ try{
  const db=await mf.getD1Database('DB');
  for(const q of readFileSync('schema.sql','utf8').split(';'))if(q.trim())await db.prepare(q).run();
  assert.equal((await mf.dispatchFetch(url,{method:'POST',body:'{}'})).status,401);
- await db.prepare("INSERT INTO control VALUES('matched_phone',?)").bind(JSON.stringify({number:'15550000000',id:pid})).run();
+ await db.prepare("INSERT INTO control VALUES('matched_phone',?)").bind(JSON.stringify({number:'15550000000',id:pid,app:'new',account:'account',since:Math.floor(Date.now()/1000)-5})).run();
  const now=Math.floor(Date.now()/1000);
  const msg=(t,id=randomUUID(),from=sender,ts=now)=>({type:'text',from,timestamp:String(ts),id:'wamid.'+id,text:{body:t}});
  async function post(messages,options={}){
   const value={messaging_product:'whatsapp',metadata:{phone_number_id:options.pid||pid,display_phone_number:options.number},messages,statuses:options.statuses};
-  const body=JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',value}]}]});
-  const token=createHmac('sha256',options.bad?'wrong':secret).update(body).digest('hex');
-  return (await mf.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':'sha256='+token},body})).status;
+  const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:options.account||'account',changes:[{field:'messages',value}]}]});
+  const token=createHmac('sha256',options.bad?'old':secret).update(body).digest('hex');
+  return (await mf.dispatchFetch(options.legacy?url:url+'/websites',{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':'sha256='+token},body})).status;
  }
  async function wait(n){
   for(let i=0;i<100;i++){
@@ -58,6 +58,10 @@ try{
  await db.prepare("UPDATE control SET value='inbound' WHERE key='mode'").run();
  assert.equal(await post([initial],{bad:true}),401);assert.equal(await post([initial],{pid:'999'}),403);
  assert.equal(await post([msg('Hello',randomUUID(),sender,now-1000)]),200);
+ assert.equal(await post([initial],{account:'other'}),403);
+ assert.equal(await post([initial],{legacy:true,bad:true}),200);
+ assert.equal(await post([msg('Hi','tooearly',sender,now-40)]),200);
+ assert.equal(await db.prepare('SELECT count(*) FROM turns').first('count(*)'),0);
  const batch=[initial,msg('beauty salon'),msg('Demo: Bloom Studio')];
  await Promise.all([post(batch),post(batch)]);await wait(3);
  assert.ok(sent.every(x=>x.to===sender));
@@ -92,11 +96,7 @@ try{
  console.log('Queue recovery and cleanup passed');
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
- assert.equal(await post([msg('private')],{number:'19999999999',pid:'12345678'}),200);
- assert.equal(await post([msg('private')],{number:'15550000000',pid:'12345678',bad:true}),401);
- assert.equal(await db.prepare("SELECT value FROM control WHERE key='candidate'").first(),null);
- await db.prepare("INSERT INTO control VALUES('candidate','12345678')").run();
- assert.equal(await post([msg('private')],{number:'15550000000',pid:'12345678'}),200);
+ assert.equal(await post([msg('private')]),503);
  assert.equal(await db.prepare("SELECT * FROM turns WHERE input='private'").first(),null);
  assert.equal((await action('revoke')).status,200);assert.equal((await action('history')).status,401);
  console.log('Handoff, staff auth, session expiry gate, stop/start, provider failure passed');
@@ -144,4 +144,53 @@ try{
  assert.doesNotMatch(saved,/initial|secondary/);
  console.log('Separate diagnostic credentials and read-only requests passed');
 }finally{globalThis.fetch=original}
+
+
+import {eligible} from './meta.mjs';
+const expected={META_TARGET_APP:'example',LOOKUP_ID:'phone'};
+const ready={appId:'example',hasMatchingSecret:true,sameApp:false,user:{expectedName:true},phone:{id:'phone',status:'CONNECTED',verification:'VERIFIED',platform:'CLOUD_API',send:'LIMITED'},directory:{match:true,count:1,more:false},basic:'exact',linked:true,otherApps:0,override:null,callback:{active:true,messages:true,host:'yasibo.app.n8n.cloud'},scopes:['whatsapp_business_management','whatsapp_business_messaging'].map(permission=>({permission,status:'granted'}))};
+assert.equal(eligible(expected,ready),true);
+for(const diff of [{directory:{match:true,count:2}},{appId:'other'},{override:'other'},{otherApps:1},{scopes:[]},{callback:null},{phone:{...ready.phone,send:'BLOCKED'}}])assert.ok(!eligible(expected,{...ready,...diff}));
+console.log('Account-specific preflight passed');
+
+
+const targetID='212121212121',accountID='3434343434',appID='54545454',name='Test App';
+let override='',posts=0;
+const mf2=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],
+ bindings:{META_TARGET_APP:appID,WABA_ID:accountID,LOOKUP_ID:targetID,TARGET_NUMBER:'15550000000',WHATSAPP_CANDIDATE_TOKEN:'new',WHATSAPP_VERIFY_TOKEN:secret,META_CANDIDATE_APP_SECRET:'new_secret',WHATSAPP_ACCESS_TOKEN:'old'},
+ outboundService:async req=>{
+  const u=new URL(req.url),p=u.pathname.slice('/v24.0/'.length);
+  const number={id:targetID,display_phone_number:'+1 555 000 0000',status:'CONNECTED',code_verification_status:'VERIFIED',platform_type:'CLOUD_API',health_status:{can_send_message:'LIMITED',entities:[{entity_type:'WABA',id:accountID}]}};
+  if(req.method==='POST'){
+   assert.equal(req.headers.get('authorization'),'Bearer new');assert.equal(p,accountID+'/subscribed_apps');
+   const v=await req.json();
+   assert.equal(v.verify_token,secret);assert.equal(v.override_callback_uri,url+'/websites');
+   posts++;override=v.override_callback_uri;return Response.json({success:true});
+  }
+  const fixtures={
+   app:{id:req.headers.get('authorization')==='Bearer new'?appID:'123',name},
+   me:{name:'WebsitesZimbabweAutomation',id:'mock'},
+   'me/permissions':{data:ready.scopes},
+   [accountID]:{name:'Test'},
+   [targetID]:number,
+   [accountID+'/phone_numbers']:{data:[number]},
+   [accountID+'/subscribed_apps']:{data:[{whatsapp_business_api_data:{id:appID},override_callback_uri:override}]},
+   [appID+'/subscriptions']:{data:[{object:'whatsapp_business_account',callback_url:'https://yasibo.app.n8n.cloud/example',active:true,fields:[{name:'messages'}]}]},
+  };
+  return Response.json(fixtures[p]||{error:{code:400}});
+ }});
+try{
+ const db=await mf2.getD1Database('DB');
+ for(const q of readFileSync('schema.sql','utf8').split(';'))if(q.trim())await db.prepare(q).run();
+ await db.prepare("UPDATE control SET value='idle' WHERE key='probe'").run();
+ const run=async()=>{await mf2.dispatchFetch(url+'/health');await sleep(450)};
+ await run();assert.equal(posts,0);
+ const request=async delta=>db.prepare("INSERT INTO control VALUES ('cutover_once',?)").bind(JSON.stringify({phone:targetID,account:accountID,app:appID,deadline:Math.floor(Date.now()/1000)+delta})).run();
+ await request(-20);await run();assert.equal(posts,0);
+ await request(120);await run();await run();
+ assert.equal(posts,1);
+ assert.equal(await db.prepare("SELECT value FROM control WHERE key='mode'").first('value'),'inbound');
+ assert.equal(JSON.parse(await db.prepare("SELECT value FROM control WHERE key='candidate_probe'").first('value')).routed,true);
+ console.log('Simulated switch, readback, expired request and replay protection passed');
+}finally{await mf2.dispose()}
 

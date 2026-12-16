@@ -1,4 +1,3 @@
-import {probe} from './meta.mjs';
 import {ingest} from './store.mjs';
 const encoder = new TextEncoder();
 const limit = 256 * 1024;
@@ -44,33 +43,15 @@ export async function receive(request, env, ctx) {
   let data;
   try { data = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(body)); }
   catch { return reply(400); }
-  if(!env.PHONE_ID){
-    // Learn only the selected business resource from an authentic callback. Never
-    // persist this message, customer identity, or any other phone's metadata.
-    if(data?.object!=='whatsapp_business_account'||!Array.isArray(data.entry))return reply(403);
-    for(const entry of data.entry){
-      if(!Array.isArray(entry?.changes))continue;
-      for(const item of entry.changes){
-        const meta=item?.value?.metadata;
-        if(item?.field!=='messages'||item.value?.messaging_product!=='whatsapp'||
-           String(meta?.display_phone_number||'').replace(/\D/g,'')!==env.TARGET_NUMBER||
-           !/^\d{6,25}$/.test(meta?.phone_number_id))continue;
-        const r=await env.DB.prepare("INSERT INTO control VALUES('candidate',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE control.value<>excluded.value").bind(meta.phone_number_id).run();
-        if(r.meta.changes){
-          await env.DB.prepare("UPDATE control SET value='pending' WHERE key='probe'").run();
-          ctx.waitUntil(probe(env));
-        }
-        return reply(200,'OK');
-      }
-    }
-    return reply(200,'OK');
-  }
+  if(env.LEGACY_ONLY)return reply(200,'OK');
+  if(!env.PHONE_ID)return reply(503);
   if (data?.object !== 'whatsapp_business_account' || !Array.isArray(data.entry) ||
-      !data.entry.length || !data.entry.every(e => Array.isArray(e?.changes) &&
+      !data.entry.length || !data.entry.every(e => e?.id===env.WABA_ID && Array.isArray(e?.changes) &&
       e.changes.length && e.changes.every(c => c?.field === 'messages' &&
       c.value?.messaging_product === 'whatsapp' &&
       c.value.metadata?.phone_number_id === env.PHONE_ID))) return reply(403);
   try {await ingest(env,ctx,data);return reply(200,'OK')}
   catch{return reply(503)}
 }
+
 
