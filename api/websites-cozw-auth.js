@@ -446,6 +446,18 @@ export default {
         return await switchTemplate(request, env, origin, mTemplate[1]);
 
       // Custom hostname (Cloudflare for SaaS — Pro tier)
+      const primary=path.match(/^\/api\/sites\/([^/]+)\/primary-domain$/);
+      if(primary && method==="POST"){
+        const owner=await resolveOwner(request,env);
+        if(!owner) return jsonResp({error:"unauthorized"},401,origin);
+        const host=String((await readJson(request)).hostname||"");
+        const result=await env.DB.prepare(`UPDATE sites SET custom_domain=?1,custom_domain_status='active',updated_at=unixepoch()
+          WHERE id=?2 AND owner_id=?3 AND EXISTS(SELECT 1 FROM domains WHERE site_id=?2 AND hostname=?1 AND verified=1 AND ssl_status='active')`
+        ).bind(host,primary[1],owner).run();
+        if(!result.meta.changes) return jsonResp({error:"verified_domain_required"},409,origin);
+        await purgePublicCache(env,primary[1]);
+        return jsonResp({ok:true},200,origin);
+      }
       const mCHCheck = path.match(/^\/api\/sites\/([^/]+)\/custom-hostname\/check$/);
       if (mCHCheck && method === "POST") return await checkCustomHostname(request, env, origin, mCHCheck[1]);
       const mCH = path.match(/^\/api\/sites\/([^/]+)\/custom-hostname$/);
@@ -633,7 +645,9 @@ async function listSites(request, env, origin) {
     "template_id, published_at, expires_at, COALESCE(ai_generations_used,0) AS ai_generations_used " +
     "FROM sites WHERE owner_id=?1 ORDER BY COALESCE(published_at,0) DESC, site_name ASC"
   ).bind(ownerId).all();
-  return jsonResp({ sites: res?.results || [] }, 200, origin);
+  const jobs=await env.DB.prepare(`SELECT j.site_id,j.hostname,j.state FROM domain_jobs j
+    JOIN sites s ON j.site_id=s.id WHERE s.owner_id=?1 ORDER BY j.hostname`).bind(ownerId).all();
+  return jsonResp({ sites:(res.results||[]).map(site=>({...site,domains:jobs.results.filter(j=>j.site_id===site.id)})) }, 200, origin);
 }
 
 // Import into a draft only. A public demo ID cannot be exchanged for a site.
@@ -766,7 +780,9 @@ async function getSite(request, env, origin, id) {
   const site = await loadSite(env, id);
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  return jsonResp({ site, pending_payment:await pendingWebsitePayment(env,id) }, 200, origin);
+  const choices=await env.DB.prepare(`SELECT choice_1,tld FROM domain_wishes WHERE site_id=?1 AND owner_id=?2
+    AND status IN ('pending','pending_auto') ORDER BY updated_at DESC`).bind(id,ownerId).all();
+  return jsonResp({ site,domain_choices:choices.results,pending_payment:await pendingWebsitePayment(env,id) }, 200, origin);
 }
 
 async function saveSite(request, env, origin, id) {
@@ -998,6 +1014,8 @@ async function submitDomainWish(request, env, origin, siteId) {
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
 
+  if (await env.DB.prepare("SELECT 1 FROM domain_jobs WHERE site_id=?1 LIMIT 1").bind(siteId).first())
+    return jsonResp({error:"domain_order_exists"},409,origin);
   if (await pendingWebsitePayment(env,siteId)) return jsonResp({error:"payment_pending"},409,origin);
   const body = await readJson(request);
   const choice1 = sanitizeSlug(body.choice_1);
@@ -1012,6 +1030,11 @@ async function submitDomainWish(request, env, origin, siteId) {
   }
 
   const tld = body.tld || (site.plan === 'pro' ? '.com' : '.co.zw');
+  if(!['.com','.co.zw'].includes(tld) || choice1!==String(body.choice_1).trim().toLowerCase() ||
+     !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(choice1))
+    return jsonResp({error:"invalid_name"},400,origin);
+  await env.DB.prepare(`UPDATE domain_wishes SET status='superseded' WHERE site_id=?1
+    AND status IN ('pending','pending_auto') AND (tld='own' OR (tld='.com' AND ?2='.co.zw'))`).bind(siteId,tld).run();
   const plan = tld === '.com' || body.plan === 'pro' || site.plan === 'pro' ? 'pro' : 'starter';
   const now = nowSec();
   // The optional .com must never replace the customer's local-domain choices.
@@ -1062,7 +1085,7 @@ async function submitDomainWish(request, env, origin, siteId) {
         wish_id: wishId,
         preview,
         auto_register_available: false,
-        message: `${choice1}.com is taken. Please check your other choices, or try a different name.`,
+        message: `${choice1}.com is unavailable at the standard price. Please try another name.`,
         requires_manual: true
       }, 200, origin);
     }
@@ -1088,6 +1111,8 @@ async function submitOwnDomain(request, env, origin, siteId) {
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
 
+  if (await env.DB.prepare("SELECT 1 FROM domain_jobs WHERE site_id=?1 LIMIT 1").bind(siteId).first())
+    return jsonResp({error:"domain_order_exists"},409,origin);
   if (await pendingWebsitePayment(env,siteId)) return jsonResp({error:"payment_pending"},409,origin);
   const body = await readJson(request);
   const domainName = sanitizeDomainName(body.domain);
@@ -1096,6 +1121,7 @@ async function submitOwnDomain(request, env, origin, siteId) {
     return jsonResp({ error: "invalid_domain", message: "Enter a valid domain, e.g. mybusiness.com" }, 400, origin);
   }
 
+  await env.DB.prepare("UPDATE domain_wishes SET status='superseded' WHERE site_id=?1 AND tld!='own' AND status='pending'").bind(siteId).run();
   const plan = site.plan || 'starter';
   const now = nowSec();
 
@@ -1124,7 +1150,7 @@ async function submitOwnDomain(request, env, origin, siteId) {
     ok: true,
     wish_id: wishId,
     domain: domainName,
-    message: `Got it — we'll connect ${domainName} to your site once payment is confirmed, and send you DNS instructions on WhatsApp.`,
+    message: `Got it — we'll review ownership of ${domainName} after payment. Track the connection in your dashboard.`,
   }, 200, origin);
 }
 
@@ -1135,6 +1161,11 @@ async function getDomainWish(request, env, origin, siteId) {
     "SELECT * FROM domain_wishes WHERE site_id=?1 AND owner_id=?2"
   ).bind(siteId, ownerId).first();
   return jsonResp({ wish: wish || null }, 200, origin);
+}
+
+function standardCom(d) {
+  return !!d?.registrable && d.tier==="standard" && d.pricing?.currency==="USD" &&
+    Number(d.pricing.registration_cost)>0 && Number(d.pricing.registration_cost)<=12;
 }
 
 async function checkDomainAvailability(domain, env) {
@@ -1162,7 +1193,7 @@ async function checkDomainAvailability(domain, env) {
     }
     const result = (data.result?.domains || [])[0];
     return {
-      available: !!result?.registrable,
+      available: standardCom(result),
       reason: result?.registrable ? null : (result?.reason || null),
     };
   } catch (e) {
@@ -1216,7 +1247,7 @@ async function domainSearch(request, env, origin) {
       }
 
       const checkResult = (data.result?.domains || [])[0];
-      const exactAvailable = !!checkResult?.registrable;
+      const exactAvailable = standardCom(checkResult);
 
       const suggestions = [];
 
@@ -1452,6 +1483,7 @@ async function adminStats(request, env, origin) {
           AND prior.id<>p.id AND abs(prior.confirmed_at-p.confirmed_at)<600) THEN 'Check for duplicate settlement'
         WHEN p.status='paid' AND (s.id IS NULL OR s.expires_at IS NULL OR s.plan='trial'
           OR (s.status IN ('draft','pending_payment') AND s.expires_at>unixepoch())) THEN 'Check activation'
+        WHEN p.status='paid' AND p.purpose='publish' AND EXISTS(SELECT 1 FROM domain_jobs j WHERE j.site_id=p.site_id AND j.state!='active') THEN 'Review domain queue'
         WHEN p.status='paid' AND p.purpose='publish' AND EXISTS(
           SELECT 1 FROM domain_wishes w WHERE w.site_id=p.site_id AND w.status IN ('pending','pending_auto','failed','registering')
           AND (w.tld!='.com' OR s.plan='pro')) THEN 'Review domain request'
@@ -1572,10 +1604,12 @@ async function adminGetDomainQueue(request, env, origin) {
   const status = url.searchParams.get("status") || "pending";
   const limit = Math.min(parseInt(url.searchParams.get("limit") || "100"), 500);
 
-  let query = "SELECT dw.*, s.site_name, s.draft_subdomain, s.custom_domain FROM domain_wishes dw LEFT JOIN sites s ON s.id=dw.site_id";
+  let query = `SELECT dw.*,s.site_name,s.draft_subdomain,s.custom_domain,j.state,j.hostname,j.detail,j.attempt_at,
+      j.updated AS job_updated,j.cost_cents FROM domain_wishes dw LEFT JOIN sites s ON s.id=dw.site_id
+      LEFT JOIN domain_jobs j ON j.wish_id=dw.id WHERE dw.status!='superseded'`;
   const binds = [];
-  if (status !== "all") { query += " WHERE dw.status=?1"; binds.push(status); }
-  query += ` ORDER BY dw.created_at DESC LIMIT ${limit}`;
+  if (status !== "all") { query += " AND COALESCE(j.state,dw.status)=?1"; binds.push(status); }
+  query += ` ORDER BY (j.state IS NOT NULL AND j.state!='active') DESC,dw.created_at DESC LIMIT ${limit}`;
   const wishes = await (binds.length ? env.DB.prepare(query).bind(...binds).all() : env.DB.prepare(query).all());
 
   const pendingDomains = await env.DB.prepare(
@@ -1595,132 +1629,24 @@ async function adminGetDomainQueue(request, env, origin) {
 async function adminUpdateDomainWish(request, env, origin, wishId) {
   if (!resolveAdmin(request, env)) return jsonResp({ error: "unauthorized" }, 401, origin);
 
-  const wish = await env.DB.prepare("SELECT * FROM domain_wishes WHERE id=?1").bind(wishId).first();
-  if (!wish) return jsonResp({ error: "wish_not_found" }, 404, origin);
-
-  const body = await readJson(request);
-  const status = body.status || wish.status;
-  const assigned = body.assigned || wish.assigned || null;
-  const notes = body.notes || wish.notes || null;
-
-  await env.DB.prepare(
-    "UPDATE domain_wishes SET status=?2, assigned=?3, notes=?4, updated_at=unixepoch() WHERE id=?1"
-  ).bind(wishId, status, assigned, notes).run();
-
-  if (status === "active" && assigned) {
-    await env.DB.prepare(
-      "UPDATE sites SET custom_domain=?2, custom_domain_status='pending', updated_at=unixepoch() WHERE id=?1"
-    ).bind(wish.site_id, assigned).run();
-
-    const isCom = assigned.endsWith('.com') || assigned.endsWith('.dev') || assigned.endsWith('.app');
-    let cfResult = null;
-
-    if (isCom && env.CF_API_TOKEN) {
-      cfResult = await registerDomainWithCloudflare(env, assigned, wish);
-    } else {
-      cfResult = await cfProvisionHostname(env, assigned);
-    }
-
-    if (cfResult && cfResult.ok) {
-      await env.DB.prepare(
-        "UPDATE sites SET cf_hostname_id=?2, updated_at=unixepoch() WHERE id=?1"
-      ).bind(wish.site_id, cfResult.hostname_id).run().catch(() => {});
-    }
-
-    const owner = await env.DB.prepare("SELECT phone FROM owners WHERE id=?1").bind(wish.owner_id).first();
-    if (owner?.phone) {
-      const isComForMsg = assigned.endsWith('.com');
-      const dnsMsg = cfResult && cfResult.ok
-        ? `✅ Your domain ${assigned} ${isComForMsg ? 'has been registered and' : 'has been'} configured! To connect it to your site, add this DNS record:\n\nCNAME: ${assigned} → websites.co.zw\n\nOnce added, your site will be live within a few hours.`
-        : `✅ Your domain ${assigned} has been registered! Contact support to complete the setup.`;
-      await sendWhatsApp(env, owner.phone, dnsMsg).catch(() => {});
-    }
-  }
-
-  if (status === "active" && assigned && assigned.endsWith('.com')) {
-    try {
-      const existing = await env.DB.prepare(
-        "SELECT id FROM domains WHERE hostname = ?1"
-      ).bind(assigned).first();
-
-      if (!existing) {
-        await env.DB.prepare(
-          `INSERT INTO domains (id, site_id, hostname, verified, ssl_status, created_at)
-           VALUES (?1, ?2, ?3, 1, 'active', CURRENT_TIMESTAMP)`
-        ).bind('dom_' + uid(8), wish.site_id, assigned).run();
-      }
-    } catch (e) {
-      console.error('Failed to update domains table:', e);
-    }
-  }
-
-  return jsonResp({
-    ok: true,
-    wish: await env.DB.prepare("SELECT * FROM domain_wishes WHERE id=?1").bind(wishId).first(),
-  }, 200, origin);
-}
-
-async function registerDomainWithCloudflare(env, domainName, wish) {
-  if (!env.CF_API_TOKEN) {
-    return { ok: false, error: "CF_API_TOKEN not configured" };
-  }
-  if (!env.CF_ACCOUNT_ID) {
-    return { ok: false, error: "CF_ACCOUNT_ID not configured" };
-  }
-
-  try {
-    const accountBase = `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/registrar`;
-
-    const checkResp = await fetch(
-      `${accountBase}/domain-check`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${env.CF_API_TOKEN}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ domains: [domainName] })
-      }
-    );
-    const checkData = await checkResp.json();
-    const checkResult = (checkData.result?.domains || [])[0];
-
-    if (!checkResp.ok || !checkData.success || !checkResult?.registrable) {
-      return { ok: false, error: checkResult?.reason || "Domain not available for registration" };
-    }
-
-    const registerResp = await fetch(
-      `${accountBase}/registrations`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${env.CF_API_TOKEN}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ domain_name: domainName })
-      }
-    );
-    const registerData = await registerResp.json();
-
-    if (!registerResp.ok || !registerData.success) {
-      return { ok: false, error: registerData.errors?.[0]?.message || registerData.result?.error?.message || "Registration failed" };
-    }
-    const state = registerData.result?.state;
-    if (state === "failed" || state === "blocked") {
-      return { ok: false, error: registerData.result?.error?.message || `Registration ${state}` };
-    }
-
-    const hostCf = await cfProvisionHostname(env, domainName);
-
-    return {
-      ok: true,
-      domain: domainName,
-      pending: state === "in_progress",
-      hostname_id: hostCf.ok ? hostCf.hostname_id : null,
-    };
-  } catch (e) {
-    return { ok: false, error: String(e?.message || e) };
-  }
+  const body=await readJson(request);
+  const job=await env.DB.prepare(`SELECT j.*,w.choice_1,w.choice_2,w.choice_3 FROM domain_jobs j
+    JOIN domain_wishes w ON w.id=j.wish_id WHERE j.wish_id=?1`).bind(wishId).first();
+  if(!job) return jsonResp({error:"paid_order_required"},409,origin);
+  if(!["manual","ownership","review","connect","verifying"].includes(job.state))
+    return jsonResp({error:"order_locked"},409,origin);
+  const hostname=String(body.assigned || job.hostname).trim().toLowerCase();
+  const choices=[job.choice_1,job.choice_2,job.choice_3].filter(Boolean).map(n=>n+job.tld);
+  if(job.tld===".co.zw" ? !choices.includes(hostname) : hostname!==job.hostname)
+    return jsonResp({error:"choose_requested_domain"},400,origin);
+  const state=body.status==="registered" ? "connect" : "review";
+  if(state==="connect" && body.verified_owner!==true) return jsonResp({error:"confirm_ownership"},400,origin);
+  if(["connect","verifying"].includes(job.state) && hostname!==job.hostname)
+    return jsonResp({error:"connection_in_progress"},409,origin);
+  const result=await env.DB.prepare(`UPDATE domain_jobs SET state=?1,hostname=?2,updated=unixepoch(),detail=?3
+    WHERE wish_id=?4 AND state=?5`).bind(state,hostname,String(body.notes||"").slice(0,240)||null,wishId,job.state).run();
+  if(!result.meta.changes) return jsonResp({error:"refresh_required"},409,origin);
+  return jsonResp({ok:true,state},200,origin);
 }
 
 async function adminVerifyEmailRoute(request, env, origin, routeId) {
@@ -1796,7 +1722,7 @@ async function delegateToPaymentsWorker(request, env, origin, siteId, currency, 
       phone,
       plan,
       expected_total:expectedTotal,
-      domain_data: domainData || null
+      confirmed_com: domainData?.confirmed_com || null
     }),
   };
   let resp;
@@ -1835,63 +1761,17 @@ async function publishSite(request, env, origin, id) {
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonResp({ error: "missing_or_invalid_email", message: "Enter a valid email for your Paynow receipt." }, 400, origin);
 
   // The payment preserves this choice. Keep the current trial until payment clears.
-  const domainData = body.domain_data;
-
-  if (domainData) {
-    if (domainData.type === 'com' && domainData.name) {
-      await env.DB.prepare(
-        `INSERT INTO domains (id, site_id, hostname, verified, ssl_status, created_at)
-         VALUES (?1, ?2, ?3, 0, 'pending', CURRENT_TIMESTAMP)`
-      ).bind('dom_' + uid(8), id, domainData.name).run();
-
-      await env.DB.prepare(
-        `INSERT INTO domain_wishes
-          (id, site_id, owner_id, plan, tld, choice_1, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, '.com', ?5, 'pending_auto', unixepoch(), unixepoch())`
-      ).bind('dwsh_' + uid(8), id, ownerId, plan, domainData.name).run();
-
-    } else if (domainData.type === 'cozw' && domainData.choices) {
-      const choices = domainData.choices;
-
-      await env.DB.prepare(
-        `INSERT INTO domain_wishes
-          (id, site_id, owner_id, plan, tld, choice_1, choice_2, choice_3, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, '.co.zw', ?5, ?6, ?7, 'pending', unixepoch(), unixepoch())`
-      ).bind(
-        'dwsh_' + uid(8),
-        id,
-        ownerId,
-        plan,
-        choices[0] || '',
-        choices[1] || null,
-        choices[2] || null
-      ).run();
-
-      await notifyAdminForDomainRegistration(env, id, choices);
-    } else if (domainData.type === 'own' && domainData.name) {
-      await env.DB.prepare(
-        "UPDATE sites SET custom_domain=?2, custom_domain_status='pending', updated_at=unixepoch() WHERE id=?1"
-      ).bind(id, domainData.name).run();
-
-      const cfResult = await cfProvisionHostname(env, domainData.name);
-      if (cfResult.ok) {
-        await env.DB.prepare(
-          "UPDATE sites SET cf_hostname_id=?2, updated_at=unixepoch() WHERE id=?1"
-        ).bind(id, cfResult.hostname_id).run();
-      }
-    }
+  const confirmed = String(body.confirmed_com || "").toLowerCase();
+  if(confirmed) {
+    const wish=await env.DB.prepare("SELECT choice_1 FROM domain_wishes WHERE site_id=?1 AND tld='.com' AND status='pending' ORDER BY updated_at DESC LIMIT 1").bind(id).first();
+    if(plan!=="pro" || !wish || confirmed!==wish.choice_1+".com") return jsonResp({error:"checkout_changed"},409,origin);
   }
 
   await env.DB.prepare(
     "UPDATE owners SET email=?2 WHERE id=?1 AND (email IS NULL OR email='')"
   ).bind(ownerId, email).run().catch(() => {});
 
-  const paymentDomainData = {
-    name: domainData?.name || null,
-    type: domainData?.type || null,
-    choices: domainData?.choices || null
-  };
-
+  const paymentDomainData = {confirmed_com:confirmed};
   return delegateToPaymentsWorker(request, env, origin, id, currency, "publish", email, phone, paymentDomainData, plan, body.expected_total);
 }
 
@@ -2052,97 +1932,6 @@ async function renewSite(request, env, origin, id) {
   return delegateToPaymentsWorker(request, env, origin, id, currency, "renewal", email, phone, null, undefined, body.expected_total);
 }
 
-async function notifyAdminForDomainRegistration(env, siteId, choices) {
-  try {
-    const site = await env.DB.prepare(
-      "SELECT site_name, draft_subdomain FROM sites WHERE id=?1"
-    ).bind(siteId).first();
-
-    const message = `📧 New .co.zw domain request for site "${site?.site_name || siteId}"\n\nChoices:\n1. ${choices[0] || ''}.co.zw\n2. ${choices[1] || ''}.co.zw\n3. ${choices[2] || ''}.co.zw\n\nSite: https://${site?.draft_subdomain || ''}.websites.co.zw\n\nPlease register the domain and update the domain wish status.`;
-
-    console.log('Domain registration request:', { siteId, choices, message });
-
-    if (env.SLACK_WEBHOOK) {
-      await fetch(env.SLACK_WEBHOOK, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: message })
-      });
-    }
-  } catch (e) {
-    console.error('Failed to notify admin:', e);
-  }
-}
-
-async function autoRegisterComDomainIfPending(env, siteId) {
-  try {
-    const wish = await env.DB.prepare(
-      "SELECT * FROM domain_wishes WHERE site_id=?1 AND tld='.com' AND status='pending_auto' ORDER BY created_at DESC LIMIT 1"
-    ).bind(siteId).first();
-    if (!wish || !wish.choice_1) return null;
-
-    const domainName = wish.choice_1 + '.com';
-
-    const check = await checkDomainAvailability(domainName, env);
-    if (!check.available) {
-      await env.DB.prepare(
-        "UPDATE domain_wishes SET status='failed', notes=?2, updated_at=unixepoch() WHERE id=?1"
-      ).bind(wish.id, `${domainName} became unavailable before payment confirmed — needs manual follow-up with the owner.`).run();
-      await notifyAdminForDomainRegistration(env, siteId, [wish.choice_1]).catch(() => {});
-      return { ok: false, reason: "domain_no_longer_available", domain: domainName };
-    }
-
-    const cfReg = await registerDomainWithCloudflare(env, domainName, wish);
-    if (!cfReg.ok) {
-      await env.DB.prepare(
-        "UPDATE domain_wishes SET status='failed', notes=?2, updated_at=unixepoch() WHERE id=?1"
-      ).bind(wish.id, `Auto-registration failed: ${cfReg.error}`).run();
-      return { ok: false, reason: cfReg.error, domain: domainName };
-    }
-
-    await env.DB.prepare(
-      "UPDATE sites SET custom_domain=?2, custom_domain_status='pending', updated_at=unixepoch() WHERE id=?1"
-    ).bind(siteId, domainName).run();
-
-    const hostCf = await cfProvisionHostname(env, domainName);
-    if (hostCf.ok) {
-      await env.DB.prepare(
-        "UPDATE sites SET cf_hostname_id=?2, updated_at=unixepoch() WHERE id=?1"
-      ).bind(siteId, hostCf.hostname_id).run().catch(() => {});
-    }
-
-    await env.DB.prepare(
-      "UPDATE domain_wishes SET status='active', assigned=?2, updated_at=unixepoch() WHERE id=?1"
-    ).bind(wish.id, domainName).run();
-
-    try {
-      const existing = await env.DB.prepare("SELECT id FROM domains WHERE hostname=?1").bind(domainName).first();
-      if (!existing) {
-        await env.DB.prepare(
-          `INSERT INTO domains (id, site_id, hostname, verified, ssl_status, created_at)
-           VALUES (?1, ?2, ?3, 1, 'active', CURRENT_TIMESTAMP)`
-        ).bind('dom_' + uid(8), siteId, domainName).run();
-      } else {
-        await env.DB.prepare("UPDATE domains SET verified=1, ssl_status='active' WHERE id=?1").bind(existing.id).run();
-      }
-    } catch (e) { console.error('domains table sync failed:', e?.message); }
-
-    const owner = await env.DB.prepare(
-      "SELECT phone FROM owners WHERE id=(SELECT owner_id FROM sites WHERE id=?1)"
-    ).bind(siteId).first();
-    if (owner?.phone) {
-      await sendWhatsApp(env, owner.phone,
-        `🎉 Your domain ${domainName} has been registered automatically! To connect it, add this DNS record with your DNS provider:\n\nCNAME: ${domainName} → websites.co.zw\n\nCheck your dashboard for full setup steps.`
-      ).catch(() => {});
-    }
-
-    return { ok: true, domain: domainName, hostname_id: hostCf.ok ? hostCf.hostname_id : null };
-  } catch (e) {
-    console.error("autoRegisterComDomainIfPending failed for", siteId, e?.message);
-    return { ok: false, reason: String(e?.message || e) };
-  }
-}
-
 async function pollPayment(request, env, origin, ref) {
   const ownerId = await resolveOwner(request, env);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
@@ -2157,12 +1946,6 @@ async function pollPayment(request, env, origin, ref) {
       : await fetch(paymentsApiBase(env) + "/pay/status?ref=" + encodeURIComponent(ref), { headers });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) return jsonResp(data, resp.status, origin);
-
-    if (data.status === "paid" && data.purpose === "publish" && data.site_id) {
-      await autoRegisterComDomainIfPending(env, data.site_id).catch((e) => {
-        console.error("auto-register hook failed:", e?.message);
-      });
-    }
 
     return jsonResp({ payment: data }, 200, origin);
   } catch (e) {

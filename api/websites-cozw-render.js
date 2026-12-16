@@ -110,6 +110,10 @@ export default {
 async function handleRequest(request, env) {
   const url = new URL(request.url);
   const host = url.hostname;
+  if (url.pathname==="/.well-known/websites-connection" && !host.endsWith(".websites.co.zw")) {
+    const row=await env.DB.prepare("SELECT id FROM domains WHERE hostname=?1").bind(host).first();
+    return new Response(row?.id || "",{status:row?200:404,headers:{"Cache-Control":"no-store"}});
+  }
 
   // ── NEW: public live-preview endpoint (any hostname routed to this
   // worker will do — e.g. preview.websites.co.zw already matches your
@@ -184,7 +188,7 @@ async function handleRequest(request, env) {
   }
 
   const parts = host.split('.');
-  if (parts.length >= 3 && parts[1] === 'websites' && parts[2] === 'co') {
+  if (parts.length === 4 && host.endsWith('.websites.co.zw')) {
     return handlePublic(request, env, parts[0]);
   }
 
@@ -475,16 +479,14 @@ async function handlePublic(request, env, slug, customDomain) {
   // subdomain must stop serving the same content directly -- two live
   // hostnames with identical content is duplicate content, splits link
   // equity, and risks the wrong (throwaway) URL getting indexed instead
-  // of the client's real domain. 301 (not 302) so search engines transfer
-  // ranking signals to the real domain, not just redirect visitors.
-  // Only fires for subdomain requests (slug truthy) -- a request already
-  // arriving via the custom domain skips this, so there's no redirect loop.
-  if (isLive && slug && site.custom_domain && site.custom_domain_status === 'active') {
+  // of the client's real domain. Use a temporary redirect because the owner can change the primary.
+  if (isLive && (slug || (customDomain && customDomain!==site.custom_domain)) &&
+      site.custom_domain && site.custom_domain_status === 'active' && ["GET","HEAD"].includes(request.method)) {
     const target = new URL(request.url);
     target.protocol = 'https:';
     target.hostname = site.custom_domain;
     target.port = '';
-    return Response.redirect(target.toString(), 301);
+    return Response.redirect(target.toString(), 302);
   }
 
   const raw = typeof site.content === 'string' ? JSON.parse(site.content) : site.content;
@@ -8023,7 +8025,9 @@ async function getSiteBySlug(db, slug) {
 }
 
 async function getSiteByDomain(db, domain) {
-  const r = await db.prepare("SELECT * FROM sites WHERE custom_domain = ? AND custom_domain_status = 'active' LIMIT 1").bind(domain).first();
+  const r = await db.prepare(`SELECT * FROM sites WHERE custom_domain=?1 AND custom_domain_status='active'
+    UNION ALL SELECT s.* FROM sites s JOIN domains d ON d.site_id=s.id
+      WHERE d.hostname=?1 AND d.verified=1 AND d.ssl_status='active' LIMIT 1`).bind(domain).first();
   return r || null;
 }
 

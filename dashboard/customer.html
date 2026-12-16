@@ -511,6 +511,25 @@
     });
   }
 
+  window.choosePrimary = async function(button){
+    button.disabled=true;
+    try{
+      var r=await api(API+"/sites/"+encodeURIComponent(button.dataset.site)+"/primary-domain",{
+        method:"POST",body:JSON.stringify({hostname:button.dataset.domain})});
+      if(!r.ok) throw Error("Domain unavailable");
+      await window.doRefresh();
+    }catch(e){button.disabled=false;alert("Could not change the primary domain. Please refresh.");}
+  };
+  function domainRows(s){
+    var labels={manual:"Local registration pending",ownership:"Ownership confirmation needed",approved:"Registration queued",
+      registering:"Registrar processing",connect:"DNS setup",verifying:"Checking HTTPS",review:"Team review",active:"Live"};
+    return (s.domains||[]).map(function(d){
+      var primary=d.hostname===s.custom_domain && d.state==="active";
+      return '<div style="margin:8px 0;font-size:13px;overflow-wrap:anywhere"><strong>'+esc(d.hostname)+'</strong> · '+
+        esc(primary?"Primary · Live":labels[d.state]||"Processing")+
+        (d.state==="active" && !primary?'<button class="btn" data-site="'+esc(s.id)+'" data-domain="'+esc(d.hostname)+'" onclick="choosePrimary(this)">Make primary</button>':'')+'</div>';
+    }).join("");
+  }
   function siteCard(s){
     var st  = statusInfo(s);
     var pub = publicUrl(s);
@@ -559,7 +578,7 @@
           '<span class="pill t-'+st.tone+'">'+esc(st.label)+'</span>'+
         '</div>'+
         '<p class="meaning">'+esc(st.meaning)+'</p>'+
-        '<div class="url">'+urlRow+'</div>'+
+        '<div class="url">'+urlRow+'</div>'+domainRows(s)+
         '<div class="meta">'+
           '<span><span class="k">'+esc(planLabel)+'</span></span>'+
           '<span>'+esc(expiry)+'</span>'+
@@ -688,7 +707,7 @@
     var comSection = isPro ?
       '<div style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid #e3e5ea">'+
         '<div style="font-size:13px;font-weight:700;color:#1a1b22;margin-bottom:4px">🌐 Your .com upgrade (+US$20/year)</div>'+
-        '<p style="font-size:12.5px;color:#868a96;margin:0 0 10px;line-height:1.5">Type a name and tap Check — this is a real, live availability check against the registrar. Our team confirms registration after payment.</p>'+
+        '<p style="font-size:12.5px;color:#868a96;margin:0 0 10px;line-height:1.5">Type a name and tap Check — this is a real, live availability check against the registrar. Standard names only. Confirm the spelling at checkout before payment.</p>'+
         _domainField("dw_com","","e.g. elitesports",".com","_checkComDomain(this)","dw_com_result")+
       '</div>' : '';
     var cozwLabel = "Your .co.zw domain (included free)";
@@ -712,7 +731,7 @@
           '🔗 I already own a domain and want to use it instead'+
         '</label>'+
         '<div id="dw_own_section" style="display:none;margin-top:10px">'+
-          '<p style="font-size:12px;color:#868a96;margin:0 0 8px;line-height:1.5">Enter the domain you already own. We\'ll connect it to your site once payment is confirmed and send you the DNS records to add at your registrar — the domain choices above are skipped.</p>'+
+          '<p style="font-size:12px;color:#868a96;margin:0 0 8px;line-height:1.5">Enter the domain you already own. Our team will verify ownership and DNS with you after payment — the domain choices above are skipped.</p>'+
           '<input id="dw_own_domain" type="text" placeholder="e.g. mybusiness.com" style="width:100%;border:1px solid #e3e5ea;border-radius:9px;padding:11px 12px;font-size:14px;font-family:inherit;outline:none;box-sizing:border-box" oninput="this.value=this.value.toLowerCase().replace(/[^a-z0-9.-]/g,\'\')">'+
         '</div>'+
       '</div>'+
@@ -874,8 +893,9 @@
           return;
         }
       } catch (e) {
-        // Non-fatal — checkout can still proceed; worst case the domain
-        // needs re-entering, which is better than blocking payment entirely.
+        alert("Your domain could not be saved. Please try again before paying.");
+        renderStep2_Domain();
+        return;
       }
 
       _goToCheckout();
@@ -903,7 +923,7 @@
         });
         var result = await response.json();
         if (!response.ok || !result.ok) throw new Error("Could not save your domain choices. Please retry.");
-        if (payload.tld === ".com" && result.auto_register_available === false) throw new Error("Please check availability and try another .com name.");
+        if (payload.tld === ".com" && result.auto_register_available === false) throw new Error("This name is unavailable at the standard price. Try another .com name.");
       }
       await saveWish({choice_1:c1, choice_2:c2 || null, choice_3:c3 || null, tld:".co.zw", plan:pubPlan});
       if (isPro) await saveWish({choice_1:comName, tld:".com", plan:pubPlan});

@@ -291,6 +291,7 @@ var siteId  = params.get("site") || "";
 var purpose = params.get("purpose") === "renewal" ? "renewal" : "publish";
 var ref     = params.get("ref") || "";   // set by Paynow on return
 var planParam = params.get("plan");
+var comName="",ownName="",localName="";
 function checkoutPlan(site, purpose, selection) {
   if (purpose === "renewal" || !["starter","pro"].includes(selection)) return site.plan === "pro" ? "pro" : "starter";
   return selection;
@@ -363,6 +364,11 @@ async function fetchKnownContact() {
     return showError("Site not found. <a href='" + DASH + "'>Go to dashboard →</a>");
 
   site = r.data.site;
+  if(purpose==="publish") (r.data.domain_choices||[]).forEach(function(w){
+    if(w.tld===".com") comName=w.choice_1+".com";
+    if(w.tld===".co.zw") localName=w.choice_1+".co.zw";
+    if(w.tld==="own") ownName=w.choice_1;
+  });
   planParam = checkoutPlan(site, purpose, planParam);
   if (r.data.pending_payment) return resumePayment(r.data.pending_payment);
   if (ref && /^WCZ-[a-z0-9-]+$/i.test(ref)) return startPolling(ref);
@@ -394,7 +400,7 @@ function renderCheckout() {
     : site.id + ".websites.co.zw";
 
   var purposeLabel = purpose === "renewal" ? "Annual renewal" : "Annual subscription";
-  var domainLine = plan === "pro"
+  var domainLine = ownName ? ownName+" · ownership check required" : plan === "pro"
     ? ".co.zw and .com included · US$30 + US$20/year"
     : ".co.zw domain included";
 
@@ -432,6 +438,12 @@ function renderCheckout() {
           inc("Unlimited edits & saves") +
           inc("Mobile-optimised site") +
         '</div>' +
+
+        (localName ? '<p>First local choice · <strong>'+esc(localName)+'</strong> (subject to availability)</p>' : '') +
+        (comName && plan==="pro" && !ownName ?
+          '<label style="display:block;overflow-wrap:anywhere;margin:14px 0;line-height:1.5"><input type="checkbox" id="confirmCom"> I confirm <strong>'+esc(comName)+'</strong> is spelled correctly. '+
+          (currency==="USD" ? 'Registration is requested after payment and cannot be reversed once completed.' : 'The team will review this ZiG order before registration.')+
+          ' Websites Zimbabwe manages the registration. Automatic domain renewal is off.</label>' : '') +
 
         // Currency picker — ZiG enables itself the moment pricingData.zig
         // comes back non-null from /pricing (i.e. env.ZIG_RATE is set).
@@ -552,6 +564,8 @@ window.startPayment = async function () {
   var err = document.getElementById("errMsg");
   if (err) { err.className = "msg"; err.innerHTML = ""; }
 
+  var consent=document.getElementById("confirmCom");
+  if(consent && !consent.checked){showFormError("Confirm your .com spelling before paying.");consent.focus();return;}
   var phoneInput = document.getElementById("payerPhone");
   var phone = phoneInput ? phoneInput.value.trim() : "";
   var phoneDigits = phone.replace(/\D/g, "");
@@ -577,7 +591,7 @@ window.startPayment = async function () {
   // The server derives the actual amount from plan + currency itself
   // (see payments-worker.js zigAmountFor) — we never send a client-computed
   // amount for billing. The displayed quote is only a consistency check.
-  var body     = { plan: plan, currency: currency, phone: phone, email: email,
+  var body     = { plan: plan, currency: currency, phone: phone, email: email,confirmed_com:consent?comName:null,
     expected_total: currency==="ZIG" ? pricingData.zig[plan] : USD_PRICE[plan] };
 
   var r;

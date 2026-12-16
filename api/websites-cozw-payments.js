@@ -276,6 +276,7 @@ async function reconcilePendingPayments(env) {
       console.warn("Pending payment could not be reconciled", payment.kind);
     }
   }
+  try { await runDomainJobs(env); } catch { console.warn("Domain maintenance needs review"); }
   return { checked: results.length };
 }
 
@@ -372,7 +373,7 @@ async function handlePaySitePlan(body, env) {
   const siteId = body.site_id;
   const currency = String(body.currency || "").toUpperCase();
   const purpose = body.purpose === "renewal" ? "renewal" : "publish";
-  const domainData = body.domain_data || null;
+  const requested = String(body.confirmed_com || "").toLowerCase();
   const phone = formatZimPhone(body.phone);
   // Paynow's Express Checkout / EcoCash push requires a real customer
   // email — the old silent fallback to noreply@websites.co.zw would
@@ -421,7 +422,8 @@ async function handlePaySitePlan(body, env) {
      AND NOT EXISTS (SELECT 1 FROM payments WHERE site_id=?2 AND kind='site_plan'
        AND (status='pending' OR (status='paid' AND purpose=?7 AND confirmed_at>=unixepoch()-600)))`
   ).bind(crypto.randomUUID(),siteId,reference,creds.kind,currency,amount,purpose,
-    domainData?.name || null,domainData?.type || null,domainData?.cost || null,
+    purpose==="publish" && plan==="pro" && /^[a-z0-9-]+[.]com$/.test(requested) ? requested : null,
+    requested ? "com" : null,null,
     purpose === "publish" ? "website:" + plan : null,site.status,site.plan,site.owner_id).run();
   if (lock.meta.changes !== 1) {
     const existing = await env.DB.prepare(
@@ -1661,92 +1663,21 @@ async function confirmPaid(env, payment) {
      WHERE reference=?1 AND status='pending' AND kind='site_plan'
        AND EXISTS (SELECT 1 FROM sites WHERE id=payments.site_id AND status='published')`
   ).bind(payment.reference);
-  const [, settled] = await env.DB.batch([activate,settle]);
+  // Enqueue only from the original paid publication. Renewals cannot order another domain.
+  const queue = env.DB.prepare(`INSERT OR IGNORE INTO domain_jobs(wish_id,site_id,payment_ref,hostname,tld,state)
+    SELECT w.id,w.site_id,p.reference,CASE WHEN w.tld='own' THEN w.choice_1 ELSE w.choice_1||w.tld END,w.tld,
+      CASE WHEN w.tld='.co.zw' THEN 'manual'
+           WHEN w.tld='own' THEN 'ownership'
+           WHEN p.domain_name=w.choice_1||'.com' AND p.currency='USD' AND p.amount=50
+             AND p.checkout_group='website:pro' AND p.domain_type='com' THEN 'approved'
+           ELSE 'review' END
+    FROM domain_wishes w JOIN payments p ON p.site_id=w.site_id JOIN sites s ON s.id=w.site_id
+    WHERE p.reference=?1 AND p.status='pending' AND p.purpose='publish' AND p.kind='site_plan'
+      AND w.owner_id=s.owner_id AND w.updated_at<=p.created_at AND w.status IN ('pending','pending_auto')
+      AND (w.tld IN ('.co.zw','own') OR (w.tld='.com' AND s.plan='pro'))
+    ORDER BY w.updated_at DESC`).bind(payment.reference);
+  const [, , settled] = await env.DB.batch([activate,queue,settle]);
   if (settled.meta.changes !== 1) return;
-
-  // ── DOMAIN REGISTRATION: auto-register a pending .com domain ──────────
-  // payment.domain_name / payment.domain_type are NOT reliable — the
-  // checkout page currently only ever posts { plan, currency } to /pay, so
-  // domain_data never actually reaches this table in the wired-up flow.
-  // The real source of truth is the domain_wishes row auth-worker's
-  // submitDomainWish() already created when the customer typed their
-  // name into the publish modal (tld='.com', status='pending_auto' for
-  // anything still awaiting auto-registration). Look that up directly
-  // instead of trusting the payments row.
-  //
-  // The claim UPDATE below is the idempotency guard — if two triggers
-  // race (e.g. this webhook and the checkout page's own status poll both
-  // fire close together), only one of them successfully flips the wish to
-  // 'registering' and proceeds; the other sees changes===0 and backs off.
-  try {
-    const claim = await env.DB.prepare(
-      "UPDATE domain_wishes SET status='registering', updated_at=unixepoch() WHERE site_id=?1 AND tld='.com' AND status='pending_auto' AND EXISTS (SELECT 1 FROM sites WHERE id=?1 AND plan='pro')"
-    ).bind(payment.site_id).run();
-
-    if (claim.meta && claim.meta.changes === 1) {
-      const wish = await env.DB.prepare(
-        "SELECT * FROM domain_wishes WHERE site_id=?1 AND tld='.com' AND status='registering' ORDER BY updated_at DESC LIMIT 1"
-      ).bind(payment.site_id).first();
-
-      if (wish && wish.choice_1) {
-        const domainName = wish.choice_1 + '.com';
-        const result = await registerDomainWithCloudflare(env, { site_id: payment.site_id, domain_name: domainName, reference: payment.reference });
-
-        if (result.success) {
-          await env.DB.prepare(
-            "UPDATE domain_wishes SET status='active', assigned=?2, updated_at=unixepoch() WHERE id=?1"
-          ).bind(wish.id, domainName).run();
-          await env.DB.prepare(
-            "UPDATE payments SET domain_name=?2, domain_type='com', domain_status='registered' WHERE reference=?1"
-          ).bind(payment.reference, domainName).run();
-        } else {
-          await env.DB.prepare(
-            "UPDATE domain_wishes SET status='failed', notes=?2, updated_at=unixepoch() WHERE id=?1"
-          ).bind(wish.id, result.error || 'auto-registration failed').run();
-          await notifyAdminForDomainFailure(env, { site_id: payment.site_id, domain_name: domainName, reference: payment.reference }, result.error);
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Domain handling error:', err);
-    // Log error but don't fail the payment confirmation
-  }
-
-  // ── OWN DOMAIN: connect a domain the customer already owns ────────────
-  // Same pattern as the .com block above — source of truth is a
-  // domain_wishes row with tld='own', status='pending_auto', created by
-  // auth-worker's submitOwnDomain() when the customer typed their
-  // existing domain into the checkout modal. Nothing is registered here
-  // (it's already theirs) — we just provision it as a Cloudflare for SaaS
-  // custom hostname and send DNS instructions.
-  try {
-    const ownClaim = await env.DB.prepare(
-      "UPDATE domain_wishes SET status='registering', updated_at=unixepoch() WHERE site_id=?1 AND tld='own' AND status='pending_auto'"
-    ).bind(payment.site_id).run();
-
-    if (ownClaim.meta && ownClaim.meta.changes === 1) {
-      const ownWish = await env.DB.prepare(
-        "SELECT * FROM domain_wishes WHERE site_id=?1 AND tld='own' AND status='registering' ORDER BY updated_at DESC LIMIT 1"
-      ).bind(payment.site_id).first();
-
-      if (ownWish && ownWish.choice_1) {
-        const ownResult = await provisionCustomHostname(env, { site_id: payment.site_id, domain_name: ownWish.choice_1 });
-
-        if (ownResult.ok) {
-          await env.DB.prepare(
-            "UPDATE domain_wishes SET status='active', assigned=?2, updated_at=unixepoch() WHERE id=?1"
-          ).bind(ownWish.id, ownWish.choice_1).run();
-        } else {
-          await env.DB.prepare(
-            "UPDATE domain_wishes SET status='failed', notes=?2, updated_at=unixepoch() WHERE id=?1"
-          ).bind(ownWish.id, ownResult.error || 'connection failed').run();
-          await notifyAdminForDomainFailure(env, { site_id: payment.site_id, domain_name: ownWish.choice_1, reference: payment.reference }, ownResult.error);
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Own-domain handling error:', err);
-  }
 
   // Cache purge so the public site reflects "published" immediately.
   try {
@@ -1935,250 +1866,115 @@ function normalizePhone(raw) {
   return null;
 }
 
-// ── DOMAIN REGISTRATION FUNCTIONS ──────────────────────────────────────
+// Domain fulfilment runs on the existing quarter-hour payment maintenance schedule.
+// The registrar POST is never replayed, including after an ambiguous response.
+async function domainCloud(env, path, method="GET", body) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) throw Error("Cloudflare credentials unavailable");
+  const r=await fetch("https://api.cloudflare.com/client/v4"+path,{
+    method,headers:{Authorization:"Bearer "+env.CF_API_TOKEN,"Content-Type":"application/json",
+      ...(method==="POST"?{Prefer:"respond-async"}:{})},
+    body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(9000)
+  });
+  const data=await r.json();
+  if(!r.ok || !data.success) throw Error("Cloudflare "+r.status+" ("+(Number(data.errors?.[0]?.code)||0)+")");
+  return data.result;
+}
 
-async function registerDomainWithCloudflare(env, payment) {
-  if (!env.CF_API_TOKEN) return { success: false, error: "CF_API_TOKEN not configured" };
-  if (!env.CF_ACCOUNT_ID) return { success: false, error: "CF_ACCOUNT_ID not configured" };
+async function processDomain(env,job) {
+  const db=env.DB, host=job.hostname, account="/accounts/"+env.CF_ACCOUNT_ID;
+  const set=async (state,detail=null)=>db.prepare(
+    "UPDATE domain_jobs SET state=?1,detail=?2,updated=unixepoch() WHERE wish_id=?3 AND state=?4"
+  ).bind(state,detail,job.wish_id,job.state).run();
+  if(!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) ||
+    /(^|\.)websites\.co\.zw$/.test(host)) return set("review","Check the requested name");
+  const site=await db.prepare(`SELECT s.id,s.plan,p.currency,p.amount,p.domain_name,p.checkout_group FROM sites s JOIN payments p ON p.site_id=s.id
+    WHERE s.id=?1 AND p.reference=?2 AND p.kind='site_plan' AND p.status='paid' AND p.purpose='publish'
+      AND s.status='published' AND s.plan IN ('starter','pro') AND s.expires_at>unixepoch()`
+  ).bind(job.site_id,job.payment_ref).first();
+  if(!site || (job.tld===".com" && site.plan!=="pro")) return set("review","Check subscription and payment");
+  const registrar=account+"/registrar";
+  if(job.state==="approved"){
+    // Reserve a full US$12 slot even if the quote is lower. No failed attempt is retried automatically.
+    if(site.currency!=="USD" || site.amount!==50 || site.domain_name!==host || site.checkout_group!=="website:pro" || job.tld!==".com" || !/^[a-z0-9-]+\.com$/.test(host) || job.attempt_at) return set("review","Check purchase approval");
+    if(!env.CF_ACCOUNT_ID || !env.CF_API_TOKEN) return set("review","Missing registrar configuration");
+    const quote=(await domainCloud(env,registrar+"/domain-check","POST",{domains:[host]})).domains?.[0];
+    const cost=Math.round(Number(quote?.pricing?.registration_cost)*100);
+    if(!quote?.registrable || quote.name!==host || quote.tier!=="standard" || quote.pricing?.currency!=="USD" ||
+       !(cost>0 && cost<=1200 && Number(quote.pricing.registration_cost)<=12)) return set("review","Unavailable, premium or above US$12");
+    const claim=await db.prepare(`UPDATE domain_jobs SET state='registering',attempt_at=unixepoch(),cost_cents=?1,updated=unixepoch()
+       WHERE wish_id=?2 AND state='approved' AND hostname=?3 AND attempt_at IS NULL
+       AND NOT EXISTS(SELECT 1 FROM domain_jobs WHERE hostname=?3 AND attempt_at IS NOT NULL)
+       AND (SELECT COUNT(*) FROM domain_jobs WHERE attempt_at>=unixepoch()-86400)<10`
+    ).bind(cost,job.wish_id,host).run();
+    if(claim.meta.changes!==1) return set("review","Check prior attempts and daily limit");
+    job.state="registering";
+    const result=await domainCloud(env,registrar+"/registrations","POST",{domain_name:host,years:1,auto_renew:false});
+    if(result?.state==="succeeded") return set("connect");
+    if(["failed","action_required"].includes(result?.state)) return set("review","Check registrar before continuing");
+    return;
+  }
+  if(job.state==="registering"){
+    const status=await domainCloud(env,registrar+"/registrations/"+host+"/registration-status");
+    if(status.state==="succeeded") return set("connect");
+    if(["failed","action_required"].includes(status.state)) return set("review","Registrar needs attention");
+    return set("registering","Waiting for registrar");
+  }
+  if(job.state==="connect"){
+    // Only managed zones expressly cleared by the operator, or newly purchased here.
+    const zones=await domainCloud(env,"/zones?name="+host+"&account.id="+env.CF_ACCOUNT_ID);
+    const zone=zones.find(z=>z.name===host && z.status==="active" && z.account?.id===env.CF_ACCOUNT_ID);
+    if(!zone) return set("connect","Waiting for an active Cloudflare zone");
+    const existing=await db.prepare(`SELECT id FROM sites WHERE custom_domain=?1 AND id!=?2
+      UNION ALL SELECT id FROM domains WHERE hostname=?1 AND site_id!=?2 LIMIT 1`).bind(host,site.id).first();
+    if(existing) return set("review","Hostname already assigned");
+    const mapped=(await domainCloud(env,account+"/workers/domains?hostname="+host)).find(d=>d.hostname===host);
+    if(mapped && mapped.service!=="websites-cozw-render") return set("review","Another Worker uses this name");
+    if(!mapped){
+      const records=await domainCloud(env,"/zones/"+zone.id+"/dns_records?name="+host+"&per_page=100");
+      const routes=await domainCloud(env,"/zones/"+zone.id+"/workers/routes");
+      if(records.length>=100 || records.some(r=>["A","AAAA","CNAME","NS"].includes(r.type)) ||
+         routes.some(r=>r.script!=="websites-cozw-render")) return set("review","Existing DNS or Worker routes need review");
+    }
+    await db.prepare("INSERT OR IGNORE INTO domains(id,site_id,hostname,verified,ssl_status) VALUES(?1,?2,?3,0,'pending')")
+      .bind(crypto.randomUUID(),site.id,host).run();
+    if(!await db.prepare("SELECT id FROM domains WHERE site_id=?1 AND hostname=?2").bind(site.id,host).first())
+      return set("review","Hostname conflict");
+    if(!mapped) await domainCloud(env,account+"/workers/domains","PUT",{
+      hostname:host,zone_id:zone.id,service:"websites-cozw-render",environment:"production"
+    });
+    return set("verifying");
+  }
+  if(job.state==="verifying"){
+    const row=await db.prepare("SELECT id FROM domains WHERE site_id=?1 AND hostname=?2").bind(site.id,host).first();
+    if(!row) return set("review","Missing hostname record");
+    const probe=await fetch("https://"+host+"/.well-known/websites-connection",{redirect:"manual",signal:AbortSignal.timeout(8000)});
+    if(probe.status!==200 || (await probe.text())!==row.id) return set("verifying","Waiting for HTTPS and correct site route");
+    await db.batch([
+      db.prepare("UPDATE domains SET verified=1,ssl_status='active' WHERE id=?1 AND site_id=?2 AND hostname=?3").bind(row.id,site.id,host),
+      db.prepare(`UPDATE sites SET custom_domain=?1,custom_domain_status='active',cf_hostname_id=NULL,updated_at=unixepoch()
+        WHERE id=?2 AND (custom_domain IS NULL OR custom_domain='' OR custom_domain=?1 OR custom_domain_status!='active')`).bind(host,site.id),
+      db.prepare("UPDATE domain_wishes SET assigned=?1,status='active',updated_at=unixepoch() WHERE id=?2").bind(host,job.wish_id),
+      db.prepare("UPDATE domain_jobs SET state='active',detail=NULL,updated=unixepoch() WHERE wish_id=?1").bind(job.wish_id)
+    ]);
+  }
+}
 
-  try {
-    const domainName = payment.domain_name;
-    const accountBase = `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/registrar`;
-
-    const checkResp = await fetch(
-      `${accountBase}/domain-check`,
-      {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domains: [domainName] })
+async function runDomainJobs(env) {
+  const rows=await env.DB.prepare(`SELECT * FROM domain_jobs WHERE state IN ('approved','registering','connect','verifying')
+    ORDER BY updated LIMIT 5`).all();
+  for(const job of rows.results){
+    try { await processDomain(env,job); }
+    catch(e){
+      const reason=/^Cloudflare [0-9]+/.test(e.message)?e.message:"Check DNS, SSL or Cloudflare permissions";
+      if(/^Cloudflare 4(00|01|03|04|09|22) /.test(reason) && job.state!=="verifying"){
+        await env.DB.prepare("UPDATE domain_jobs SET state='review',detail=?1,updated=unixepoch() WHERE wish_id=?2 AND state=?3")
+          .bind(reason,job.wish_id,job.state).run();
+        continue;
       }
-    );
-    const checkData = await checkResp.json();
-    const checkResult = (checkData.result?.domains || [])[0];
-
-    if (!checkResp.ok || !checkData.success || !checkResult?.registrable) {
-      return { success: false, error: checkResult?.reason || "Domain not available" };
+      await env.DB.prepare(`UPDATE domain_jobs SET detail=?1,updated=unixepoch()
+        WHERE wish_id=?2 AND state=?3`).bind(reason,job.wish_id,job.state).run();
     }
-
-    const site = await env.DB.prepare("SELECT owner_id FROM sites WHERE id = ?1").bind(payment.site_id).first();
-    if (!site) return { success: false, error: "Site not found" };
-
-    const owner = await env.DB.prepare("SELECT email, phone, name FROM owners WHERE id = ?1").bind(site.owner_id).first();
-
-    const registerResp = await fetch(
-      `${accountBase}/registrations`,
-      {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain_name: domainName })
-      }
-    );
-    const registerData = await registerResp.json();
-
-    if (!registerResp.ok || !registerData.success) {
-      return { success: false, error: registerData.errors?.[0]?.message || registerData.result?.error?.message || "Registration failed" };
-    }
-    const regState = registerData.result?.state;
-    if (regState === "failed" || regState === "blocked") {
-      return { success: false, error: registerData.result?.error?.message || `Registration ${regState}` };
-    }
-
-    await env.DB.prepare(
-      "UPDATE sites SET custom_domain=?2, custom_domain_status='pending', updated_at=unixepoch() WHERE id=?1"
-    ).bind(payment.site_id, domainName).run();
-
-    const cfResult = await cfProvisionHostname(env, domainName);
-    if (cfResult.ok) {
-      await env.DB.prepare(
-        "UPDATE sites SET cf_hostname_id=?2, updated_at=unixepoch() WHERE id=?1"
-      ).bind(payment.site_id, cfResult.hostname_id).run();
-    }
-
-    await env.DB.prepare(
-      `INSERT INTO domains (id, site_id, hostname, verified, ssl_status, created_at) 
-       VALUES (?1, ?2, ?3, 1, 'pending', CURRENT_TIMESTAMP)`
-    ).bind('dom_' + crypto.randomUUID().replace(/-/g, "").slice(0, 12), payment.site_id, domainName).run();
-
-    if (owner?.phone) {
-      const message = `✅ Great news! Your domain ${domainName} has been registered successfully!\n\n` +
-        `Your SSL certificate is being provisioned. Your site will be live at https://${domainName} within 24-48 hours.`;
-      await sendWhatsApp(env, owner.phone, message);
-    }
-
-    return { success: true, domain: domainName, message: `Domain ${domainName} registered successfully` };
-  } catch (e) {
-    return { success: false, error: String(e?.message || e) };
   }
-}
-
-async function provisionCustomHostname(env, payment) {
-  try {
-    const domainName = payment.domain_name;
-    const cfResult = await cfProvisionHostname(env, domainName);
-
-    if (!cfResult.ok) {
-      return { ok: false, error: cfResult.error || "Cloudflare hostname provisioning failed" };
-    }
-
-    await env.DB.prepare(
-      "UPDATE sites SET custom_domain=?2, cf_hostname_id=?3, custom_domain_status='pending', updated_at=unixepoch() WHERE id=?1"
-    ).bind(payment.site_id, domainName, cfResult.hostname_id).run();
-
-    const site = await env.DB.prepare("SELECT owner_id FROM sites WHERE id = ?1").bind(payment.site_id).first();
-
-    if (site) {
-      const owner = await env.DB.prepare("SELECT phone FROM owners WHERE id = ?1").bind(site.owner_id).first();
-
-      if (owner?.phone) {
-        const instructions = buildDnsInstructions(domainName, cfResult);
-        let message = `🔗 We've started connecting ${domainName} to your site!\n\n` +
-          `Add this DNS record at wherever you manage ${domainName}'s DNS:\n\n` +
-          `CNAME: ${domainName} → websites.co.zw\n\n`;
-
-        if (instructions.txt_validation) {
-          message += `Also add this TXT record for SSL validation:\n` +
-            `TXT: ${instructions.txt_validation.name} → ${instructions.txt_validation.value}\n\n`;
-        }
-
-        message += `Once added, your site will be live at https://${domainName} within a few hours.`;
-        await sendWhatsApp(env, owner.phone, message);
-      }
-    }
-
-    return { ok: true, domain: domainName };
-  } catch (e) {
-    console.error('Custom domain provisioning failed:', e);
-    return { ok: false, error: String(e?.message || e) };
-  }
-}
-
-async function notifyAdminForCozwRegistration(env, payment) {
-  try {
-    const site = await env.DB.prepare("SELECT site_name, draft_subdomain FROM sites WHERE id=?1").bind(payment.site_id).first();
-
-    const message = `📧 New .co.zw domain registration request after payment\n\n` +
-      `Site: ${site?.site_name || payment.site_id}\n` +
-      `Domain: ${payment.domain_name}\n` +
-      `Payment Reference: ${payment.reference}\n` +
-      `Site URL: https://${site?.draft_subdomain || ''}.websites.co.zw\n\n` +
-      `Please register this domain manually and update the site's custom_domain field.`;
-
-    console.log('COZW Registration Request:', { site_id: payment.site_id, domain: payment.domain_name, ref: payment.reference });
-
-    if (env.SLACK_WEBHOOK) {
-      await fetch(env.SLACK_WEBHOOK, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: message })
-      });
-    }
-
-    await env.DB.prepare("UPDATE payments SET domain_status='admin_notified' WHERE reference=?1").bind(payment.reference).run();
-  } catch (e) {
-    console.error('Failed to notify admin for .co.zw registration:', e);
-  }
-}
-
-async function notifyAdminForDomainFailure(env, payment, error) {
-  try {
-    const message = `❌ Domain registration FAILED\n\n` +
-      `Domain: ${payment.domain_name}\n` +
-      `Payment Reference: ${payment.reference}\n` +
-      `Site ID: ${payment.site_id}\n` +
-      `Error: ${error}\n\n` +
-      `Please investigate and register this domain manually.`;
-
-    console.error('Domain registration failed:', { domain: payment.domain_name, ref: payment.reference, error });
-
-    if (env.SLACK_WEBHOOK) {
-      await fetch(env.SLACK_WEBHOOK, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: message })
-      });
-    }
-
-    await env.DB.prepare("UPDATE payments SET domain_status='failed', domain_error=?2 WHERE reference=?1").bind(payment.reference, error).run();
-  } catch (e) {
-    console.error('Failed to notify admin about domain failure:', e);
-  }
-}
-
-async function cfProvisionHostname(env, hostname) {
-  if (!env.CF_API_TOKEN || !env.CF_ZONE_ID) {
-    return { ok: false, error: "CF_API_TOKEN or CF_ZONE_ID not configured" };
-  }
-  try {
-    const resp = await fetch(
-      `https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/custom_hostnames`,
-      {
-        method: "POST",
-        headers: { "Authorization": `Bearer ${env.CF_API_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hostname,
-          ssl: { method: "txt", type: "dv", settings: { min_tls_version: "1.0", http2: "on" } },
-        }),
-      }
-    );
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      if (data.errors?.[0]?.code === 1406) {
-        const existing = await cfGetHostname(env, hostname);
-        return existing.ok
-          ? { ok: true, hostname_id: existing.hostname_id, already_existed: true }
-          : { ok: false, error: "hostname exists but could not fetch ID" };
-      }
-      return { ok: false, error: data.errors?.[0]?.message || `CF API ${resp.status}` };
-    }
-    return {
-      ok: true,
-      hostname_id: data.result?.id,
-      ssl_status: data.result?.ssl?.status,
-      ownership_verification: data.result?.ownership_verification || null,
-    };
-  } catch (e) {
-    return { ok: false, error: String(e?.message) };
-  }
-}
-
-async function cfGetHostname(env, hostname) {
-  try {
-    const resp = await fetch(
-      `https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/custom_hostnames?hostname=${encodeURIComponent(hostname)}`,
-      { headers: { "Authorization": `Bearer ${env.CF_API_TOKEN}` } }
-    );
-    const data = await resp.json().catch(() => ({}));
-    const result = data.result?.[0];
-    if (!result) return { ok: false, error: "not_found" };
-    return {
-      ok: true,
-      hostname_id: result.id,
-      ssl_status: result.ssl?.status,
-      hostname_status: result.status,
-      ownership_verification: result.ownership_verification || null,
-    };
-  } catch (e) {
-    return { ok: false, error: String(e?.message) };
-  }
-}
-
-function buildDnsInstructions(hostname, cf) {
-  const instructions = {
-    cname: {
-      type: "CNAME",
-      name: hostname,
-      value: "websites.co.zw",
-      note: "Add this to your domain registrar's DNS settings to point your domain at your site.",
-    },
-  };
-
-  const valRecord = cf?.ssl_validation_records?.[0] || cf?.ownership_verification;
-  if (valRecord) {
-    instructions.txt_validation = {
-      type: valRecord.type || "TXT",
-      name: valRecord.name || `_cf-custom-hostname.${hostname}`,
-      value: valRecord.value || valRecord.txt_value || "",
-      note: "Add this TXT record to validate your SSL certificate. Remove it once the certificate is active.",
-    };
-  }
-
-  return instructions;
 }
 
 // v1.3 addon activation

@@ -268,3 +268,17 @@ CREATE INDEX IF NOT EXISTS idx_sites_status ON sites(status);
 CREATE INDEX IF NOT EXISTS idx_variant_options_product_id ON variant_options(product_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS owners_email_identity_unique ON owners(lower(trim(email))) WHERE email IS NOT NULL AND trim(email)<>'';
+CREATE TABLE IF NOT EXISTS domain_jobs (
+  wish_id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  payment_ref TEXT NOT NULL,
+  hostname TEXT NOT NULL,
+  tld TEXT NOT NULL,
+  state TEXT NOT NULL,
+  attempt_at INTEGER,
+  cost_cents INTEGER,
+  detail TEXT,
+  updated INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE(site_id,tld)
+);
+CREATE INDEX IF NOT EXISTS domain_jobs_due ON domain_jobs(state,updated);

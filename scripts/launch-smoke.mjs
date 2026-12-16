@@ -282,7 +282,7 @@ const pay = (path, body, authHeaders) => payments.fetch(request(path, body, auth
   const stats=await auth.fetch(request('/api/admin/stats',undefined,{authorization:'Bearer fixture'}),env);
   const review=(await stats.json()).payment_review;
   assert.ok(review.some(r=>r.reference===held && r.reason==='No Paynow response'));
-  assert.ok(review.some(r=>r.reason==='Review domain request'));
+  assert.ok(review.some(r=>r.reason==='Review domain queue'));
   const recovered=await auth.fetch(request('/api/payments/'+reference,undefined,headers),env);
   assert.equal((await recovered.json()).payment.status,'paid');
   console.log('Single prompt, pending recovery, atomic rollback, callback races, ZiG, renewal retry and admin exceptions passed');
@@ -454,4 +454,87 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const retail=await(await run()).json();
   assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM products WHERE site_id=? AND status='draft'").get(retail.id).n,2);
   console.log('Verified account, consent, media, theme, products, duplicate recovery and ownership passed');
+}
+// Domain queue. All DNS, HTTPS, payment and registrar calls use local fixtures.
+{
+  const previous=globalThis.fetch;
+  const env={...environment,ADMIN_SECRET:'fixture',CF_ACCOUNT_ID:'fixture',CF_API_TOKEN:'fixture'};
+  env.PAYMENTS_WORKER={fetch:r=>payments.fetch(r,env)};
+  const maintenance=new PaymentReconciler({},env);
+  const state=(id,tld='.com')=>sqlite.prepare('SELECT * FROM domain_jobs WHERE site_id=? AND tld=?').get(id,tld);
+  const local=(id,action,body,authHeaders=headers)=>auth.fetch(request('/api/sites/'+id+'/'+action,body,authHeaders),env);
+  const admin=async (path,body)=>auth.fetch(request('/api/admin/domain-queue/'+path,body,{authorization:'Bearer fixture'},'PUT'),env);
+  const calls=[],maps=[];
+  let ssl=false,quote='11.17';
+  globalThis.fetch=async(input,opts)=>{
+    const url=new URL(input);
+    if(url.hostname==='www.paynow.co.zw')return previous(input,opts);
+    if(url.pathname==='/.well-known/websites-connection')
+      return ssl?render.fetch(new Request(input),env):new Response('waiting',{status:503});
+    assert.equal(url.hostname,'api.cloudflare.com');
+    const ok=result=>Response.json({success:true,result});
+    if(url.pathname.endsWith('/domain-check')) return ok({domains:[{name:JSON.parse(opts.body).domains[0],
+      registrable:true,tier:'standard',pricing:{currency:'USD',registration_cost:quote}}]});
+    if(url.pathname.endsWith('/registrations')){
+      const order=JSON.parse(opts.body);
+      calls.push(order);
+      if(order.domain_name==='lostresponse.com')throw Error('fixture timeout');
+      return ok({state:'in_progress'});
+    }
+    if(url.pathname.endsWith('/registration-status'))return ok({state:'succeeded'});
+    if(url.pathname.endsWith('/zones'))return ok([{id:'z',name:url.searchParams.get('name'),status:'active',account:{id:'fixture'}}]);
+    if(url.pathname.endsWith('/workers/domains')&&opts.method==='PUT'){
+      maps.push(JSON.parse(opts.body).hostname);return ok({});
+    }
+    if(/(dns_records|workers\/routes|workers\/domains)$/.test(url.pathname))return ok([]);
+    throw Error('Unexpected fixture operation');
+  };
+  const purchase=async id=>{
+    sqlite.prepare("INSERT INTO sites(id,owner_id,site_name,status,plan,content) VALUES(?,'owner','Example','draft','starter','{}')").run(id);
+    const wish=await local(id,'domain-wish',{choice_1:id,tld:'.co.zw',plan:'pro'});
+    assert.equal(wish.status,200);
+    assert.equal((await local(id,'domain-wish',{choice_1:id,tld:'.com',plan:'pro'})).status,200);
+    const input={currency:'USD',phone:'0772000000',email:'owner@example.test',plan:'pro',confirmed_com:id+'.com'};
+    assert.equal((await local(id,'publish',{...input,confirmed_com:'changed.com'})).status,409);
+    const {reference}=await (await local(id,'publish',input)).json();
+    assert.equal(state(id),undefined);
+    provider.get(reference).status='Paid';
+    await pay('/pay/status?ref='+reference,undefined,headers);
+    assert.equal(state(id).state,'approved');
+    assert.equal(state(id,'.co.zw').state,'manual');
+  };
+  try{
+    await purchase('example');
+    await Promise.all([maintenance.reconcile(),maintenance.reconcile()]);
+    assert.deepEqual(calls,[{domain_name:'example.com',years:1,auto_renew:false}]);
+    const wish=state('example','.co.zw').wish_id;
+    const body={status:'registered',assigned:'example.co.zw',verified_owner:true};
+    assert.equal((await admin(wish,{...body,verified_owner:false})).status,400);
+    assert.equal((await admin(wish,{...body,assigned:'different.co.zw'})).status,400);
+    assert.equal((await admin(wish,body)).status,200);
+    for(let i=0;i<3;i++)await maintenance.reconcile();
+    assert.deepEqual(maps.sort(),['example.co.zw','example.com']);
+    assert.equal(state('example').state,'verifying');
+    assert.equal((await local('example','primary-domain',{hostname:'example.com'})).status,409);
+    ssl=true;
+    await maintenance.reconcile();
+    assert.equal(state('example').state,'active');
+    assert.equal(state('example','.co.zw').state,'active');
+    assert.equal((await local('example','primary-domain',{hostname:'example.co.zw'})).status,200);
+    assert.equal((await local('example','primary-domain',{hostname:'example.com'},{authorization:'Bearer '+otherToken})).status,409);
+    const redirect=await render.fetch(new Request('https://example.com/services?day=1'),env);
+    assert.equal(redirect.headers.get('location'),'https://example.co.zw/services?day=1');
+    await purchase('expensive');
+    quote='12.01';await maintenance.reconcile();
+    assert.equal(state('expensive').state,'review');
+    assert.equal(calls.length,1);
+    quote='11.17';await purchase('lostresponse');
+    await maintenance.reconcile();await maintenance.reconcile();
+    assert.equal(calls.length,2);
+    assert.equal(state('lostresponse').state,'connect');
+    for(let i=0;i<8;i++)sqlite.prepare("INSERT INTO domain_jobs(wish_id,site_id,payment_ref,hostname,tld,state,attempt_at,cost_cents) VALUES(?,?,'mock','mock.com','.com','active',unixepoch(),1200)").run('wish'+i,'mock'+i);
+    await purchase('dailycap');await maintenance.reconcile();
+    assert.equal(state('dailycap').state,'review');assert.equal(calls.length,2);
+    console.log('Paid orders, domain confirmations, registrar limits, single attempt, local ownership, TLS, aliases and primary switching passed');
+  }finally{globalThis.fetch=previous;}
 }

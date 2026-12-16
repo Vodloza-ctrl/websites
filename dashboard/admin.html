@@ -313,15 +313,19 @@ main{overflow-x:hidden;padding:28px 28px 60px}
     <!-- PAGE: DOMAIN QUEUE -->
     <div id="page-domains" class="page" style="display:none">
       <div class="page-header">
-        <div><h1>Domain queue</h1><div class="sub">Customer domain registrations — submit pending to ZISPA or registrar</div></div>
+        <div><h1>Domain queue</h1><div class="sub">Register paid .co.zw choices through your local registrar. Confirm the exact Cloudflare zone before connection.</div></div>
         <div style="display:flex;gap:8px">
           <select class="select" id="domainStatusFilter" onchange="loadDomainQueue()">
-            <option value="pending">Pending</option>
             <option value="all">All statuses</option>
-            <option value="checking">Checking</option>
-            <option value="registered">Registered</option>
-            <option value="active">Active</option>
-            <option value="failed">Failed</option>
+            <option value="manual">Local registration</option>
+            <option value="ownership">Confirm ownership</option>
+            <option value="approved">Queued for purchase</option>
+            <option value="registering">Registrar processing</option>
+            <option value="connect">DNS setup</option>
+            <option value="verifying">HTTPS verification</option>
+            <option value="review">Needs review</option>
+            <option value="active">Live</option>
+            <option value="closed_test">Closed tests</option>
           </select>
           <button class="btn btn-ghost" onclick="loadDomainQueue()">↺ Refresh</button>
         </div>
@@ -411,17 +415,15 @@ main{overflow-x:hidden;padding:28px 28px 60px}
 <!-- Assign domain modal -->
 <div class="modal-backdrop" id="assignDomainModal">
   <div class="modal">
-    <div class="modal-head"><h3>Assign domain</h3><button class="modal-close" onclick="closeModal('assignDomainModal')">✕</button></div>
+    <div class="modal-head"><h3>Review domain</h3><button class="modal-close" onclick="closeModal('assignDomainModal')">✕</button></div>
     <div class="modal-body">
       <p style="font-size:13px;color:var(--ink2);margin-bottom:14px">Enter the domain that was successfully registered and is ready to point at the site.</p>
-      <div class="fld-group"><label class="fld">Registered domain</label><input class="input" id="assignDomainValue" placeholder="e.g. elitesports.co.zw"></div>
+      <div class="fld-group"><label class="fld">Exact registered domain, without www or https</label><input class="input" id="assignDomainValue" placeholder="e.g. elitesports.co.zw"></div>
       <div class="fld-group"><label class="fld">Notes (optional)</label><input class="input" id="assignDomainNotes" placeholder="e.g. Registered via ZISPA ref #12345"></div>
       <div class="fld-group"><label class="fld">Status</label>
         <select class="select" id="assignDomainStatus" style="width:100%">
-          <option value="checking">Checking availability</option>
-          <option value="registered">Submitted to registrar</option>
-          <option value="active">Active (domain live)</option>
-          <option value="failed">Failed / unavailable</option>
+          <option value="checking">Hold for review</option>
+          <option value="registered">Ownership verified · connect through Cloudflare</option>
         </select>
       </div>
       <input type="hidden" id="assignDomainWishId">
@@ -799,18 +801,19 @@ function renderDomainQueueTable(wishes) {
     return;
   }
   tbody.innerHTML = wishes.map(function(w){
-    var badge = {
-      pending:    '<span class="badge badge-gold">Pending</span>',
-      checking:   '<span class="badge badge-blue">Checking</span>',
-      registered: '<span class="badge badge-blue">Submitted</span>',
-      active:     '<span class="badge badge-green">Active</span>',
-      failed:     '<span class="badge badge-red">Failed</span>',
-    }[w.status] || '<span class="badge badge-grey">'+esc(w.status)+'</span>';
-
+    var states={manual:"Register locally",ownership:"Check ownership",approved:"Queued for purchase",
+      registering:"Registrar processing",connect:"DNS setup",verifying:"Checking HTTPS",active:"Live",
+      review:"Needs review",closed_test:"Test closed"};
+    var badge='<span class="badge '+(w.state==="active"?"badge-green":w.state?"badge-gold":"badge-grey")+'">'+
+      esc(states[w.state||w.status]||"No paid order")+'</span>';
+    if(w.state && w.state!=="active" && Date.now()/1000-w.created_at>172800) badge+=' <strong>Over 48h</strong>';
+    if(w.detail) badge+='<div>'+esc(w.detail)+'</div>';
+    if(w.cost_cents) badge+='<div>Registrar quote US$'+(w.cost_cents/100).toFixed(2)+'</div>';
+    var choicesSuffix=w.tld==="own"?"":w.tld;
     var choices = [
-      w.choice_1 ? w.choice_1+w.tld : null,
-      w.choice_2 ? w.choice_2+w.tld : null,
-      w.choice_3 ? w.choice_3+w.tld : null,
+      w.choice_1 ? w.choice_1+choicesSuffix : null,
+      w.choice_2 ? w.choice_2+choicesSuffix : null,
+      w.choice_3 ? w.choice_3+choicesSuffix : null,
     ].filter(Boolean);
 
     var date = w.created_at ? new Date(w.created_at*1000).toLocaleDateString() : "—";
@@ -827,9 +830,8 @@ function renderDomainQueueTable(wishes) {
       '<td style="color:var(--ink3);font-size:12px">'+date+'</td>'+
       '<td>'+badge+assigned+notes+'</td>'+
       '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
-        '<button class="btn btn-green btn-sm" onclick=\'openAssignDomain('+JSON.stringify(w.id)+','+JSON.stringify(w.choice_1+(w.tld||'.co.zw'))+')\'>Assign</button>'+
-        (w.status!=="active" ? '<button class="btn btn-ghost btn-sm" onclick=\'quickUpdateDomain('+JSON.stringify(w.id)+','+JSON.stringify("checking")+')\'>Checking</button>' : '')+
-        (w.status!=="failed" ? '<button class="btn btn-red btn-sm" onclick=\'quickUpdateDomain('+JSON.stringify(w.id)+','+JSON.stringify("failed")+')\'>Failed</button>' : '')+
+        (["manual","ownership","review","connect","verifying"].includes(w.state) ?
+          '<button class="btn btn-green btn-sm" data-wish="'+esc(w.id)+'" data-name="'+esc(w.hostname||choices[0])+'" onclick="openAssignDomain(this.dataset.wish,this.dataset.name)">Review</button>' : "—")+
       '</div></td>'+
     '</tr>';
   }).join("");
@@ -839,7 +841,7 @@ window.openAssignDomain = function(wishId, suggested) {
   document.getElementById("assignDomainWishId").value = wishId;
   document.getElementById("assignDomainValue").value  = suggested || "";
   document.getElementById("assignDomainNotes").value  = "";
-  document.getElementById("assignDomainStatus").value = "active";
+  document.getElementById("assignDomainStatus").value = "checking";
   document.getElementById("assignDomainModal").classList.add("open");
 };
 
@@ -849,25 +851,16 @@ window.saveAssignDomain = async function() {
   var notes    = document.getElementById("assignDomainNotes").value.trim();
   var status   = document.getElementById("assignDomainStatus").value;
   try {
-    var body = { status: status };
+    if(status==="registered" && !confirm("I verified ownership of "+assigned+" and the active Cloudflare zone. Connect this hostname to the customer website and issue SSL? This does not purchase a domain.")) return;
+    var body = { status: status, verified_owner:status==="registered" };
     if (assigned) body.assigned = assigned;
     if (notes)    body.notes    = notes;
     var r = await fetch(ADMIN_API+"/domain-queue/"+encodeURIComponent(wishId), {
       method:"PUT", headers:adminHeaders(), body:JSON.stringify(body)
     });
     if (!r.ok) throw new Error((await r.json().catch(()=>({}))).error || "failed");
-    toast(status==="active" ? "Domain marked active — owner notified via WhatsApp ✓" : "Domain status updated ✓","ok");
+    toast(status==="registered" ? "Connection queued. HTTPS must pass before activation." : "Held for review","ok");
     closeModal("assignDomainModal");
-    loadDomainQueue();
-  } catch(e) { toast("Error: "+e.message,"err"); }
-};
-
-window.quickUpdateDomain = async function(wishId, status) {
-  try {
-    await fetch(ADMIN_API+"/domain-queue/"+encodeURIComponent(wishId), {
-      method:"PUT", headers:adminHeaders(), body:JSON.stringify({ status: status })
-    });
-    toast("Status → "+status,"ok");
     loadDomainQueue();
   } catch(e) { toast("Error: "+e.message,"err"); }
 };
