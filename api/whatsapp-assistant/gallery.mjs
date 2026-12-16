@@ -364,7 +364,7 @@ export async function deliver(e,phone,r){
     type:'reply',reply:{id:'demo_'+title.toLowerCase().replaceAll(' ','_'),title}
    }))}};
   }else{
-   const {url,message,button}=r.card||{url:r.contact.url,message:r.contact.body,button:'Message Lenni'};
+   const {url,message,button}=r.card||{url:r.contact.url,message:r.contact.body,button:r.contact.button||'Message Lenni'};
    interactive={type:'cta_url',body:{text:message},action:{name:'cta_url',parameters:{display_text:button,url}}};
    if(r.card)interactive.header={type:'image',image:{link:url+'/cover.jpg'}};
   }

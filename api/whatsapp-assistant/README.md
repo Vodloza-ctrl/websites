@@ -41,7 +41,7 @@ Customers can request HUMAN, resume with BOT, opt out with STOP and restart with
 
 ## Private demo enquiries and support
 
-The site renderer routes the private demo button to the verified assistant. A customer must send the WhatsApp draft before the gateway can respond. This message cannot establish ownership. The assistant offers pricing, a go-live conversation and direct support. It cannot publish a site. The preview credential stays on the renderer.
+The site renderer routes the private demo button to the verified assistant. A customer must send the WhatsApp draft before the gateway can respond. This message cannot establish ownership. The assistant offers both annual prices, a Go live button for a new self-service trial and direct support for the exact private design. It cannot publish a site. The preview credential stays on the renderer.
 
 Customers can type LENNI or HUMAN. The staff inbox shows the request, business, category and WZ reference. Use search to locate the reference, review the conversation and reply from the business number within the messaging window. Use **Resolve and resume AI** when finished. Customers can also send BOT. STOP still opts out.
 

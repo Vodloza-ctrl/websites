@@ -100,6 +100,12 @@ const privateIntro=name=>"Hi, I viewed the website concept you prepared for "+na
 const interest=thread({category:'beauty-salon',brand:'Earlier',step:'details'});
 assert.match(await interest(privateIntro('Bloom & Beauty')),/private website demo for Bloom & Beauty/);
 assert.match(await interest('Prices'),/US\$30/);
+assert.match(await interest('What about .com?'),/US\$30.*co\.zw.*US\$50.*\.com/);
+const go=await interest('Go live');
+assert.match(go,/intent=trial/);assert.doesNotMatch(go,/wa\.me|paused/);
+assert.match(await interest('I want .com'),/intent=trial/);
+assert.match(await ask('Go live'),/intent=trial/);
+assert.match(await ask('How much is .com?'),/US\$50/);
 const taking=await interest('Can you change my logo?');
 assert.match(taking,/paused/);
 const direct=new URL(taking.split('\n').at(-1));
@@ -352,7 +358,7 @@ try{
  const tap=title=>({...msg('',randomUUID(),num),type:'interactive',interactive:{button_reply:{title}}});
  await post([tap('Prices')]);await wait(41);
  assert.match(sent.at(-1).interactive.body.text,/US\$30/);
- const click=tap('Go live');
+ const click=tap('Talk to Lenni');
  await post([click,click,msg('Please call me',randomUUID(),num)]);await wait(42);
  const contact=sent.at(-1).interactive;
  assert.equal(sent.at(-1).to,num);
@@ -362,7 +368,7 @@ try{
  assert.equal(directDraft.pathname,'/263716173131');
  const open=async()=>(await(await action('list')).json()).rows.find(r=>r.phone===num);
  const record=await open();
- assert.equal(record.state,'human');assert.equal(record.topic,'Going live');assert.equal(record.brand,'Luna & Co');
+ assert.equal(record.state,'human');assert.equal(record.topic,'Private demo');assert.equal(record.brand,'Luna & Co');
  assert.equal(record.concept,true);assert.ok(!record.answered);assert.equal(record.step,undefined);
  assert.ok(directDraft.searchParams.get('text').includes(record.ref));
  assert.ok(directDraft.searchParams.get('text').includes('Luna & Co'));
@@ -380,6 +386,12 @@ try{
  assert.equal(sent.at(-1).type,'text');assert.match(sent.at(-1).text.body,/https:\/\/wa.me\/263716173131/);
  assert.ok(!sent.some(r=>r.to==='263716173131'));
  console.log('Private claim, quick replies, staff reference, reply, closure, fallback and no automatic forwarding passed');
+ await post([msg(privateIntro('Test Studio'),randomUUID(),num)]);await wait(47);
+ await post([tap('Prices')]);await wait(48);
+ assert.match(sent.at(-1).interactive.body.text,/US\$30.*US\$50/);
+ await post([tap('Go live')]);await wait(49);
+ assert.deepEqual(sent.at(-1).interactive.action.parameters,{display_text:'Start free trial',url:'https://www.websites.co.zw/?intent=trial#start'});
+ assert.equal((await open()).state,'bot');
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
  assert.equal(await post([msg('private')]),503);

@@ -143,7 +143,7 @@ function gather(brief,text,stage){
 
 // Private demos are enquiries. Text sent via wa.me never proves ownership.
 const conceptMessage=/^Hi, I viewed the website concept you prepared for (.{1,240}) and I['’]d like to discuss making it official[.! ]*$/iu;
-const directRequest=/^(?:support(?: please)?|help from the team|team|consultant|live chat|talk to lenni|lenni|owner|manager|go live)[?!. ]*$|\b(human|customer service|customer support|(?:need|want|contact|get|reach) (?:technical )?support|(?:talk|speak) (?:with|to) (?:support|a consultant|an advisor)|(?<!estate |travel |insurance |property )agent|person|staff|someone|representative|(?:talk|speak) to (?:the |your )?team|complaint|refund|munhu|umuntu|mushandi|isisebenzi|(?:speak to|talk to|contact|reach|chat with|message|ask|connect me (?:to|with)) (?:the |your )?(?:owner|manager|lenni)|(?:hi|hello|please|hey) lenni)\b|^lenni\b/i;
+const directRequest=/^(?:support(?: please)?|help from the team|team|consultant|live chat|talk to lenni|lenni|owner|manager)[?!. ]*$|\b(human|customer service|customer support|(?:need|want|contact|get|reach) (?:technical )?support|(?:talk|speak) (?:with|to) (?:support|a consultant|an advisor)|(?<!estate |travel |insurance |property )agent|person|staff|someone|representative|(?:talk|speak) to (?:the |your )?team|complaint|refund|munhu|umuntu|mushandi|isisebenzi|(?:speak to|talk to|contact|reach|chat with|message|ask|connect me (?:to|with)) (?:the |your )?(?:owner|manager|lenni)|(?:hi|hello|please|hey) lenni)\b|^lenni\b/i;
 const urgentIssue=/\b(?:payment (?:failed|missing|not (?:showing|reflecting|received)|issue|problem)|(?:already )?paid (?:but|and|twice)|(?:my )?(?:web)?site (?:is |has gone )?(?:down|offline|broken|not (?:working|loading))|(?:locked out|can['’]?t|cannot|unable to) (?:log ?in|sign ?in|access my (?:site|account))|charged twice|still (?:not working|waiting)|unresolved)\b/i;
 export function needsPerson(text){
  return directRequest.test(text)||urgentIssue.test(text);
@@ -177,14 +177,30 @@ function handoff(chat,text,history,tr){
  'Ngimise izimpendulo ze-AI. Isicelo senu sisebhokisini lethu ('+b.ref+'). Bhalani lapha kumbe licindezele uMessage Lenni bese lithumela umlayezo. Lingathumeli amaphasiwedi, amakhodi loba imininingwane yokubhadala. Thumelani BOT ukuqala futhi.');
  return {chat,model:'handoff',output:body+'\n'+url,contact:{body:body.replace('open the link below','tap Message Lenni'),url}};
 }
+function annualPlans(tr){
+ return tr('Standard websites cost US$30 per year with .co.zw or US$50 per year with .com.',
+  'Website ine .co.zw iUS$30 pagore, kana US$50 pagore ne.com.',
+  'Iwebhusayithi ye.co.zw yiUS$30 ngomnyaka, eye.com yiUS$50 ngomnyaka.');
+}
+function signup(chat,tr){
+ const url=root+'?intent=trial'+(types.has(chat.category)?'&template='+chat.category:'')+'#start';
+ const body=annualPlans(tr)+'\n\n'+tr('Start a free 14-day trial. Enter your business name, choose a template and sign in. Choose your domain when you’re ready to upgrade.',
+  'Edzai mahara kwemazuva 14. Isai zita rebhizinesi, sarudzai template mozopinda. Sarudzai domain pamunobhadhara.',
+  'Zamani mahala okwamalanga angu-14. Fakani ibizo lebhizimusi, likhethe ithemplethi lingene. Khethani idomeyini nxa selibhadhala.')+
+  (chat.brief.concept?tr(' This starts a new site. To keep the exact private design, reply LENNI.',
+   ' Iyi iwebsite itsva. Tumirai LENNI kana muchida dhizaini yedemo iyoyo.',
+   ' Le yiwebhusayithi entsha. Thumelani LENNI nxa lifuna idizayini yedemo leyo.'):'');
+ if(!chat.brief.concept)chat.step='trial';
+ return {chat,model:'signup',output:body+'\n'+url,contact:{body,url,button:'Start free trial'}};
+}
 function conceptMenu(chat,tr,pricing=false){
  const name=chat.brand?' for '+chat.brand:'';
  const welcome=tr('Thanks for viewing the private website demo'+name+'. I’m the Websites Zimbabwe assistant. What would you like to change, or are you ready to go live?',
   'Maita basa nekuona demo rewebsite. Munoda kuchinja chii kana kuti magadzirira kuti website ibude?',
   'Siyabonga ngokubona idemo yewebhusayithi. Lifuna ukutshintsha ini kumbe selilungele ukuyethula?');
- const price=tr('Our standard .co.zw websites start at US$30 a year. Lenni can confirm the price for this particular design before you commit.',
-  'Mawebsite e.co.zw anotangira paUS$30 pagore. Lenni anogona kusimbisa mutengo wedhizaini iyi.',
-  'Amawebhusayithi e.co.zw aqala ku-US$30 ngomnyaka. ULenni angaqinisekisa intengo yedizayini le.');
+ const price=annualPlans(tr)+' '+tr('Both include hosting, editing and WhatsApp enquiries. The .com plan also includes priority support. Choose Go live to start a free 14-day trial.',
+  'Ose ane hosting, kugadzirisa website uye WhatsApp. Sarudzai Go live kuti muedze mahara kwemazuva 14.',
+  'Womabili alehosting, ukulungisa iwebhusayithi leWhatsApp. Khethani Go live lizame mahala okwamalanga angu-14.');
  const body=(pricing?price:welcome)+' '+tr('Reply LENNI for personal help.','Tumirai LENNI kuti mutaure naye.','Thumelani LENNI ukukhuluma laye.');
  return {chat,model:'concept',output:body,choices:pricing?['Go live','Talk to Lenni']:['Prices','Go live','Talk to Lenni']};
 }
@@ -213,6 +229,13 @@ export async function respond(env,chat,m,history=[]) {
   return conceptMenu(chat,tr);
  }
  if(needsPerson(text))return handoff(chat,text,history,tr);
+ const domainChoice=/(?:^|\s)(?:\.(?:co\.zw|com)|dot (?:com|co (?:dot )?zw))\b/i.test(text);
+ const launch=/\b(?:go live|take (?:my |the )?(?:web)?site live|start now|start (?:my |a |the )?(?:free )?trial|sign me up|ready to (?:start|publish)|make it official)\b/i.test(text);
+ const buying=/\b(?:i want|i choose|i prefer|i need|i['’]ll take|go with|choose|buy|get me)\b/i.test(text);
+ if(m.kind==='text'&&!/\b(?:not|don['’]?t|cannot|can['’]?t|issue|problem|failed|already paid)\b/i.test(text)){
+  if(((launch&&(chat.step==='concept'||/\bgo live\b/i.test(text)))||(domainChoice&&buying))&&!/\b(?:cost|how much|prices?)\b/i.test(text))return signup(chat,tr);
+  if(domainChoice||/^(?:\$?50|\$?30) plan[?.! ]*$/i.test(text))return conceptMenu(chat,tr,true);
+ }
  if(chat.step==='concept'&&m.kind==='text'){
   if(/^(?:start over|reset|different business|another business|bot|menu|start|demo\s*:.*|preview\s*:.*)[!. ]*$/i.test(text)){
    chat.brief={};chat.brand='';chat.step='';chat.category='';
@@ -221,7 +244,8 @@ export async function respond(env,chat,m,history=[]) {
   }else if(/^(?:hello|hi|hey|help|options|mhoro|sawubona)[!. ]*$/i.test(text)){
    return conceptMenu(chat,tr);
   }else{
-   // The existing private design needs a person for changes or activation.
+   if(/^(?:yes|yes please|start free trial|sign up|start|ready|activate|publish|i[’']m ready)[.! ]*$/i.test(text))return signup(chat,tr);
+   // A request to edit the existing private design still needs staff.
    return handoff(chat,text,history,tr);
   }
  }
