@@ -153,7 +153,7 @@ export function mount(root,sites){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
         add('h3','Photos and brand colour','margin:18px 0 6px;font-size:17px');
         if(imagesEnabled){
-          add('div','Send a photo to Websites Zimbabwe. Type one of these captions under it before sending.');
+          add('div','Send a photo and choose Logo, Banner or Gallery. You can also add a caption like “Use this as my website banner”.');
           const list=add('div','','display:grid;grid-template-columns:auto 1fr;gap:8px 14px;margin:12px 0;font-size:15px');
           for(const [caption,label] of [['SITE LOGO','Use as your logo'],['SITE BANNER','Change the main photo'],['ADD GALLERY','Add a gallery photo'],['REPLACE GALLERY 1','Replace the first photo']]){
             const code=document.createElement('strong'),meaning=document.createElement('span');
@@ -172,7 +172,7 @@ export function mount(root,sites){
         }
         add('h3','Website text','margin:18px 0 6px;font-size:17px');
         if(copyEnabled){
-          add('div','Send MY TEXT to WhatsApp to see the sections you can edit. Review the new words and approve before saving.');
+          add('div','Try “Make my About section more professional” or “Set my tagline to Made in Bulawayo”. Send MY TEXT to see your options.');
           button('Disable text editing',()=>refresh({action:'disableText',id}));
         }else{
           add('div','Allow this number to rewrite website text with AI and approve changes on WhatsApp. You can also use Edit text on your site card without linking a phone.');
@@ -183,7 +183,7 @@ export function mount(root,sites){
         add('h3','Products','margin:18px 0 6px;font-size:17px');
         if(products){
           add('strong','Product editing enabled');
-          add('div','Send MY PRODUCTS for prices and stock. To add an item, send a photo captioned ADD PRODUCT Red dress | 25 | 3 for three dresses at US$25 each. Review the preview before confirming. ');
+          add('div','Try “Show my products”, “Add Red dress for $25, 3 in stock” or “Mark Red dress as sold”. Review the details before saving.');
           button('Disable product editing',()=>refresh({action:'disableProducts',id}));
         }else{
           add('div','Product editing is off. Enabling edits lets anyone with this phone add public product photos, change prices and stock, or archive products after WhatsApp confirmation.');

@@ -3065,6 +3065,16 @@ export class MerchantDirectory extends WorkerEntrypoint {
     const env=this.env,db=env.DB;
     if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
     const identity=await merchantPhone(env,phone);
+    if(action==='editing'&&Number.isInteger(ts)){
+      const row=await db.prepare(`SELECT m.link_id link,substr(s.site_name,1,70) title,
+        EXISTS(SELECT 1 FROM merchant_images g WHERE g.link_id=m.link_id AND g.enabled<=?2) images,
+        EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=m.link_id AND g.enabled_at<=?2) products,
+        EXISTS(SELECT 1 FROM merchant_copy g WHERE g.link_id=m.link_id AND g.enabled<=?2) copy
+        FROM merchant_links m JOIN sites s ON s.id=m.site_id AND m.owner_id=s.owner_id JOIN owners o ON o.id=s.owner_id
+        WHERE m.phone_hash=?1 AND m.activated<=?2 AND m.expires>unixepoch() AND o.is_demo=0 AND coalesce(s.is_prospect_demo,0)=0`)
+        .bind(identity,ts).first();
+      return Response.json(row||{});
+    }
     if(action==='images')return merchantImages(env,identity,data,form?.get('photo'));
     if(action==='copy')return siteCopy(req,env,null,{identity,ts,command:String(data.command||'')});
     if(action==='products')return merchantProducts(env,identity,data,form?.get('photo'));
@@ -3092,7 +3102,7 @@ const shopTemplates=new Set(('beauty-salon beauty-atelier beauty-maison personal
 const shopHelp='MY PRODUCTS lists codes. Replace #abc123 with your code\nADD PRODUCT Red dress | 25 | 3\nPRICE #abc123 | 20\nSTOCK #abc123 | 4\nSOLD #abc123\nREMOVE PRODUCT #abc123\nFor a photo, use ADD PRODUCT with price and quantity as its caption, or PHOTO #abc123. Prices are USD. Each change needs confirmation.';
 async function merchantProducts(env,identity,data,photo){
   const db=env.DB, {ts,media}=data;
-  const reply=text=>Response.json({text});
+  const reply=(text,code)=>Response.json({text,code});
   const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
   const stale=()=>reply('This preview expired or the product changed. Send MY PRODUCTS and start again.');
   const access=`SELECT s.id,s.site_name,s.template_id,s.custom_domain,s.status,g.link_id,g.code,g.draft,g.deadline,
@@ -3110,7 +3120,8 @@ async function merchantProducts(env,identity,data,photo){
   const query=`SELECT id,name,base_price,stock,status,has_variants,product_type,image_url,updated_at
     FROM products WHERE site_id=?1 AND status!='archived'`;
   const clear=db.prepare('UPDATE merchant_products SET draft=NULL,code=NULL,deadline=NULL WHERE link_id=?1 AND code=?2').bind(site.link_id,site.code);
-  if(/^CANCEL PRODUCT$/i.test(cmd)){
+  if(/^CANCEL PRODUCT(?: [a-f0-9]{10})?$/i.test(cmd)){
+    if(cmd.length>14&&cmd.slice(-10).toLowerCase()!==site.code)return stale();
     await clear.run();
     return reply('Product preview cleared.');
   }
@@ -3161,7 +3172,7 @@ async function merchantProducts(env,identity,data,photo){
     return reply(title+' · '+op+'\n'+(before?'Current · '+detail(before)+'\n':'')+
       (remove?'Archive this product and remove it from the shop.':'New · '+detail(next))+
       (image?'\nThe attached photo will become the public product photo.':'')+
-      '\n\nApply to the catalogue now? Send CONFIRM '+code+' within 10 minutes or CANCEL PRODUCT. This replaces any earlier preview.');
+      '\n\nApply to the catalogue now? Send CONFIRM '+code+' within 10 minutes or CANCEL PRODUCT. This replaces any earlier preview.',code);
   }
   if(draft!==site.draft)return stale();
   if(image&&!photo)return Response.json({media:image});
@@ -3241,7 +3252,7 @@ async function siteCopy(request,env,origin,wa){
   const db=env.DB;
   const body=wa?{}:(await readJson(request)||{});
   function result(obj,status=200){
-    const response=jsonResp(wa?{text:obj.message||obj.error}:obj,wa?200:status,origin);
+    const response=jsonResp(wa?{text:obj.message||obj.error,code:obj.code}:obj,wa?200:status,origin);
     response.headers.set('Cache-Control','private, no-store');
     return response;
   }
@@ -3271,7 +3282,8 @@ async function siteCopy(request,env,origin,wa){
   const title=site.site_name.slice(0,80);
   const command=wa?.command?.trim()||'';
   const save=/^SAVE TEXT ([a-f0-9]{10})$/i.exec(command);
-  if(wa&&/^CANCEL TEXT$/i.test(command)){
+  if(wa&&/^CANCEL TEXT(?: [a-f0-9]{10})?$/i.test(command)){
+    if(command.length>11&&command.slice(-10).toLowerCase()!==site.code)return stale();
     await db.prepare('UPDATE merchant_copy SET code=NULL,preview=NULL,deadline=NULL WHERE link_id=?1 AND code IS ?2').bind(site.link_id,site.code).run();
     return result({message:'Preview cancelled. Your website is unchanged.'});
   }
@@ -3319,7 +3331,7 @@ async function siteCopy(request,env,origin,wa){
     if(!held.meta.changes)return stale();
     return result({message:title+' · '+label+'\nCurrent\n'+(old.slice(0,900)||'No custom text')+'\n\nProposed\n'+value+
       '\n\nCheck every detail. '+(live?'This updates your live site.':'This saves your site without publishing it.')+
-      '\nSend SAVE TEXT '+code+' within 10 minutes or CANCEL TEXT.'});
+      '\nSend SAVE TEXT '+code+' within 10 minutes or CANCEL TEXT.',code});
   }
   if(action!=='save'||(!wa&&body.approved!==true))return fail('Review and approve the text first.');
   c[key]=value;

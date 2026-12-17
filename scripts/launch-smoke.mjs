@@ -749,6 +749,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.match(await chatCopy('MY TEXT'),/About/);
   const preview=await chatCopy('Rewrite my About to sound friendly');
   assert.match(preview,/next dress/);
+  assert.match((await lookup("copy",{command:"CANCEL TEXT 0000000000"})).text,/changed/);
   const approveText=preview.match(/SAVE TEXT [a-f0-9]+/)[0];
   assert.equal((await (await copy('read')).json()).version,original.version);
   assert.equal((await copy('save',{...edit,value:'Handmade dresses.',approved:true})).status,200);
@@ -783,6 +784,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   env.TRIAL_FILES={put:async(k)=>uploads.push(k),delete:async()=>{}};
   assert.match((await picture('MY IMAGES')).text,/Enable image/);
   assert.equal(await accessImage('enableImages'),1);
+  const mode=await lookup("editing");
+  assert.ok(mode.images&&mode.link&&mode.copy&&mode.products);
+  assert.deepEqual(await lookup("editing",{phone:"263771111111"}),{});
   assert.match((await lookup('images',{command:'MY IMAGES',phone:'263771111111'})).text,/Enable image/);
   const uploadImage=async code=>{
     const message={phone,action:'images',ts:Math.floor(Date.now()/1000),command:'SAVE IMAGE '+code};
@@ -838,6 +842,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.match((await uploadImage(p4.code)).text,/changed/);
   const p5=await picture('SITE LOGO',mediaInfo);
   assert.equal(await accessImage('disableImages'),0);
+  assert.equal((await lookup("editing")).images,0);
   assert.match((await uploadImage(p5.code)).text,/Enable image/);
   await accessImage('enableImages');
   await textOp('REMOVE SITE LOGO');
