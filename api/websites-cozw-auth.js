@@ -3016,6 +3016,12 @@ async function merchantDashboard(request,env,origin){
       WHERE owner_id=?1 AND link_id=?2 AND activated IS NULL AND verified IS NOT NULL
       AND expires>unixepoch() AND ${merchantEligible}`).bind(owner,String(body.id||'')).run();
     if(!result.meta.changes)return conflict();
+  }else if(action==='enableImages'||action==='disableImages'){
+    const query=action==='enableImages'?
+      `INSERT OR REPLACE INTO merchant_images(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links
+       WHERE owner_id=?1 AND link_id=?2 AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}`:
+      'DELETE FROM merchant_images WHERE owner_id=?1 AND link_id=?2';
+    if(!(await db.prepare(query).bind(owner,String(body.id||'')).run()).meta.changes)return conflict();
   }else if(action==='enableText'||action==='disableText'){
     const query=action==='enableText'?
       `INSERT OR REPLACE INTO merchant_copy(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links
@@ -3038,6 +3044,7 @@ async function merchantDashboard(request,env,origin){
     await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
   }else if(action!=='status')return reply({},400);
   const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,unixepoch() serverTime,
+    EXISTS(SELECT 1 FROM merchant_images g WHERE g.link_id=merchant_links.link_id) imagesEnabled,
     EXISTS(SELECT 1 FROM merchant_copy g WHERE g.link_id=merchant_links.link_id) copyEnabled,
     EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=merchant_links.link_id) products FROM merchant_links
     WHERE owner_id=?1 AND (expires>unixepoch() OR (activated IS NULL AND expires>unixepoch()-86400))
@@ -3058,6 +3065,7 @@ export class MerchantDirectory extends WorkerEntrypoint {
     const env=this.env,db=env.DB;
     if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
     const identity=await merchantPhone(env,phone);
+    if(action==='images')return merchantImages(env,identity,data,form?.get('photo'));
     if(action==='copy')return siteCopy(req,env,null,{identity,ts,command:String(data.command||'')});
     if(action==='products')return merchantProducts(env,identity,data,form?.get('photo'));
     const result=(status,extra={})=>Response.json({status,...extra});
@@ -3330,4 +3338,144 @@ async function siteCopy(request,env,origin,wa){
     if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
   }
   return result({message:title+' · '+label+' saved. '+(live?'Your live site may take a few minutes to refresh.':'Your publishing status is unchanged.')});
+}
+
+// Keep only Meta media references until a verified owner approves a specific change.
+async function merchantImages(env,identity,data,photo){
+  const db=env.DB,ts=data.ts;
+  const reply=(text,extra={})=>Response.json({text,...extra});
+  const stale=()=>reply('This preview expired or was replaced. Send MY IMAGES and try again.');
+  const site=Number.isInteger(ts)&&await db.prepare(`SELECT s.id,s.site_name,s.content,s.template_id,s.status,s.plan,s.custom_domain,
+    g.owner_id,g.link_id,g.code,g.preview,g.deadline FROM merchant_images g
+    JOIN merchant_links m ON m.link_id=g.link_id AND m.owner_id=g.owner_id
+    JOIN sites s ON m.site_id=s.id AND m.owner_id=s.owner_id JOIN owners o ON o.id=s.owner_id
+    WHERE m.phone_hash=?1 AND m.activated<=?2 AND g.enabled<=?2 AND m.expires>unixepoch()
+    AND o.is_demo=0 AND coalesce(s.is_prospect_demo,0)=0`).bind(identity,ts).first();
+  if(!site)return reply('Link your number and choose Enable image editing in the dashboard.\nhttps://www.websites.co.zw/dashboard/customer#merchant');
+  const editor='https://www.websites.co.zw/editor/?site='+encodeURIComponent(site.id);
+  const raw=JSON.parse(site.content||'{}');
+  if(!raw?.content||typeof raw.content!=='object'||Array.isArray(raw.content))return reply('Open your editor and save the website first.\n'+editor);
+  const c=raw.content,images=c.images??={},theme=raw.theme??={};
+  if(typeof images!=='object'||Array.isArray(images)||typeof theme!=='object'||Array.isArray(theme))return reply('Use the editor to check your images.\n'+editor);
+  const rich=Array.isArray(c.gallery)||(!images.gallery?.length&&site.template_id==='creative-studio');
+  const gallery=rich?(c.gallery||[]):(images.gallery||[]);
+  if(!Array.isArray(gallery))return reply('Check your gallery in the editor.\n'+editor);
+  const logo=images.logo||c.logo_url,hero=images.hero||c.hero_image_url||c.hero_image;
+  const title=String(site.site_name).replace(/[\r\n]/g,' ').slice(0,80);
+  const help=()=>reply(title+'\nLogo · '+(logo?'set':'none')+'\nBanner · '+(hero?'set':'none')+'\nGallery · '+gallery.length+' items\nAccent · '+(theme.custom_accent||'template colour')+
+    '\n\nSend one photo at a time. Use one of these captions\nSITE LOGO\nSITE BANNER\nADD GALLERY\nREPLACE GALLERY 1\n\nOr send a message\nSHOW SITE LOGO\nSHOW SITE BANNER\nSHOW GALLERY 1\nMOVE GALLERY 2 TO 1\nREMOVE GALLERY 1\nREMOVE SITE LOGO\nREMOVE SITE BANNER\nSITE COLOUR teal\n\nUse a number from 1 to the gallery size. For colours, try teal, blue, green, red, gold, purple or a code like #15654D. Review each change before saving.\n'+editor);
+  const cmd=String(data.command||'').trim().toUpperCase();
+  const clear=db.prepare('UPDATE merchant_images SET preview=NULL,deadline=NULL,code=NULL WHERE link_id=?1 AND code IS ?2').bind(site.link_id,site.code);
+  if(/^CANCEL IMAGE(?: [A-F0-9]{10})?$/.test(cmd)){
+    if(cmd!=='CANCEL IMAGE'&&cmd.slice(-10).toLowerCase()!==site.code)return stale();
+    await clear.run();
+    return reply('Image preview cancelled. Nothing was changed.');
+  }
+  if(site.deadline&&site.deadline<=nowSec())await clear.run();
+  const save=/^SAVE IMAGE ([A-F0-9]{10})$/.exec(cmd);
+  const version=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([site.content,site.template_id,site.status,site.site_name,site.plan]))));
+  if(save&&(!site.preview||site.code!==save[1].toLowerCase()||site.deadline<=nowSec()))return stale();
+  const draft=save?JSON.parse(site.preview):{command:cmd,media:data.media||null,version};
+  if(version!==draft.version)return reply('Your website changed. Review the latest images before trying again.\n'+editor);
+  const op=draft.command;
+  const galleryOp=/^(SHOW|REPLACE|REMOVE|MOVE) GALLERY ([1-9]\d?)(?: TO ([1-9]\d?))?$/.exec(op);
+  const colour=/^SITE COLOU?R (#[0-9A-F]{6}|TEAL|BLUE|GREEN|RED|GOLD|PURPLE)$/.exec(op);
+  const upload=['SITE LOGO','SITE BANNER','ADD GALLERY'].includes(op)||galleryOp?.[1]==='REPLACE';
+  const remove=['REMOVE SITE LOGO','REMOVE SITE BANNER'].includes(op);
+  const view=/^SHOW SITE (LOGO|BANNER)$/.exec(op);
+  if(!upload&&!remove&&!galleryOp&&!colour&&!view)return help();
+  if(upload&&(!/^\d{1,28}$/.test(draft.media?.media)||!/^([A-Za-z0-9+/]{43}=|[a-f0-9]{64})$/i.test(draft.media?.digest)))
+    return reply('Send a JPEG or PNG as a WhatsApp photo with '+op+' as the caption. Maximum 5 MB.');
+  if(!upload&&draft.media)return reply('Send this command as text without a photo.');
+  const index=Number(galleryOp?.[2])-1,to=Number(galleryOp?.[3])-1;
+  let existing,description,warning='';
+  const item=gallery[index];
+  if(galleryOp){
+    if(index>=gallery.length||to>=gallery.length||(galleryOp[1]==='MOVE')!==!!galleryOp[3]||to===index)
+      return reply('Choose valid, different gallery positions. Your gallery has '+gallery.length+' items.');
+    if(item?.video_url||item?.type==='video')return reply('Manage this video in your full editor.\n'+editor);
+    existing=typeof item==='string'?item:item?.url||item?.thumbnail;
+  }
+  const ownImage=url=>typeof url==='string'&&url.startsWith('https://assets.websites.co.zw/sites/'+site.id+'/')&&
+    /^https:\/\/assets\.websites\.co\.zw\/[a-zA-Z0-9_./-]+$/.test(url)&&!url.includes('..');
+  if(view){
+    const current=view[1]==='LOGO'?logo:hero;
+    if(!current)return reply('No custom image here yet. Send a photo with the caption SITE '+view[1]+'.');
+    return ownImage(current)?reply(title+' · '+view[1],{image:current}):reply('View this image in the editor.\n'+editor);
+  }
+  if(galleryOp?.[1]==='SHOW')return reply(title+' · Gallery '+(index+1)+(ownImage(existing)?'':'\nView this item in your editor.\n'+editor),ownImage(existing)?{image:existing}:{});
+  if(op==='ADD GALLERY'||galleryOp){
+    if(rich&&images.gallery?.length)return reply('This site has two gallery formats. Review them in the editor first.\n'+editor);
+    if(Array.isArray(theme.sections)&&!theme.sections.includes('gallery'))warning='\nYour selected sections do not include a gallery. Check visibility in your editor.';
+  }
+  const atLimit=rich?gallery.length>=(site.plan==='pro'?40:12):gallery.length+Number(!!logo)+Number(!!hero)>=10;
+  if((op==='ADD GALLERY'&&atLimit)||(!rich&&atLimit&&((op==='SITE LOGO'&&!logo)||(op==='SITE BANNER'&&!hero))))
+    return reply('Your image slots are full. Replace or remove a photo first.');
+  let url;
+  if(colour){
+    const palette={TEAL:'#11665E',BLUE:'#1859AB',GREEN:'#197042',RED:'#BC2838',GOLD:'#AE7917',PURPLE:'#7044A1'};
+    theme.custom_accent=theme.accent=palette[colour[1]]||colour[1];
+    description='Change the website accent colour to '+theme.custom_accent+'.';
+  }else if(op.endsWith('SITE LOGO')||op.endsWith('SITE BANNER')){
+    const isLogo=op.endsWith('LOGO');
+    existing=isLogo?logo:hero;
+    if(remove&&!existing)return reply('There is no custom image in this slot.');
+    description=(remove?'Remove':existing?'Replace':'Add')+(isLogo?' the logo.':' the main banner.');
+    if(remove){
+      if(isLogo){delete images.logo;delete c.logo_url}
+      else{delete images.hero;delete c.hero_image_url;delete c.hero_image}
+      warning='\nYour template may show its default instead.';
+    }
+  }else if(op==='ADD GALLERY')description='Add gallery photo '+(gallery.length+1)+'.';
+  else if(galleryOp[1]==='MOVE'){
+    description='Move gallery item '+(index+1)+' to position '+(to+1)+'.';
+    gallery.splice(to,0,gallery.splice(index,1)[0]);
+  }else if(galleryOp[1]==='REMOVE'){
+    description='Remove gallery photo '+(index+1)+'.';
+    gallery.splice(index,1);
+  }else description='Replace gallery photo '+(index+1)+'.';
+  const live=['published','grace'].includes(site.status);
+  if(!save){
+    const code=uid(5);
+    const held=await db.prepare(`UPDATE merchant_images SET code=?1,preview=?2,deadline=unixepoch()+600
+      WHERE link_id=?3 AND enabled<=?4`).bind(code,JSON.stringify(draft),site.link_id,ts).run();
+    if(!held.meta.changes)return stale();
+    return reply(title+' · Preview\n'+description+warning+(upload?'\nOnly approve photos you have permission to publish.':'')+
+      (live?'\nThis updates your live site.':'\nThis saves without publishing.')+
+      '\nOnly the latest preview works. Choose below within 10 minutes, or send SAVE IMAGE '+code+' or CANCEL IMAGE.',
+      {code,image:upload?{id:draft.media.media}:ownImage(existing)?existing:null});
+  }
+  if(upload&&!photo)return Response.json({media:draft.media});
+  let file;
+  if(upload){
+    if(!['image/jpeg','image/png'].includes(photo.type)||!photo.size||photo.size>5242880)return reply('Use a JPEG or PNG under 5 MB.');
+    file='sites/'+site.id+'/gallery/'+uid()+(photo.type==='image/png'?'.png':'.jpg');
+    url='https://assets.websites.co.zw/'+file;
+    if(op==='SITE LOGO')images.logo=url;
+    else if(op==='SITE BANNER')images.hero=url;
+    else if(op==='ADD GALLERY')gallery.push(rich?{id:'gal_'+uid(8),url,thumbnail:url,caption:'',category:'',type:'',video_url:''}:url);
+    else gallery[index]=typeof item==='object'&&item?{...item,url,thumbnail:url}:url;
+  }
+  if(galleryOp||op==='ADD GALLERY'){
+    if(rich)c.gallery=gallery;
+    else images.gallery=gallery;
+  }
+  c._copyVersion=uid();
+  const mutation=db.prepare(`UPDATE sites SET content=?1,updated_at=unixepoch() WHERE id=?2 AND owner_id=?3
+    AND content IS ?4 AND template_id=?5 AND site_name=?6 AND status=?7 AND plan IS ?8 AND coalesce(is_prospect_demo,0)=0
+    AND EXISTS(SELECT 1 FROM merchant_images g JOIN merchant_links m ON m.link_id=g.link_id AND m.owner_id=g.owner_id
+      JOIN owners o ON o.id=m.owner_id WHERE g.link_id=?9 AND g.code=?10 AND g.deadline>unixepoch()
+      AND m.expires>unixepoch() AND m.phone_hash=?11 AND m.site_id=?2 AND m.owner_id=?3 AND o.is_demo=0)`)
+    .bind(JSON.stringify(raw),site.id,site.owner_id,site.content,site.template_id,site.site_name,site.status,site.plan,site.link_id,site.code,identity);
+  if(file)await env.TRIAL_FILES.put(file,await photo.arrayBuffer(),{httpMetadata:{contentType:photo.type}});
+  const [changed]=await db.batch([mutation,clear]);
+  if(!changed.meta.changes){
+    if(file)await env.TRIAL_FILES.delete(file);
+    return stale();
+  }
+  if(live){
+    await purgePublicCache(env,site.id);
+    if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
+  }
+  return reply(title+' · Change saved.'+warning+'\nCheck how your template displays it in the editor.\n'+editor);
 }

@@ -1114,7 +1114,7 @@ window.onSave = async function() {
     });
     if (!r.ok) {
       if(r.data?.error==="text_changed"){
-        toast("Website text changed elsewhere. Copy your unsaved edits and reload before saving.","err");
+        toast("Website changed elsewhere. Copy your unsaved edits and reload before saving.","err");
       }else if (r.data && r.data.error === "template_not_unlocked") {
         toast("That template needs to be unlocked first ($" + r.data.price + ") — open the template picker to unlock it.", "err");
       } else {
@@ -1845,7 +1845,7 @@ window.clearVariantGrid = async function(productId) {
 };
 
 window.triggerUpload=function(type){var el=document.getElementById(type+"File");if(el)el.click();};
-window.handleUpload=async function(type,input){var file=input.files[0];if(!file)return;if(countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}showProgress(type,true);var url=await uploadToR2(file,type);showProgress(type,false);if(!url){toast("Upload failed — try again","err");return;}state.images[type]=url;renderImagePreviews();updateImgCount();markDirty();toast("Uploaded ✓","ok");};
+window.handleUpload=async function(type,input){var file=input.files[0];if(!file)return;if(!state.images[type]&&countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}showProgress(type,true);var url=await uploadToR2(file,type);showProgress(type,false);if(!url){toast("Upload failed — try again","err");return;}state.images[type]=url;renderImagePreviews();updateImgCount();markDirty();toast("Uploaded ✓","ok");};
 function showProgress(type,show){var p=document.getElementById(type+"Progress");if(p)p.style.display=show?"block":"none";}
 window.removeImage=function(type){delete state.images[type];renderImagePreviews();updateImgCount();markDirty();};
 function renderImagePreviews(){["logo","hero"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}

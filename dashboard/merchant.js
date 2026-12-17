@@ -90,7 +90,7 @@ export function mount(root,sites){
   function render(data){
     clearInterval(tick);
     current=data;
-    const {state,id,site,ending,expires,products,copyEnabled}=data;
+    const {state,id,site,ending,expires,products,copyEnabled,imagesEnabled}=data;
     root.replaceChildren();
     if(state==='unavailable'){root.hidden=true;document.querySelector('a[href="#merchant"]')?.remove();return}
     const heading={off:'Link your WhatsApp number',waiting:'Send your message',confirm:'Confirm your website',expired:'Your code has expired',linked:'WhatsApp connected'};
@@ -151,6 +151,25 @@ export function mount(root,sites){
 
       }else if(state==='linked'){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
+        add('h3','Photos and brand colour','margin:18px 0 6px;font-size:17px');
+        if(imagesEnabled){
+          add('div','Send a photo to Websites Zimbabwe. Type one of these captions under it before sending.');
+          const list=add('div','','display:grid;grid-template-columns:auto 1fr;gap:8px 14px;margin:12px 0;font-size:15px');
+          for(const [caption,label] of [['SITE LOGO','Use as your logo'],['SITE BANNER','Change the main photo'],['ADD GALLERY','Add a gallery photo'],['REPLACE GALLERY 1','Replace the first photo']]){
+            const code=document.createElement('strong'),meaning=document.createElement('span');
+            code.textContent=caption;meaning.textContent=label;list.append(code,meaning);
+          }
+          add('div','Send one photo at a time. Check the preview and tap Save change within 10 minutes. Send MY IMAGES for more options.');
+          const chat=add('a','Open WhatsApp',controls+primary+'display:inline-block;text-decoration:none');
+          chat.href='https://wa.me/263791121374?text=MY%20IMAGES';
+          chat.target='_blank';chat.rel='noopener noreferrer';
+          button('Disable image editing',()=>refresh({action:'disableImages',id}));
+        }else{
+          add('div','Allow this phone to change your logo, main photo, gallery and brand colour. Every change needs approval in WhatsApp.');
+          button('Enable image editing',()=>{
+            if(confirm('Allow anyone using the phone ending '+ending+' to approve image and colour changes for '+name+'?'))refresh({action:'enableImages',id});
+          });
+        }
         add('h3','Website text','margin:18px 0 6px;font-size:17px');
         if(copyEnabled){
           add('div','Send MY TEXT to WhatsApp to see the sections you can edit. Review the new words and approve before saving.');
@@ -175,7 +194,7 @@ export function mount(root,sites){
         const a=add('a','Open full editor',controls+'display:inline-block');
         a.href='/editor/?site='+encodeURIComponent(site);
         if(sites.length>1){
-          add("div","Switching websites turns off both editing permissions.","margin-top:16px");
+          add("div","Switching websites turns off all WhatsApp editing permissions.","margin-top:16px");
           const choice=picker();
           button('Switch site',()=>refresh({action:'switch',site:choice.value,id}));
         }
