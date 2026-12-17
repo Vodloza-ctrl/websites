@@ -1113,7 +1113,9 @@ window.onSave = async function() {
       })
     });
     if (!r.ok) {
-      if (r.data && r.data.error === "template_not_unlocked") {
+      if(r.data?.error==="text_changed"){
+        toast("Website text changed elsewhere. Copy your unsaved edits and reload before saving.","err");
+      }else if (r.data && r.data.error === "template_not_unlocked") {
         toast("That template needs to be unlocked first ($" + r.data.price + ") — open the template picker to unlock it.", "err");
       } else {
         toast("Couldn't save — try again", "err");

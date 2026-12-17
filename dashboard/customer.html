@@ -448,6 +448,14 @@
 
     var sites = await getSites();
     var grid  = document.getElementById("grid");
+    grid.addEventListener("click",async event=>{
+      const b=event.target.closest("[data-copy]");
+      if(!b)return;
+      b.disabled=true;
+      try{await (await import("/dashboard/site-copy.js")).openCopy(b.dataset.copy)}
+      catch{alert("The text editor could not open. Please refresh the dashboard.")}
+      finally{b.disabled=false}
+    });
     var sub   = document.getElementById("subcount");
 
     if (!sites){
@@ -467,7 +475,7 @@
       jump.style.cssText="display:inline-block;color:#126052;font-weight:600;margin:0 0 16px;padding:6px 0";
       grid.before(jump);
     }
-    import("/dashboard/merchant.js?v=timer1").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
+    import("/dashboard/merchant.js?v=copy1").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
     sites = tagDemoSites(sites);
     sub.textContent = sites.length===0 ? "No sites yet" : sites.length+" site"+(sites.length===1?"":"s");
     grid.innerHTML = "";
@@ -568,6 +576,7 @@
       '<a class="btn btn-ghost" href="'+esc(editorUrl(s))+'">Edit</a>'+
       '<a class="btn btn-quiet" href="'+esc(switchTemplateUrl(s))+'" title="Switch template">&#x229E;</a>';
 
+    if(!s._is_demo&&!DEMO)actions+='<button class="btn btn-ghost" data-copy="'+esc(s.id)+'">Edit text</button>';
     // Keep sites available until pending payments settle.
     if (!s._is_demo && !s.pending_purpose) {
       actions += '<button class="btn btn-danger" onclick="openDeleteModal(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\')" title="Delete site">🗑️</button>';

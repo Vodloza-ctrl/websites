@@ -90,7 +90,7 @@ export function mount(root,sites){
   function render(data){
     clearInterval(tick);
     current=data;
-    const {state,id,site,ending,expires,products}=data;
+    const {state,id,site,ending,expires,products,copyEnabled}=data;
     root.replaceChildren();
     if(state==='unavailable'){root.hidden=true;document.querySelector('a[href="#merchant"]')?.remove();return}
     const heading={off:'Link your WhatsApp number',waiting:'Send your message',confirm:'Confirm your website',expired:'Your code has expired',linked:'WhatsApp connected'};
@@ -151,12 +151,23 @@ export function mount(root,sites){
 
       }else if(state==='linked'){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
+        add('h3','Website text','margin:18px 0 6px;font-size:17px');
+        if(copyEnabled){
+          add('div','Send MY TEXT to WhatsApp to see the sections you can edit. Review the new words and approve before saving.');
+          button('Disable text editing',()=>refresh({action:'disableText',id}));
+        }else{
+          add('div','Allow this number to rewrite website text with AI and approve changes on WhatsApp. You can also use Edit text on your site card without linking a phone.');
+          button('Enable text editing',()=>{
+            if(confirm('Allow anyone using the phone ending '+ending+' to approve website text changes for '+name+'?'))refresh({action:'enableText',id});
+          });
+        }
+        add('h3','Products','margin:18px 0 6px;font-size:17px');
         if(products){
           add('strong','Product editing enabled');
-          add('div','Send MY PRODUCTS for prices and stock. To add an item, send a photo captioned ADD PRODUCT Red dress | 25 | 3 for three dresses at US$25 each. Review the preview before confirming. Switching sites turns editing off.');
+          add('div','Send MY PRODUCTS for prices and stock. To add an item, send a photo captioned ADD PRODUCT Red dress | 25 | 3 for three dresses at US$25 each. Review the preview before confirming. ');
           button('Disable product editing',()=>refresh({action:'disableProducts',id}));
         }else{
-          add('div','Read-only. Enabling edits lets anyone with this phone add public product photos, change prices and stock, or archive products after WhatsApp confirmation.');
+          add('div','Product editing is off. Enabling edits lets anyone with this phone add public product photos, change prices and stock, or archive products after WhatsApp confirmation.');
           button('Enable product editing',()=>{
             if(confirm('Allow the phone ending '+ending+' to change the catalogue for '+name+'?'))refresh({action:'enableProducts',id});
           });
@@ -164,6 +175,7 @@ export function mount(root,sites){
         const a=add('a','Open full editor',controls+'display:inline-block');
         a.href='/editor/?site='+encodeURIComponent(site);
         if(sites.length>1){
+          add("div","Switching websites turns off both editing permissions.","margin-top:16px");
           const choice=picker();
           button('Switch site',()=>refresh({action:'switch',site:choice.value,id}));
         }
