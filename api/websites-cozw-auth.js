@@ -2983,23 +2983,33 @@ async function merchantDashboard(request,env,origin){
   const body=request.method==='POST'?await readJson(request):{};
   const action=request.method==='GET'?'status':body?.action;
   const conflict=()=>reply({error:'Refresh the link status. If this number is already linked, send UNLINK WEBSITE from that phone first.'},409);
-  let token;
+  let token,issuedId;
   if(action==='start'){
-    await db.prepare("DELETE FROM merchant_links WHERE expires<=unixepoch() OR NOT "+merchantEligible).run();
+    await db.prepare("DELETE FROM merchant_links WHERE (expires<=unixepoch() AND (activated IS NOT NULL OR expires<=unixepoch()-86400)) OR NOT "+merchantEligible).run();
     const raw=String(body.phone||'').trim();
     const phone=normalizePhone(raw);
     if(!/^\+?[\d ()-]{8,25}$/.test(raw)||!/^[1-9]\d{7,14}$/.test(phone||'')||
        (phone.startsWith('263')&&!/^2637\d{8}$/.test(phone))||phone==='263791121374')
       return reply({error:'Enter your WhatsApp mobile number including the country code.'},400);
     token=uid(24);
+    issuedId=uid();
     const hash=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
     const inserted=await db.prepare(`INSERT OR IGNORE INTO merchant_links(owner_id,site_id,link_id,phone_hash,ending,token_hash,expires)
       SELECT owner_id,id,?3,?4,?5,?6,unixepoch()+600 FROM sites WHERE owner_id=?1 AND id=?2
       ON CONFLICT(owner_id) DO UPDATE SET site_id=excluded.site_id,link_id=excluded.link_id,
        phone_hash=excluded.phone_hash,ending=excluded.ending,token_hash=excluded.token_hash,
        verified=NULL,activated=NULL,expires=excluded.expires WHERE merchant_links.expires<=unixepoch()`)
-      .bind(owner,String(body.site||''),uid(),await merchantPhone(env,phone),phone.slice(-4),hash).run();
+      .bind(owner,String(body.site||''),issuedId,await merchantPhone(env,phone),phone.slice(-4),hash).run();
     if(!inserted.meta.changes)return conflict();
+  }else if(action==='regenerate'){
+    // Rotate both identifiers together. A stale tab cannot replace a newer request.
+    token=uid(24);
+    issuedId=uid();
+    const hash=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
+    const rotated=await db.prepare(`UPDATE merchant_links SET link_id=?3,token_hash=?4,verified=NULL,expires=unixepoch()+600
+      WHERE owner_id=?1 AND link_id=?2 AND activated IS NULL AND (verified IS NULL OR expires<=unixepoch())
+      AND expires>unixepoch()-86400 AND ${merchantEligible}`).bind(owner,String(body.id||''),issuedId,hash).run();
+    if(!rotated.meta.changes)return reply({error:'Your link has changed. Check its status before trying again.'},409);
   }else if(action==='confirm'){
     const result=await db.prepare(`UPDATE OR IGNORE merchant_links SET activated=unixepoch(),expires=unixepoch()+2592000
       WHERE owner_id=?1 AND link_id=?2 AND activated IS NULL AND verified IS NOT NULL
@@ -3020,10 +3030,13 @@ async function merchantDashboard(request,env,origin){
   }else if(action==='unlink'){
     await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
   }else if(action!=='status')return reply({},400);
-  const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,
+  const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,unixepoch() serverTime,
     EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=merchant_links.link_id) products FROM merchant_links
-    WHERE owner_id=?1 AND expires>unixepoch() AND ${merchantEligible}`).bind(owner).first();
+    WHERE owner_id=?1 AND (expires>unixepoch() OR (activated IS NULL AND expires>unixepoch()-86400))
+      AND ${merchantEligible}`).bind(owner).first();
+  if(token&&row?.id!==issuedId)return conflict();
   if(!row)return reply({state:'off'});
+  if(row.expires<=row.serverTime)return reply({state:'off',expired:row});
   return reply({state:row.activated?'linked':row.verified?'confirm':'waiting',...row,token});
 }
 

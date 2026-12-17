@@ -644,7 +644,18 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const start={action:'start',site:'site',phone:'0771234567'};
   assert.equal((await call(undefined,{})).status,401);
   assert.equal((await call({...start,site:'other-site'})).status,409);
-  const {id,token,state}=await (await call(start)).json();
+  const initial=await (await call(start)).json();
+  const rotate=id=>call({action:'regenerate',id});
+  const replacement=await (await rotate(initial.id)).json();
+  assert.notEqual(initial.token,replacement.token);
+  assert.equal((await rotate(initial.id)).status,409);
+  const previous=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(initial.token))).toString('hex');
+  assert.equal((await lookup('prove',{proof:previous})).status,'invalid');
+  sqlite.exec('UPDATE merchant_links SET expires=unixepoch()-450');
+  assert.equal((await (await call()).json()).expired.id,replacement.id);
+  assert.equal((await call({action:'regenerate',id:replacement.id},{authorization:'Bearer '+otherToken})).status,409);
+  const {id,token,state,serverTime,expires}=await (await rotate(replacement.id)).json();
+  assert.ok(expires-serverTime>=598&&expires-serverTime<=600);
   assert.equal(state,'waiting');
   assert.equal((await (await call()).json()).token,undefined);
   const proof=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
@@ -652,12 +663,14 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal((await call(confirm)).status,409);
   assert.equal((await lookup('prove',{proof,phone:'263772345678'})).status,'invalid');
   assert.equal((await lookup('prove',{proof})).status,'confirm');
+  assert.equal((await rotate(id)).status,409);
   assert.equal((await lookup('prove',{proof})).status,'invalid');
   assert.equal((await lookup()).status,'off');
   assert.equal((await call(confirm,{authorization:'Bearer '+otherToken})).status,409);
   assert.equal((await (await call(confirm)).json()).state,'linked');
   assert.equal((await lookup()).status,'linked');
   assert.equal((await call({action:'switch',id,site:'other-site'})).status,409);
+  assert.equal((await rotate(id)).status,409);
   const product=async(command,media)=>lookup('products',{command,media});
   const approve=async preview=>{
     assert.match(preview.text,/CONFIRM [a-f0-9]{10}/);

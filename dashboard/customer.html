@@ -460,7 +460,14 @@
     var merchant=document.createElement("section");
     merchant.id="merchant";
     billing.before(merchant);
-    import("/dashboard/merchant.js").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
+    if(sites.length && !DEMO){
+      var jump=document.createElement("a");
+      jump.href="#merchant";
+      jump.textContent="Manage your website on WhatsApp ↓";
+      jump.style.cssText="display:inline-block;color:#126052;font-weight:600;margin:0 0 16px;padding:6px 0";
+      grid.before(jump);
+    }
+    import("/dashboard/merchant.js?v=timer1").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
     sites = tagDemoSites(sites);
     sub.textContent = sites.length===0 ? "No sites yet" : sites.length+" site"+(sites.length===1?"":"s");
     grid.innerHTML = "";

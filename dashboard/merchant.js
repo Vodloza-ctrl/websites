@@ -1,78 +1,154 @@
 const endpoint='https://app.websites.co.zw/api/merchant-whatsapp';
-const controls='font:inherit;border:1px solid #b6ceca;border-radius:9px;padding:9px 12px;margin:6px 7px 4px 0;max-width:100%;box-sizing:border-box;background:white;color:#174f4c;';
+const controls='font:inherit;border:1px solid #abc9bf;border-radius:10px;padding:10px 15px;margin:6px 8px 6px 0;max-width:100%;min-height:46px;box-sizing:border-box;background:white;color:#174f4c;';
+const primary='background:#11644e;color:white;border-color:#11644e;font-weight:700;';
 export function mount(root,sites){
   if(!sites.length)return;
-  root.style.cssText='margin:24px 0;background:#f4faf8;color:#173a37;border:1px solid #cee3de;padding:20px;border-radius:16px;font-size:15px;line-height:1.55;overflow-wrap:anywhere';
-  const add=(tag,label,style='')=>{
+  root.style.cssText='scroll-margin-top:84px;margin:24px 0;background:white;color:#173a37;border:1px solid #cee3de;padding:clamp(16px,3vw,28px);border-radius:16px;font-size:16px;line-height:1.5;overflow-wrap:anywhere';
+  function add(tag,label,style=''){
     const el=document.createElement(tag);
     el.textContent=label;
     el.style.cssText=style;
     root.append(el);
     return el;
-  };
-  const error=add('div','');
+  }
+  const error=add('div','','color:#9e3710');
   error.role='alert';
-  let busy=false,timer,link;
-  function button(label,fn){
-    const b=add('button',label,controls+'cursor:pointer;font-weight:600');
+  let busy=false,poll,tick,link,current,deadline,queued;
+  function button(label,fn,main=false){
+    const b=add('button',label,controls+'cursor:pointer;font-weight:600;'+(main?primary:''));
     b.type='button';
     b.onclick=fn;
   }
-  async function refresh(body){
-    if(busy||!root.isConnected)return;
+  function seconds(){
+    return Math.max(0,Math.ceil((deadline-Date.now())/1000));
+  }
+  function expire(){
+    link=null;
+    render({...current,state:'expired'});
+  }
+  function clock(){
+    const timer=add('div','','font-weight:700;font-variant-numeric:tabular-nums;padding:10px 14px;border-radius:10px;background:#e5f5ed;width:fit-content;margin:14px 0');
+    timer.role='timer';
+    const update=()=>{
+      if(!root.isConnected){clearInterval(tick);return}
+      const n=seconds();
+      if(!n){expire();return}
+      timer.textContent='Time left · '+String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+      if(n<=60){timer.style.background='#fff1d9';timer.style.color='#894408'}
+    };
+    tick=setInterval(update,1000);
+    update();
+  }
+  async function refresh(body,automatic=false){
+    if(!root.isConnected)return;
+    if(busy){
+      if(body&&!queued)queued=body;
+      return;
+    }
     busy=true;
-    clearTimeout(timer);
+    clearTimeout(poll);
     error.textContent='';
+    const start=Date.now();
     try{
-      const r=await fetch(endpoint,{method:body?'POST':'GET',cache:'no-store',
+      const r=await fetch(endpoint,{method:body?'POST':'GET',cache:'no-store',signal:AbortSignal.timeout(12000),
         headers:{Authorization:'Bearer '+localStorage.getItem('wcz_token'),'Content-Type':'application/json'},
         body:body?JSON.stringify(body):undefined});
-      const data=await r.json();
-      if(!r.ok)throw Error(data.error||'Sign in again or refresh the page to check your link.');
+      let data=await r.json();
+      if(!r.ok){
+        error.textContent=data.error||(r.status===401?'Please sign in again.':'We could not check your link. Please try again.');
+        if(r.status===409)poll=setTimeout(()=>refresh(),1800);
+        return;
+      }
+      if(data.expired)data={...data.expired,state:'expired'};
       if(data.token)link={id:data.id,token:data.token};
       if(data.state!=='waiting'||link?.id!==data.id)link=null;
-      render(data);
-    }catch(e){
-      error.textContent=e.message;
-      if(!root.querySelector('button'))button('Retry',()=>refresh());
-      root.append(error);
-    }finally{busy=false}
+      if(data.state==='waiting'||data.state==='confirm'){
+        deadline=data.serverTime?start+(data.expires-data.serverTime)*1000:data.expires*1000;
+        if(!seconds()){data.state='expired';link=null}
+      }
+      // Keep keyboard focus and the WhatsApp button stable during background checks.
+      if(!automatic||data.id!==current?.id||data.state!==current?.state)render(data);
+      if(data.state==='waiting')poll=setTimeout(()=>refresh(null,true),5000);
+    }catch{
+      error.textContent='We could not check your link. Check your internet connection and try again.';
+    }finally{
+      busy=false;
+      const next=queued;
+      queued=null;
+      if(next&&next.id&&next.id===current?.id&&next.action==='regenerate'&&['waiting','expired'].includes(current.state)){
+        queueMicrotask(()=>refresh(next));
+      }
+      if(error.textContent){
+        root.append(error);
+        if(!root.querySelector('[data-retry]')){
+          button('Check again',()=>refresh());
+          root.lastChild.dataset.retry='true';
+        }
+      }else root.querySelector('[data-retry]')?.remove();
+    }
   }
-  function render({state,id,site,ending,expires,products}){
+  function render(data){
+    clearInterval(tick);
+    current=data;
+    const {state,id,site,ending,expires,products}=data;
     root.replaceChildren();
-    if(state==='unavailable'){root.hidden=true;return}
-    add('h2','WhatsApp site access','font-size:19px;margin:0 0 6px');
+    if(state==='unavailable'){root.hidden=true;document.querySelector('a[href="#merchant"]')?.remove();return}
+    const heading={off:'Link your WhatsApp number',waiting:'Send your message',confirm:'Confirm your website',expired:'Your code has expired',linked:'WhatsApp connected'};
+    const step={off:1,waiting:2,confirm:3}[state];
+    add('div','WHATSAPP'+(step?'   ·   STEP '+step+' OF 3':''),'font-weight:700;color:#12654e;font-size:13px;letter-spacing:1px');
+    add('h2',heading[state],'font-size:23px;line-height:1.2;margin:6px 0 12px');
     const name=sites.find(s=>s.id===site)?.site_name||'your website';
     function picker(){
-      const el=add('select','',controls);
+      add('div','Website','margin-top:12px;font-weight:600');
+      const el=add('select','',controls+'display:block;width:360px');
       el.setAttribute('aria-label','Website for WhatsApp');
       for(const s of sites)el.add(new Option(s.site_name||s.draft_subdomain||s.id,s.id));
       if(site)el.value=site;
       return el;
     }
     if(state==='off'){
-      add('div','Check one site’s status from your own WhatsApp for 30 days. This is read-only and separate from billing alerts.');
+      add('div','Check your website from WhatsApp. You can turn on product editing after you connect.');
       const choice=picker();
-      const phone=add('input','',controls);
+      add('div','Your WhatsApp number','margin-top:8px;font-weight:600');
+      const phone=add('input','',controls+'display:block;width:360px');
       phone.type='tel';
-      phone.placeholder='WhatsApp number (+263…)';
+      phone.autocomplete='tel';
+      phone.placeholder='e.g. 077 123 4567';
       phone.setAttribute('aria-label','Your WhatsApp number');
-      button('Link my number',()=>refresh({action:'start',site:choice.value,phone:phone.value}));
+      add('div','Use the number you’ll send the message from. You’ll have 10 minutes to finish.','margin-bottom:8px;font-size:15px');
+      button('Link my number',()=>refresh({action:'start',site:choice.value,phone:phone.value}),true);
     }else{
-      add('strong',name+' · WhatsApp ending '+ending);
-      if(state==='waiting'){
-        add('div','Send the prefilled message from this number, then return here to confirm by '+new Date(expires*1000).toLocaleTimeString()+'. Keep the code private. If you previously sent STOP, send START first.');
+      add('strong',name+' · WhatsApp ending '+ending,'display:block;margin-bottom:10px');
+      const regenerate=()=>refresh({action:'regenerate',id});
+      if(state==='expired'){
+        add('div','The old code no longer works. Get a new one for the same number, then send the new message in WhatsApp.','margin:12px 0;color:#86400d');
+        button('Generate new code',regenerate,true);
+      }else if(state==='waiting'){
         if(link){
-          const a=add('a','Open WhatsApp',controls+'display:inline-block;background:#12655a;color:white;text-decoration:none');
+          add('div','Open WhatsApp and tap Send. The message is already written. Come back here to confirm your website.');
+          clock();
+          const a=add('a','Open WhatsApp',controls+primary+'display:inline-block;text-decoration:none');
           a.href='https://wa.me/263791121374?text='+encodeURIComponent('LINK MY WEBSITE '+link.token);
           a.target='_blank';
           a.rel='noopener noreferrer';
-        }else add('div','If you still need a code, cancel and start again.');
+          a.onclick=e=>{if(!seconds()){e.preventDefault();expire()}};
+        }else{
+          add('div','Already sent the message? Check its status. Otherwise, generate a new code.');
+          clock();
+        }
         button('Check status',()=>refresh());
-        timer=setTimeout(()=>refresh(),5000);
+        add('div','Keep your code private. A new code cancels the previous one.','margin-top:10px;font-size:14px;color:#49615b');
+        button('Generate new code',regenerate,!link);
+        const help=add('details','','font-size:15px;margin:8px 0');
+        const summary=document.createElement('summary');
+        summary.textContent='No reply on WhatsApp?';
+        summary.style.cursor='pointer';
+        help.append(summary,'Check the last four digits above. If you previously sent STOP, send START first, then generate and send a new code.');
       }else if(state==='confirm'){
-        add('div','Phone verified. Confirm only if you sent the message and recognise this site and number.');
-        button('Confirm link',()=>refresh({action:'confirm',id}));
+        add('div','We received your WhatsApp message. Only confirm if you sent it and the details above are yours.');
+        clock();
+        button('Confirm link',()=>refresh({action:'confirm',id}),true);
+
       }else if(state==='linked'){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
         if(products){
@@ -96,5 +172,11 @@ export function mount(root,sites){
     }
     root.append(error);
   }
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&root.isConnected&&['waiting','confirm'].includes(current?.state)){
+      if(!seconds())expire();
+      refresh(null,true);
+    }
+  });
   refresh().then(()=>{if(location.hash==='#merchant')root.scrollIntoView()});
 }
