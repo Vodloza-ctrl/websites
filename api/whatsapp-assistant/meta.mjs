@@ -156,27 +156,27 @@ export async function switchRoute(e){
 }
 
 // Operator-requested template review. Only one submission, read back before use.
-const updateName='websites_service_update_v1';
+const updateName='website_order_status_v2';
 const dashboard='https://www.websites.co.zw/dashboard/customer.html';
-const templateText='Websites Zimbabwe update for {{1}}: {{2}}\nView your website, payment history and receipts at '+dashboard+'\nReply STOP to turn off these updates.';
+const templateText='Your website order with Websites Zimbabwe has changed status.\nWebsite: {{1}}\nOrder status: {{2}}\nYour payment receipt and domain registration status are available in your account. Reply STOP to stop order notifications.';
 export async function updateTemplate(e,submit=false){
  const list=await meta(e,e.WABA_ID+'/message_templates?name='+updateName+'&fields=name,status,category,language,components&limit=25');
  if(list.error)return {status:'lookup_error',code:list.error,sub:list.sub};
  const item=list.data?.find(t=>t.name===updateName&&t.language==='en_US');
  if(item){
   const ok=item.category==='UTILITY'&&item.components?.find(c=>c.type==='BODY')?.text===templateText;
-  return {status:ok?item.status:'mismatch',category:item.category};
+  return {status:ok?item.status:'mismatch',category:item.category,review:item.status};
  }
  if(!submit)return {status:'missing'};
  const result=await meta(e,e.WABA_ID+'/message_templates',{name:updateName,language:'en_US',category:'UTILITY',
-  components:[{type:'BODY',text:templateText,example:{body_text:[['Bloom Studio','We received US$30.00 for your annual website subscription. Your site is live.']]}}]});
+  components:[{type:'BODY',text:templateText,example:{body_text:[['Bloom Studio','Payment received: USD 30.00 for Annual website plan. Reference WCZ-35627.']]}}]});
  return result.error?{status:'submit_error',code:result.error,sub:result.sub}:{status:result.status||'PENDING'};
 }
 export async function sendUpdate(e,phone,title,detail,inWindow){
  const payload={messaging_product:'whatsapp',to:phone};
  if(inWindow){
   payload.type='text';
-  payload.text={preview_url:false,body:templateText.replace('{{1}}',()=>title).replace('{{2}}',()=>detail)};
+  payload.text={preview_url:false,body:title+' — '+detail+'\nPayment history and receipts: '+dashboard+'\nReply STOP to opt out.'};
  }else{
   const state=await updateTemplate(e);
   if(state.status!=='APPROVED')return {status:'template_wait'};
