@@ -422,9 +422,20 @@ export async function serveDemo(e,request,url,ctx){
 export async function deliver(e,phone,r){
  const base={messaging_product:'whatsapp',to:phone};
  const send=message=>meta(e,e.PHONE_ID+'/messages',{...base,...message});
+ if(r.model==='merchant'&&(r.slotPick||r.review)&&r.output.length<=1024){
+  const buttons=r.slotPick?['Logo','Banner','Gallery'].map(title=>({
+   type:'reply',reply:{id:'wzpick:'+r.slotPick+':'+title.toLowerCase(),title}
+  })):['save','cancel'].map(action=>({
+   type:'reply',reply:{id:'wz'+r.review.type+':'+action+':'+r.review.code,title:action==='save'?'Save change':'Cancel'}
+  }));
+  const text=r.review?r.output.replace(/\n(?:Apply to the catalogue now\? Send CONFIRM [a-f0-9]{10} within 10 minutes or CANCEL PRODUCT\. This replaces any earlier preview\.|Send SAVE TEXT [a-f0-9]{10} within 10 minutes or CANCEL TEXT\.)$/,'\nChoose below within 10 minutes.'):r.output;
+  const response=await send({type:'interactive',interactive:{type:'button',body:{text},action:{buttons}}});
+  if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;
+ }
  if(r.model==='merchant'&&(r.imageChange||r.ownerImage)){
   const image=typeof r.ownerImage==='string'?{link:r.ownerImage}:r.ownerImage;
-  const interactive={type:'button',body:{text:r.output},action:{buttons:['save','cancel'].map(action=>({
+  const text=r.output.replace(/, or send SAVE IMAGE [a-f0-9]{10} or CANCEL IMAGE\.$/,'.');
+  const interactive={type:'button',body:{text},action:{buttons:['save','cancel'].map(action=>({
     type:'reply',reply:{id:'wzi:'+action+':'+r.imageChange,title:action==='save'?'Save change':'Cancel'}
   }))}};
   if(image)interactive.header={type:'image',image};
