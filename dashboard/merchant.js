@@ -38,7 +38,7 @@ export function mount(root,sites){
       root.append(error);
     }finally{busy=false}
   }
-  function render({state,id,site,ending,expires}){
+  function render({state,id,site,ending,expires,products}){
     root.replaceChildren();
     if(state==='unavailable'){root.hidden=true;return}
     add('h2','WhatsApp site access','font-size:19px;margin:0 0 6px');
@@ -75,6 +75,18 @@ export function mount(root,sites){
         button('Confirm link',()=>refresh({action:'confirm',id}));
       }else if(state==='linked'){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
+        if(products){
+          add('strong','Product editing enabled');
+          add('div','Send MY PRODUCTS for prices and stock. To add an item, send a photo captioned ADD PRODUCT Red dress | 25 | 3 for three dresses at US$25 each. Review the preview before confirming. Switching sites turns editing off.');
+          button('Disable product editing',()=>refresh({action:'disableProducts',id}));
+        }else{
+          add('div','Read-only. Enabling edits lets anyone with this phone add public product photos, change prices and stock, or archive products after WhatsApp confirmation.');
+          button('Enable product editing',()=>{
+            if(confirm('Allow the phone ending '+ending+' to change the catalogue for '+name+'?'))refresh({action:'enableProducts',id});
+          });
+        }
+        const a=add('a','Open full editor',controls+'display:inline-block');
+        a.href='/editor/?site='+encodeURIComponent(site);
         if(sites.length>1){
           const choice=picker();
           button('Switch site',()=>refresh({action:'switch',site:choice.value,id}));

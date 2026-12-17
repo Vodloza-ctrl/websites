@@ -3005,6 +3005,12 @@ async function merchantDashboard(request,env,origin){
       WHERE owner_id=?1 AND link_id=?2 AND activated IS NULL AND verified IS NOT NULL
       AND expires>unixepoch() AND ${merchantEligible}`).bind(owner,String(body.id||'')).run();
     if(!result.meta.changes)return conflict();
+  }else if(action==='enableProducts'||action==='disableProducts'){
+    const query=action==='enableProducts'?
+      `INSERT OR REPLACE INTO merchant_products(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links
+       WHERE owner_id=?1 AND link_id=?2 AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}`:
+      'DELETE FROM merchant_products WHERE owner_id=?1 AND link_id=?2';
+    if(!(await db.prepare(query).bind(owner,String(body.id||'')).run()).meta.changes)return conflict();
   }else if(action==='switch'){
     const result=await db.prepare(`UPDATE merchant_links SET site_id=?3,link_id=?4,activated=unixepoch() WHERE owner_id=?1 AND link_id=?2
       AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}
@@ -3014,7 +3020,8 @@ async function merchantDashboard(request,env,origin){
   }else if(action==='unlink'){
     await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
   }else if(action!=='status')return reply({},400);
-  const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified FROM merchant_links
+  const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,
+    EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=merchant_links.link_id) products FROM merchant_links
     WHERE owner_id=?1 AND expires>unixepoch() AND ${merchantEligible}`).bind(owner).first();
   if(!row)return reply({state:'off'});
   return reply({state:row.activated?'linked':row.verified?'confirm':'waiting',...row,token});
@@ -3024,10 +3031,13 @@ async function merchantDashboard(request,env,origin){
 export class MerchantDirectory extends WorkerEntrypoint {
   async fetch(req){
     if(req.method!=='POST'||req.url!=='https://merchant.internal/')return new Response(null,{status:404});
-    const {phone,action,proof,ts}=await req.json();
+    const form=req.headers.get('content-type')?.startsWith('multipart/form-data')?await req.formData():null;
+    const data=form?JSON.parse(form.get('data')):await req.json();
+    const {phone,action,proof,ts}=data;
     const env=this.env,db=env.DB;
     if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
     const identity=await merchantPhone(env,phone);
+    if(action==='products')return merchantProducts(env,identity,data,form?.get('photo'));
     const result=(status,extra={})=>Response.json({status,...extra});
     if(action==='unlink'){
       await db.prepare("DELETE FROM merchant_links WHERE phone_hash=?1").bind(identity).run();
@@ -3045,4 +3055,113 @@ export class MerchantDirectory extends WorkerEntrypoint {
       WHERE m.phone_hash=?1 AND m.activated<=?2 AND m.expires>unixepoch() AND o.is_demo=0`).bind(identity,ts).first();
     return site?result('linked',{site}):result('off');
   }
+}
+
+// A grant belongs to one verified link. Switching sites rotates that link.
+const shopTemplates=new Set(('beauty-salon beauty-atelier beauty-maison personal-portfolio school-institution school sports creative-performer creative-photographer elite-bespoke boutique-fashion boutique fashion fashion-retail grocery-fmcg grocery hardware-store hardware retail-hardware bold-retail retail general general-business church church-institution faith').split(' '));
+const shopHelp='MY PRODUCTS lists codes. Replace #abc123 with your code\nADD PRODUCT Red dress | 25 | 3\nPRICE #abc123 | 20\nSTOCK #abc123 | 4\nSOLD #abc123\nREMOVE PRODUCT #abc123\nFor a photo, use ADD PRODUCT with price and quantity as its caption, or PHOTO #abc123. Prices are USD. Each change needs confirmation.';
+async function merchantProducts(env,identity,data,photo){
+  const db=env.DB, {ts,media}=data;
+  const reply=text=>Response.json({text});
+  const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
+  const stale=()=>reply('This preview expired or the product changed. Send MY PRODUCTS and start again.');
+  const access=`SELECT s.id,s.site_name,s.template_id,s.custom_domain,s.status,g.link_id,g.code,g.draft,g.deadline,
+    coalesce(json_array_length(s.content,'$.content.products'),json_array_length(s.content,'$.products'),0) legacy
+    FROM merchant_links m JOIN merchant_products g ON m.link_id=g.link_id AND m.owner_id=g.owner_id
+    JOIN sites s ON s.id=m.site_id AND s.owner_id=m.owner_id JOIN owners o ON o.id=m.owner_id
+    WHERE m.phone_hash=?1 AND m.activated<=?2 AND g.enabled_at<=?2 AND m.expires>unixepoch()
+    AND o.is_demo=0 AND coalesce(s.is_prospect_demo,0)=0`;
+  const site=Number.isInteger(ts)&&await db.prepare(access).bind(identity,ts).first();
+  if(!site)return reply('Link your number and enable product editing for your site in the dashboard.\n'+dashboard);
+  const editor='https://www.websites.co.zw/editor/?site='+encodeURIComponent(site.id);
+  if(!shopTemplates.has(site.template_id))return reply('Use your editor for this template.\n'+editor);
+  const cmd=String(data.command||'').trim();
+  const title=String(site.site_name).replace(/[\r\n]/g,' ').slice(0,80);
+  const query=`SELECT id,name,base_price,stock,status,has_variants,product_type,image_url,updated_at
+    FROM products WHERE site_id=?1 AND status!='archived'`;
+  const clear=db.prepare('UPDATE merchant_products SET draft=NULL,code=NULL,deadline=NULL WHERE link_id=?1 AND code=?2').bind(site.link_id,site.code);
+  if(/^CANCEL PRODUCT$/i.test(cmd)){
+    await clear.run();
+    return reply('Product preview cleared.');
+  }
+  if(site.deadline&&site.deadline<=nowSec())await clear.run();
+  const list=/^MY PRODUCTS(?: ([1-9]\d{0,3}))?$/i.exec(cmd);
+  const short=p=>'#'+p.id.slice(-6);
+  const detail=p=>p.name+' · US$'+Number(p.base_price).toFixed(2)+' · '+(p.stock===null?'untracked':p.stock? p.stock+' available':'sold out');
+  if(list){
+    const page=Number(list[1]||1);
+    const rows=(await db.prepare(query+' ORDER BY position,created_at,id LIMIT 9 OFFSET ?2').bind(site.id,(page-1)*8).all()).results;
+    return reply(title+'\n'+(rows.slice(0,8).map(p=>short(p)+' '+detail(p).slice(0,155)+(p.status==='draft'?' (draft)':'')).join('\n')||'No products on this page.')+
+      (rows.length>8?'\nNext · MY PRODUCTS '+(page+1):'')+'\n\n'+shopHelp+'\nFull editor · '+editor);
+  }
+  const confirm=/^CONFIRM ([a-f0-9]{10})$/i.exec(cmd);
+  if(confirm&&(!site.draft||site.code!==confirm[1].toLowerCase()||site.deadline<=nowSec()))return stale();
+  const saved=confirm?JSON.parse(site.draft):null;
+  const parsed=/^(ADD PRODUCT|PRICE|STOCK|SOLD|REMOVE PRODUCT|PHOTO)\s+(.+)$/i.exec(saved?.command||cmd);
+  if(!parsed)return reply(shopHelp);
+  const op=parsed[1].toUpperCase(),add=op==='ADD PRODUCT',remove=op==='REMOVE PRODUCT';
+  const args=parsed[2].split('|').map(v=>v.trim()),[key,value,qty]=args;
+  const image=saved?saved.media:media;
+  if(!key||args.length!==(add?3:['PRICE','STOCK'].includes(op)?2:1)||
+     (image&&!add&&op!=='PHOTO')||(!image&&op==='PHOTO'))return reply(shopHelp);
+  if(image&&(!/^\d{1,28}$/.test(image.media)||!image.digest))return reply('Please resend a WhatsApp photo with the product caption.');
+  const price=value?.replace(/^(?:US)?\$/i,'');
+  if((add||op==='PRICE')&&(!/^\d{1,7}(\.\d{1,2})?$/.test(price)||Number(price)<=0))return reply('Use a positive USD price with up to two decimal places.');
+  if((add||op==='STOCK')&&!/^\d{1,6}$/.test(add?qty:value))return reply('Use a whole stock quantity from 0 to 999999.');
+  if(add&&(!/^[\p{L}\p{N}][\p{L}\p{N} .,&'()\/+-]{0,89}$/u.test(key)))return reply('Use a short product name without links or special symbols.');
+  const codeLookup=!add&&key.startsWith('#');
+  const matches=(await db.prepare(query+(codeLookup?' AND substr(id,-6)=?2 COLLATE NOCASE':' AND trim(name)=?2 COLLATE NOCASE')+' LIMIT 2')
+    .bind(site.id,codeLookup?key.slice(1):key).all()).results;
+  if(add?matches.length:matches.length!==1)return reply(add?'That product already exists. Send MY PRODUCTS.':'No unique match. Send MY PRODUCTS and use the product code.');
+  const before=matches[0]||null;
+  if(before&&(before.has_variants||before.product_type!=='physical'||before.status!=='active'))
+    return reply('Manage variants, digital products and drafts in your editor.\n'+editor);
+  if(site.legacy&&(add||remove)){
+    const count=await db.prepare("SELECT count(*) n FROM products WHERE site_id=?1 AND status='active'").bind(site.id).first();
+    if(count.n===(add?0:1))return reply('This change could switch the shop to or from an older catalogue. Review it in your editor.\n'+editor);
+  }
+  const next=add?{name:key,base_price:Number(price),stock:Number(qty)}:{...before};
+  if(op==='PRICE')next.base_price=Number(price);
+  if(op==='STOCK'||op==='SOLD')next.stock=op==='SOLD'?0:Number(value);
+  const draft=JSON.stringify({command:saved?.command||cmd,media:image||null,before,template:site.template_id,title});
+  if(!confirm){
+    const code=uid(5);
+    await db.prepare('UPDATE merchant_products SET code=?1,draft=?2,deadline=unixepoch()+600 WHERE link_id=?3')
+      .bind(code,draft,site.link_id).run();
+    return reply(title+' · '+op+'\n'+(before?'Current · '+detail(before)+'\n':'')+
+      (remove?'Archive this product and remove it from the shop.':'New · '+detail(next))+
+      (image?'\nThe attached photo will become the public product photo.':'')+
+      '\n\nApply to the catalogue now? Send CONFIRM '+code+' within 10 minutes or CANCEL PRODUCT. This replaces any earlier preview.');
+  }
+  if(draft!==site.draft)return stale();
+  if(image&&!photo)return Response.json({media:image});
+  let file;
+  if(image){
+    if(!['image/jpeg','image/png'].includes(photo.type)||!photo.size||photo.size>5242880)return reply('Use a JPEG or PNG under 5 MB.');
+    file='sites/'+site.id+'/products/'+uid()+(photo.type==='image/png'?'.png':'.jpg');
+    await env.TRIAL_FILES.put(file,await photo.arrayBuffer(),{httpMetadata:{contentType:photo.type}});
+    next.image_url='https://assets.websites.co.zw/'+file;
+  }
+  // Guard ownership, approval, price and inventory in the write itself.
+  const guard=`EXISTS (${access} AND g.link_id=?3 AND g.code=?4 AND g.deadline>unixepoch()
+    AND s.id=?5 AND s.template_id=?6 AND s.site_name=?7 ${add||remove?`AND (coalesce(json_array_length(s.content,'$.content.products'),json_array_length(s.content,'$.products'),0)=0
+      OR (SELECT count(*) FROM products WHERE site_id=?5 AND status='active')>${add?0:1})`:''})`;
+  const values=[identity,ts,site.link_id,site.code,site.id,site.template_id,site.site_name];
+  const mutation=add?db.prepare(`INSERT INTO products(id,site_id,name,base_price,stock,image_url)
+    SELECT ?8,?5,?9,?10,?11,?12 WHERE ${guard} AND NOT EXISTS
+    (SELECT 1 FROM products WHERE site_id=?5 AND status!='archived' AND trim(name)=?9 COLLATE NOCASE)`)
+    .bind(...values,'prod_'+uid(10),key,next.base_price,next.stock,next.image_url||null):
+    db.prepare(`UPDATE products SET base_price=?8,stock=?9,image_url=?10,status=?11,updated_at=unixepoch()
+      WHERE ${guard} AND site_id=?5 AND id=?12 AND name=?13 AND stock IS ?14 AND base_price=?15
+      AND image_url IS ?16 AND updated_at=?17 AND status='active' AND has_variants=0 AND product_type='physical'
+      AND NOT EXISTS (SELECT 1 FROM orders WHERE site_id=?5 AND stock_reserved=1 AND instr(items_json,?12)>0)`)
+      .bind(...values,next.base_price,next.stock,next.image_url,remove?'archived':'active',before.id,before.name,before.stock,before.base_price,before.image_url,before.updated_at);
+  const [change]=await db.batch([mutation,clear]);
+  if(!change.meta.changes){
+    if(file)await env.TRIAL_FILES.delete(file);
+    return reply('No change made. Check for pending orders or catalogue changes, then send MY PRODUCTS.');
+  }
+  await purgePublicCache(env,site.id);
+  if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
+  return reply(title+' · '+(remove?before.name+' archived.':'Saved · '+detail(next))+'\nCheck visibility and layout in your editor.\n'+editor);
 }

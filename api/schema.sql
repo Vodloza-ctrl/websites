@@ -326,3 +326,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS merchant_active_number ON merchant_links(phone
 CREATE INDEX IF NOT EXISTS merchant_expiry ON merchant_links(expires);
 
 CREATE INDEX IF NOT EXISTS merchant_phone ON merchant_links(phone_hash);
+CREATE TABLE IF NOT EXISTS merchant_products (
+ owner_id TEXT PRIMARY KEY REFERENCES merchant_links(owner_id) ON DELETE CASCADE,
+ link_id TEXT NOT NULL UNIQUE,
+ enabled_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ code TEXT,
+ draft TEXT,
+ deadline INTEGER
+);
