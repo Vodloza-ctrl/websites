@@ -374,3 +374,11 @@ CREATE VIEW IF NOT EXISTS direct_quote AS
  AND s.plan!='trial' AND w.status='pending' AND c.tier=CASE WHEN w.tld='.com' THEN 'pro' ELSE 'starter' END
  AND c.hostname=CASE WHEN w.tld='own' THEN w.choice_1 ELSE w.choice_1||w.tld END
  AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.status='paid');
+CREATE TABLE IF NOT EXISTS wa_orders(
+ site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+ owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+ sender TEXT NOT NULL, ending TEXT NOT NULL, consent INTEGER NOT NULL,
+ expires INTEGER NOT NULL, stamp TEXT NOT NULL, intent TEXT, deadline INTEGER,
+ linked INTEGER, revoked INTEGER, started INTEGER
+);
+CREATE INDEX IF NOT EXISTS wa_orders_sender ON wa_orders(sender,expires);

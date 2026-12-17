@@ -968,3 +968,84 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal((await upload('test')).status,200);
   console.log('Outreach authentication and private studio service passed');
 }
+
+// A separate identity verification purpose for chat. Real Workers, no external payment or mail.
+{
+ const before=globalThis.fetch;
+ const phone='263771111222',payer='263772222333';
+ let code='',manifest,prompts=0;
+ const env={...environment,SESSION_SECRET:'session-fixture',OTP_HMAC_SECRET:'auth-fixture',RESEND_API_KEY:'mock',
+  CF_ACCOUNT_ID:'fixture',CF_API_TOKEN:'mock',TRIAL_FILES:{put:async()=>{}},
+  WA_TRANSFER:{async fetch(_,init){
+   const {index}=JSON.parse(init.body);
+   return index===undefined?Response.json(manifest):new Response('image',{headers:{'content-type':'image/png'}});
+  }}};
+ env.PAYMENTS_WORKER={fetch:r=>payments.fetch(r,env)};
+ const dir=new MerchantDirectory({},env);
+ const api=async(op,extra={})=>(await dir.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone,action:'checkout',op,ts:Math.floor(Date.now()/1000),...extra})}))).json();
+ globalThis.fetch=async(url,opts)=>{
+  if(String(url)==='https://api.resend.com/emails'){
+   const mail=JSON.parse(opts.body);
+   code=mail.html.match(/>(\d{6})<\/div>/)[1];
+   return Response.json({id:'fixture'});
+  }
+  if(String(url).endsWith('/domain-check'))return Response.json({success:true,result:{domains:[{name:'nativeorder.com',registrable:true,tier:'standard',pricing:{currency:'USD',registration_cost:11.17}}]}});
+  if(String(url).includes('/remotetransaction'))prompts++;
+  return before(url,opts);
+ };
+ try{
+  sqlite.exec("UPDATE direct_offer SET closes=unixepoch()+3600");
+  for(const [tld,email,amount] of [['.co.zw','new-native@example.test',25],['.com','merchant@example.test',45]]){
+   const secret=crypto.randomUUID().replaceAll('-','');
+   manifest={phone,brand:'Junza Construction',template:'hardware-store',id:crypto.randomUUID().replaceAll('-',''),city:'Bulawayo',hours:'Mon-Fri 8-5, Saturday 8-1',offer:'Paving',n:1,logo:-1,cover:0,direct:{tld,names:['nativeorder'+tld]}};
+   assert.equal((await api('request',{secret,email,phone:payer})).error,'expired');
+   assert.equal((await api('request',{secret,email})).ok,true);
+   assert.equal((await api('verify',{secret,code:'000000'})).error,'invalid_code');
+   assert.equal((await auth.fetch(request('/auth/verify-otp',{email,code}),env)).ok,false);
+   sqlite.exec("UPDATE otp_codes SET expires_at=unixepoch()-1 WHERE phone LIKE 'wa:%'");
+   assert.equal((await api('verify',{secret,code})).error,'code_expired_or_missing');
+   sqlite.exec("UPDATE otp_codes SET created_at=created_at-2 WHERE phone LIKE 'wa:%'");
+   assert.equal((await api('request',{secret,email})).ok,true);
+   const result=await api('verify',{secret,code});
+   const site=result.site;
+   assert.ok(site,result.error);
+   assert.equal((await api('verify',{secret,code})).error,'code_expired_or_missing');
+   const saved=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(site);
+   assert.ok(saved.content.includes('Saturday'));
+   assert.equal(sqlite.prepare('SELECT count(*) n FROM owners WHERE email=?').get(email).n,1);
+   if(tld==='.com')assert.equal(saved.owner_id,'owner');
+   assert.equal((await api('quote',{site,payer,phone:payer})).error,'missing');
+   const quote=await api('quote',{site,payer});
+   assert.equal(quote.amount,amount);
+   assert.equal((await api('pay',{site,payer:phone,nonce:quote.nonce})).error,'check');
+   const old=prompts;
+   const start=()=>api('pay',{site,payer,nonce:quote.nonce});
+   const a=await start();
+   assert.ok(a.prompt,JSON.stringify(a));await start();
+   assert.equal(prompts,old+1);
+   const tx=sqlite.prepare("SELECT * FROM payments WHERE site_id=?").get(site);
+   assert.equal(tx.amount,amount);
+   assert.equal((await api('status',{site})).status,'pending');
+   assert.equal((await api('receipt',{site})).pdf,undefined);
+   assert.equal(sqlite.prepare("SELECT count(*) n FROM merchant_links WHERE site_id=?").get(site).n,0);
+   provider.get(tx.reference).status='Paid';
+   const paid=await api('status',{site});
+   assert.equal(paid.status,'paid');
+   assert.equal(sqlite.prepare("SELECT state FROM domain_jobs WHERE site_id=?").get(site).state,tld==='.com'?'approved':'manual');
+   assert.equal(sqlite.prepare("SELECT content FROM sites WHERE id=?").get(site).content,saved.content);
+   const invoice=await api('receipt',{site});
+   assert.match(invoice.pdf,/^%PDF/);assert.ok(invoice.pdf.includes(tx.reference));
+   assert.equal((await api('receipt',{site,phone:payer})).pdf,undefined);
+   assert.equal((await api('quote',{site,payer,renew:true})).amount,amount+5);
+   if(tld==='.co.zw'){
+    assert.equal(paid.linked,true);
+    const edit=await api('',{action:'editing'});
+    assert.ok(edit.link&&edit.products&&edit.copy&&edit.images);
+   }
+  }
+  assert.equal((await api('list')).sites.length,2);
+  await api('',{action:'unlink'});
+  assert.equal((await api('list')).sites.length,0);
+  console.log('Native order OTP scope, wrong code, expiry, replay, sender isolation, masked alternate payer, duplicate pay, both tiers, paid links, receipts and revocation passed');
+ }finally{globalThis.fetch=before}
+}

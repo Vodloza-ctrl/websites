@@ -1609,6 +1609,7 @@ async function pollAndConfirm(env, payment) {
   const reference = fields.get("reference");
   const amount = fields.get("amount");
   if (payment.kind === "site_plan" && (!reference || !amount || !Number.isFinite(Number(amount)))) return "pending";
+  if(payment.kind==='site_plan'&&fields.get('currency')&&fields.get('currency').toUpperCase()!==payment.currency)return 'pending';
   if (reference && reference !== payment.reference) return "pending";
   if (amount && Math.round(Number(amount) * 100) !== Math.round(payment.amount * 100)) return "pending";
 

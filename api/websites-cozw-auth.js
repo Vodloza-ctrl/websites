@@ -574,38 +574,39 @@ async function resolveLoginEmail(body, env) {
   }
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplied) && supplied.length <= 254 ? supplied : null;
 }
-async function handleRequestOtp(request, env) {
+async function handleRequestOtp(request, env, purpose=null) {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
   if (!env.OTP_HMAC_SECRET || !env.RESEND_API_KEY) return { error: "otp_delivery_failed", _status: 503 };
   if (body.channel && body.channel !== "email") return { error: "email_login_only", _status: 400 };
   const email = await resolveLoginEmail(body, env);
   if (!email) return { error: body.phone ? "email_not_on_file" : "email_required", _status: 400 };
-  const key = "email:" + email;
+  const key = purpose?.key||"email:" + email;
   const now = nowSec();
-  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM otp_codes WHERE phone=?1 AND created_at > ?2").bind(key, now - RATE_LIMIT_WIN).first();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM otp_codes WHERE (phone=?1 OR email=?3) AND created_at > ?2").bind(key, now - RATE_LIMIT_WIN,email).first();
   if (recent?.n >= RATE_LIMIT_MAX) return { error: "too_many_requests", _status: 429 };
   const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+  if(purpose)await env.DB.prepare("UPDATE otp_codes SET consumed_at=unixepoch() WHERE phone=?1 AND consumed_at IS NULL").bind(key).run();
   const codeHash = await hmac(env.OTP_HMAC_SECRET, key + ":" + code);
   const otpId = "otp_" + uid();
   await env.DB.prepare("INSERT INTO otp_codes (id,phone,code_hash,channel,email,expires_at,created_at) VALUES (?1,?2,?3,'email',?4,?5,?6)").bind(otpId,key,codeHash,email,now+OTP_TTL,now).run();
-  if (!await sendEmail(env,email,code)) {
+  if (!await sendEmail(env,email,code,purpose)) {
     await env.DB.prepare("UPDATE otp_codes SET consumed_at=?2 WHERE id=?1").bind(otpId,now).run();
     return { error: "otp_delivery_failed", _status: 503 };
   }
   return { ok:true, channel:"email" };
 }
-async function handleVerifyOtp(request, env) {
+async function handleVerifyOtp(request, env, scope=null) {
   let body;
   try { body = await request.json(); } catch { return { error: "bad_json", _status: 400 }; }
   if (!env.OTP_HMAC_SECRET) return { error: "otp_delivery_failed", _status: 503 };
   const email = await resolveLoginEmail(body,env);
   const code = String(body.code || "").trim();
   if (!email || !/^\d{6}$/.test(code)) return { error:"invalid_input", _status:400 };
-  const key = "email:" + email;
+  const key = scope||"email:" + email;
   const now = nowSec();
-  const otp = await env.DB.prepare("SELECT id,code_hash,attempts,consumed_at FROM otp_codes WHERE phone=?1 AND channel='email' AND expires_at>?2 ORDER BY created_at DESC,id DESC LIMIT 1").bind(key,now).first();
-  if (!otp || otp.consumed_at !== null) return { error:"code_expired_or_missing", _status:400 };
+  const otp = await env.DB.prepare("SELECT id,email,code_hash,attempts,consumed_at FROM otp_codes WHERE phone=?1 AND channel='email' AND expires_at>?2 ORDER BY created_at DESC,id DESC LIMIT 1").bind(key,now).first();
+  if (!otp || (scope&&otp.email!==email) || otp.consumed_at !== null) return { error:"code_expired_or_missing", _status:400 };
   if (otp.attempts >= MAX_ATTEMPTS) return { error:"too_many_attempts", _status:400 };
   const expected = await hmac(env.OTP_HMAC_SECRET,key+":"+code);
   if (!timingSafe(expected,otp.code_hash)) {
@@ -716,7 +717,7 @@ async function importWhatsApp(request,env,origin) {
     const names=(d.offer||'').split(/,|\s+and\s+/i).map(s=>s.trim()).filter(Boolean);
     const items=d.items?.length?d.items:names.map(name=>({name,price:''}));
     const retail=d.itemType?d.itemType==='products':['bold-retail','grocery-fmcg','hardware-store','fashion-retail','boutique-fashion'].includes(template);
-    Object.assign(c,{business_name:d.brand,location:d.city,hours:d.hours,tagline:d.offer,hero_headline:d.brand,hi_hero_headline:d.brand,
+    Object.assign(c,{business_name:d.brand,about:d.description||d.offer||"",location:d.city,hours:d.hours,tagline:d.offer,hero_headline:d.brand,hi_hero_headline:d.brand,
       contact:{},images:{gallery:[]},services:retail?[]:items.map(i=>({title:i.name,name:i.name,price:i.price?'$'+i.price:''})),
       products:[],
       _brief:{business_name:d.brand,industry:template,city:d.city,services:names,description:d.offer,hours:d.hours,channel:d.channel}});
@@ -2503,7 +2504,7 @@ async function sendTransactionEmail(request, env) {
   return new Response(null, { status: 502 });
 }
 
-async function sendEmail(env, email, code) {
+async function sendEmail(env, email, code,purpose) {
   if (!env.RESEND_API_KEY) return false;
   if (!email) return false;
   try {
@@ -2513,8 +2514,8 @@ async function sendEmail(env, email, code) {
       body: JSON.stringify({
         from: env.RESEND_FROM || "noreply@mail.websites.co.zw",
         to: [email],
-        subject: `Your websites.co.zw code: ${code}`,
-        html: `<div style="font-family:sans-serif;max-width:440px;margin:0 auto;padding:40px 24px"><h2 style="font-size:22px;margin:0 0 8px">Your sign-in code</h2><p style="color:#5a626e;margin:0 0 24px">Use this to sign in to websites.co.zw</p><div style="background:#f6f7f9;border-radius:12px;padding:24px;text-align:center;font-size:32px;font-weight:700;letter-spacing:.3em">${code}</div><p style="color:#9099a4;font-size:13px;margin:20px 0 0">Expires in 10 minutes. If you didn't request this, ignore it.</p></div>`
+        subject: purpose?'Verify your WhatsApp website order':`Your websites.co.zw code: ${code}`,
+        html: `<div style="font-family:sans-serif;max-width:440px;margin:0 auto;padding:40px 24px"><h2 style="font-size:22px;margin:0 0 8px">Your sign-in code</h2><p style="color:#5a626e;margin:0 0 24px">${purpose?'Only enter this website order code in the official +263 79 112 1374 chat you started from the number ending '+purpose.ending+'. This allows site creation and paid site management. Never share a banking PIN.':'Use this to sign in to websites.co.zw'}</p><div style="background:#f6f7f9;border-radius:12px;padding:24px;text-align:center;font-size:32px;font-weight:700;letter-spacing:.3em">${code}</div><p style="color:#9099a4;font-size:13px;margin:20px 0 0">Expires in 10 minutes. If you didn't request this, ignore it.</p></div>`
       })
     });
     return r.ok;
@@ -2956,7 +2957,15 @@ async function deliverBilling(env,row){
   if(!owner||(!invoice&&!wish&&(owner.plan!=='trial'||owner.status!=='published')))return {status:'obsolete'};
   if(wish&&!await env.DB.prepare("SELECT 1 FROM domain_jobs WHERE wish_id=?1 AND state=?2 AND site_id=?3").bind(wish,state,row.site_id).first())return {status:'obsolete'};
   if(invoice&&!await env.DB.prepare("SELECT 1 FROM payments WHERE id=?1 AND site_id=?2 AND status='paid'").bind(invoice.id,row.site_id).first())return {status:'obsolete'};
-  if(row.channel==='wa')return billingWA(env,row.owner_id,'send',{title,detail,created});
+  if(row.channel==='wa'){
+    const native=await env.DB.prepare("SELECT stamp FROM wa_orders WHERE site_id=?1 AND owner_id=?2 AND consent<=?3 AND started IS NOT NULL AND revoked IS NULL AND expires>unixepoch()").bind(row.site_id,row.owner_id,created).first();
+    if(native&&(wish||invoice?.purpose==='publish'||invoice?.purpose==='renewal')){
+      const linked=invoice&&await grantNative(env,row.site_id,row.owner_id);
+      const summary=detail.split(' Link WhatsApp securely')[0]+(linked?' Reply Manage website to edit.':'');
+      return billingWA(env,row.owner_id,'order',{title,detail:summary,created,stamp:native.stamp,pdf:invoice?invoicePDF(invoice):null});
+    }
+    return billingWA(env,row.owner_id,'send',{title,detail,created});
+  }
   if(!owner.verified||!owner.email)return {status:'unverified'};
   const message={from:env.RESEND_FROM||'noreply@mail.websites.co.zw',to:[owner.email],
     subject:invoice?'Websites Zimbabwe | Payment receipt':wish?'Websites Zimbabwe | Domain update':'Websites Zimbabwe | Website activated',
@@ -3075,6 +3084,7 @@ async function merchantDashboard(request,env,origin){
       .bind(owner,String(body.id||''),String(body.site||''),uid()).run();
     if(!result.meta.changes)return conflict();
   }else if(action==='unlink'){
+    await db.prepare("UPDATE wa_orders SET revoked=unixepoch(),intent=NULL WHERE owner_id=?1 AND EXISTS(SELECT 1 FROM merchant_links WHERE owner_id=?1 AND link_id=?2)").bind(owner,String(body.id||'')).run();
     await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
   }else if(action!=='status')return reply({},400);
   const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,unixepoch() serverTime,
@@ -3111,6 +3121,9 @@ export class MerchantDirectory extends WorkerEntrypoint {
     }
     if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
     const identity=await merchantPhone(env,phone);
+    if(action==='checkout'&&Number.isInteger(ts)&&Math.abs(nowSec()-ts)<900){
+      return Response.json(await nativeCheckout(env,data,identity),{headers:{'Cache-Control':'no-store'}});
+    }
     // Only reachable through MerchantDirectory on the gateway's private service binding.
     if(action==='domain-search'&&Number.isInteger(ts)&&Math.abs(nowSec()-ts)<900){
       const config=await db.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
@@ -3135,6 +3148,7 @@ export class MerchantDirectory extends WorkerEntrypoint {
     if(action==='products')return merchantProducts(env,identity,data,form?.get('photo'));
     const result=(status,extra={})=>Response.json({status,...extra});
     if(action==='unlink'){
+      await db.prepare("UPDATE wa_orders SET revoked=unixepoch(),intent=NULL WHERE sender=?1").bind(identity).run();
       await db.prepare("DELETE FROM merchant_links WHERE phone_hash=?1").bind(identity).run();
       return result('off');
     }
@@ -3545,4 +3559,128 @@ async function merchantImages(env,identity,data,photo){
     if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
   }
   return reply(title+' · Change saved.'+warning+'\nCheck how your template displays it in the editor.\n'+editor);
+}
+
+// Available only on the existing private MerchantDirectory service binding.
+async function nativeCheckout(env,data,sender){
+ const db=env.DB,{phone,op,secret,site}=data,now=nowSec(),origin='https://www.websites.co.zw';
+ const q=(s,...v)=>db.prepare(s).bind(...v);
+ const fail=error=>({error});
+ const sign=s=>hmac(env.SESSION_SECRET,'native-v1:'+sender+':'+s);
+ const req=(body,token='')=>new Request(origin+'/internal',{method:'POST',headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(op==='request'||op==='verify'){
+  if(!/^[a-f0-9]{32}$/.test(secret))return fail('expired');
+  const manifest=await env.WA_TRANSFER.fetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret})});
+  if(!manifest.ok)return fail('expired');
+  const demo=await manifest.json();
+  if(demo.phone!==phone||!demo.id||!demo.direct||demo.concept)return fail('expired');
+  const scope=await sign('claim:'+secret);
+  if(op==='request'){
+   const email=await resolveLoginEmail({email:data.email},env);
+   if(!email)return fail('email');
+   const count=await q("SELECT count(*) n FROM otp_codes WHERE phone LIKE ?1 AND created_at>?2",'wa:'+sender+':%',now-3600).first();
+   if(count.n>=6)return fail('too_many_requests');
+   return handleRequestOtp(req({email}),env,{key:'wa:'+sender+':'+scope,ending:phone.slice(-4)});
+  }
+  const key='wa:'+sender+':'+scope;
+  const challenge=await q("SELECT email FROM otp_codes WHERE phone=?1 ORDER BY created_at DESC,id DESC LIMIT 1",key).first();
+  if(!challenge)return fail('code_expired_or_missing');
+  const login=await handleVerifyOtp(req({email:challenge.email,code:data.code}),env,key);
+  if(!login.ok)return fail(login.error);
+  const owner=login.owner.id;
+  try{
+   if(!await q('SELECT 1 FROM owners WHERE id=?1 AND is_demo=0',owner).first())return fail('account');
+   const saved=await (await importWhatsApp(req({secret,confirm:true,contact:!!demo.publicContact,plan:demo.direct.tld},login.token),env,origin)).json();
+   if(!saved.id||!saved.checkout)return fail(saved.error||'claim');
+   const id=saved.id;
+   const stamp=await sign('site:'+id+':'+owner+':'+secret);
+   const result=await q(`INSERT INTO wa_orders(site_id,owner_id,sender,ending,consent,expires,stamp)
+    SELECT id,owner_id,?3,?4,unixepoch(),unixepoch()+2592000,?5 FROM sites
+    WHERE id=?1 AND owner_id=?2 AND status='draft' AND published_at IS NULL
+    ON CONFLICT(site_id) DO UPDATE SET consent=unixepoch(),expires=excluded.expires,revoked=NULL,stamp=excluded.stamp,intent=NULL
+    WHERE wa_orders.owner_id=?2 AND wa_orders.sender=?3 AND wa_orders.started IS NULL`,id,owner,sender,phone.slice(-4),stamp).run();
+   if(!result.meta.changes)return fail('check');
+   return {site:id,stamp};
+  }finally{await q('DELETE FROM sessions WHERE token=?1',login.token).run()}
+ }
+ if(op==='list'){
+  const rows=await q(`SELECT w.site_id site,s.site_name title,s.status FROM wa_orders w JOIN sites s ON s.id=w.site_id AND s.owner_id=w.owner_id
+   WHERE sender=?1 AND revoked IS NULL AND expires>unixepoch() ORDER BY consent DESC LIMIT 10`,sender).all();
+  return {sites:rows.results};
+ }
+ if(!site)return fail('missing');
+ const order=await q(`SELECT w.*,s.plan,s.status,s.site_name,s.draft_subdomain,s.content,s.template_id,s.expires_at,o.email,c.hostname,c.tier,d.promo
+  FROM wa_orders w JOIN sites s ON s.id=w.site_id AND s.owner_id=w.owner_id JOIN owners o ON o.id=w.owner_id AND o.is_demo=0
+  JOIN direct_claim c ON c.site_id=w.site_id AND c.owner_id=w.owner_id LEFT JOIN direct_quote d ON d.site_id=s.id
+  WHERE w.site_id=?1 AND w.sender=?2 AND w.revoked IS NULL AND w.expires>unixepoch()`,site,sender).first();
+ if(!order)return fail('missing');
+ const owner=order.owner_id;
+ const latest=()=>q("SELECT * FROM payments WHERE site_id=?1 AND kind='site_plan' ORDER BY created_at DESC,rowid DESC LIMIT 1",site).first();
+ let p=await latest();
+ const active=order.status==='published'&&['starter','pro'].includes(order.plan);
+ const renewal=data.renew===true;
+ const tier=renewal?order.plan:order.tier;
+ const annual=tier==='pro'?50:30,amount=annual-(!renewal&&order.promo?5:0);
+ const payer=String(data.payer||'');
+ const session=async fn=>{
+  const token=uid(48);
+  await q('INSERT INTO sessions(token,owner_id,expires_at,created_at) VALUES(?1,?2,unixepoch()+90,unixepoch())',token,owner).run();
+  try{return await fn(token)}finally{await q('DELETE FROM sessions WHERE token=?1',token).run()}
+ };
+ if(op==='quote'||op==='pay'){
+  if(p?.status==='pending')return {status:'pending'};
+  if(renewal?!active:order.promo==null)return fail('changed');
+  if(!/^2637\d{8}$/.test(payer))return fail('payer');
+  const digest=nonce=>sign(JSON.stringify([nonce,site,owner,order.email,payer,amount,tier,order.hostname,order.template_id,order.content,order.expires_at,renewal]));
+  if(op==='quote'){
+   const nonce=uid(16);
+   await q("UPDATE wa_orders SET intent=?1,deadline=unixepoch()+600 WHERE site_id=?2 AND sender=?3 AND revoked IS NULL",await digest(nonce),site,sender).run();
+   return {nonce,amount,annual,title:order.site_name,domain:order.hostname};
+  }
+  if(!/^[a-f0-9]{32}$/.test(data.nonce))return fail('changed');
+  const locked=await q(`UPDATE wa_orders SET intent=NULL,started=unixepoch() WHERE site_id=?1 AND sender=?2 AND intent=?3 AND deadline>unixepoch()
+   AND revoked IS NULL AND NOT EXISTS(SELECT 1 FROM payments WHERE site_id=?1 AND kind='site_plan' AND status='pending')
+   AND (SELECT count(*) FROM payments WHERE site_id=?1 AND kind='site_plan' AND created_at>unixepoch()-3600)<4`,site,sender,await digest(data.nonce)).run();
+  if(!locked.meta.changes)return fail('check');
+  const body={phone:'0'+payer.slice(3),email:order.email,currency:'USD',plan:tier,expected_total:amount,confirmed_com:!renewal&&tier==='pro'?order.hostname:null};
+  const r=await session(token=>(renewal?renewSite:publishSite)(req(body,token),env,origin,site));
+  const result=await r.json();
+  if(result.error)return fail(result.error==='paynow_error'?'declined':'check');
+  return {status:'pending',prompt:!!result.poll_url&&!result.resumed,amount};
+ }
+ if(op==='status'&&p?.status==='pending'){
+  await session(token=>pollPayment(req({},token),env,origin,p.reference));
+  p=await latest();
+ }
+ const paid=await q("SELECT p.*,s.site_name FROM payments p JOIN sites s ON s.id=p.site_id WHERE p.site_id=?1 AND s.owner_id=?2 AND p.status='paid' AND p.kind='site_plan' ORDER BY p.confirmed_at DESC LIMIT 1",site,owner).first();
+ if(op==='receipt'&&paid)return {pdf:invoicePDF({...paid,owner_id:owner}),ref:paid.reference};
+ if(!paid||p?.status==='pending')return {status:p?.status||'draft',title:order.site_name,stamp:order.stamp};
+ const live=await q("SELECT draft_subdomain FROM sites WHERE id=?1 AND owner_id=?2 AND status='published' AND expires_at>unixepoch()",site,owner).first();
+ if(!live)return fail('support');
+ const linked=await grantNative(env,site,owner,op==='manage');
+ const job=await q("SELECT state,hostname FROM domain_jobs WHERE site_id=?1 ORDER BY updated DESC LIMIT 1",site).first();
+ return {status:'paid',last:p.status,linked,title:order.site_name,amount:paid.amount,currency:paid.currency,
+  url:live.draft_subdomain?'https://'+live.draft_subdomain+'.websites.co.zw/':'',domain:job?job.hostname+' — '+(domainCopy[job.state]||'Under review'):'Domain confirmation pending.'};
+}
+
+// A verified paid order grants access only to this site. Never replace another phone's link.
+async function grantNative(env,site,owner,switchSite=false){
+ const db=env.DB,order=await db.prepare(`SELECT w.* FROM wa_orders w JOIN sites s ON s.id=w.site_id AND s.owner_id=w.owner_id
+  WHERE w.site_id=?1 AND w.owner_id=?2 AND w.revoked IS NULL AND w.expires>unixepoch() AND w.started IS NOT NULL
+  AND s.status='published' AND s.expires_at>unixepoch() AND EXISTS(SELECT 1 FROM payments p WHERE p.site_id=s.id
+    AND p.kind='site_plan' AND p.status='paid' AND p.purpose='publish' AND p.created_at>=w.consent)`).bind(site,owner).first();
+ if(!order)return false;
+ const existing=await db.prepare("SELECT * FROM merchant_links WHERE owner_id=?1").bind(owner).first();
+ if(existing?.phone_hash===order.sender&&existing.site_id===site&&existing.activated&&existing.expires>nowSec()&&order.linked)return true;
+ if(order.linked&&!switchSite)return false;
+ if(existing&&(!existing.activated||existing.phone_hash!==order.sender||(!switchSite&&existing.site_id!==site)))return false;
+ const id=uid(),stmts=[];
+ if(existing)stmts.push(db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2 AND phone_hash=?3").bind(owner,existing.link_id,order.sender));
+ stmts.push(db.prepare(`INSERT OR IGNORE INTO merchant_links(owner_id,site_id,phone_hash,ending,verified,activated,expires,link_id)
+ SELECT owner_id,site_id,sender,ending,consent,unixepoch(),expires,?1 FROM wa_orders WHERE site_id=?2 AND owner_id=?3 AND revoked IS NULL AND stamp=?4
+ AND NOT EXISTS(SELECT 1 FROM merchant_links WHERE phone_hash=wa_orders.sender AND activated IS NOT NULL)`).bind(id,site,owner,order.stamp));
+ for(const table of ['merchant_products','merchant_copy','merchant_images'])stmts.push(db.prepare('INSERT OR IGNORE INTO '+table+'(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links WHERE link_id=?1').bind(id));
+ stmts.push(db.prepare("UPDATE wa_orders SET linked=unixepoch() WHERE site_id=?1 AND EXISTS(SELECT 1 FROM merchant_links WHERE link_id=?2)").bind(site,id));
+ const results=await db.batch(stmts);
+ return results.at(-1).meta.changes===1;
 }
