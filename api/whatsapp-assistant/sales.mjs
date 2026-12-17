@@ -23,7 +23,7 @@ const namePattern=/^[\p{L}][\p{L}\p{M}0-9 &'’-]{1,49}$/u;
 const privateText=/@|\d{5}|https?:|www\.|password|secret|one.time|passcode|\botp\b|\bpin\b|[a-z]+\.(com|net|org|co\.zw)\b/i;
 export function redact(text){
  if(/^brand(?: colou?r)?\s+#[a-f0-9]{6}$/i.test(text))return text;
- return text.replace(/\b(?:password|otp|pin|passcode|secret)\b.*/gi,'[private]').replace(/https?:\/\/\S+|\S+@\S+|(?:\+?\d[ .-]?){5,}/g,'[private]').slice(0,1400);
+ return text.replace(/\b[a-f0-9]{48}\b/gi,'[private]').replace(/\b(?:password|otp|pin|passcode|secret)\b.*/gi,'[private]').replace(/https?:\/\/\S+|\S+@\S+|(?:\+?\d[ .-]?){5,}/g,'[private]').slice(0,1400);
 }
 function language(t,last){
  if(/\b(shona|mhoro|makadii|ndine|ndiri|ndinoda|ndinga|marii|mutengo|chii|ndibatsire|maswera|hongu|mangwanani|ndiratidze|zvinoita|bhizinesi|ndatenda)\b/i.test(t))return 'sn';

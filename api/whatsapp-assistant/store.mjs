@@ -25,9 +25,19 @@ export async function ingest(e,ctx,data){
    const kind=body?'text':m.type==='image'?'image':'media';
    const link=String(body||'').trim().match(/^WEBSITE UPDATES ([a-f0-9]{32})$/i);
    if(link && await sql(e,'SELECT 1 FROM turns WHERE mid=?',m.id).first())continue;
-   const input=link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
+   const command=m.type==='text'?String(body||'').trim().toUpperCase():'';
+   const code=/^LINK MY WEBSITE ([A-F0-9]{48})$/.exec(command);
+   let merchant=({'MY SITE':'status','MERCHANT HELP':'help','UNLINK WEBSITE':'unlink'})[command];
+   if(/^LINK MY WEBSITE\b/.test(command)){
+    merchant='help';
+    if(code){
+     const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(code[1].toLowerCase()));
+     merchant=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+    }
+   }
+   const input=merchant?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
-   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,link?"account":kind));
+   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,merchant?"merchant:"+merchant:link?"account":kind));
    const attach=mediaRow(e,m);
    if(attach)writes.push(attach);
    writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
@@ -51,9 +61,10 @@ export async function drain(e,phone){
    if((time()-m.ts>900&&!isStop(m.input)) || (m.source==='staff' && chat.last_in<=time()-85500)){
     await sql(e,"UPDATE turns SET status='expired',finish=unixepoch() WHERE seq=?",m.seq).run();continue;
    }
-   const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept') ORDER BY seq DESC LIMIT 4",phone).all();
+   const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept','merchant') ORDER BY seq DESC LIMIT 4",phone).all();
    let response;
    if(m.source==='staff')response={output:chat.state==='human'?m.output:'',model:'staff'};
+   else if(m.kind.startsWith('merchant:'))response=await merchantRequest(e,phone,m,chat.state);
    else if(m.kind==='account')response={model:'account',output:chat.state==='stopped'?'':m.input==='[linked updates]'?
     'Website payment and domain updates are on. Reply STOP to unsubscribe.':'Link expired. Open your customer dashboard for a fresh link.'};
    else {
@@ -63,9 +74,10 @@ export async function drain(e,phone){
    if(chat.state==='stopped')await sql(e,"DELETE FROM control WHERE key LIKE 'billing:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phone') END=?",phone).run();
    const {output}=response;
    const model=m.source==='customer'&&isStop(m.input)?'withdraw':response.model;
+   if(model==='withdraw'&&e.MERCHANT)await merchantCall(e,{phone,action:'unlink'});
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
-    sql(e,"UPDATE turns SET output=?,status=?,model=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",output,status,model,m.seq,phone,lease,chat.revision),
+    sql(e,"UPDATE turns SET output=?,status=?,model=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,m.seq,phone,lease,chat.revision),
     sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision)
    ]);
    if(!claim[0].meta.changes)break;
@@ -152,4 +164,31 @@ export async function billing(req,e){
  if(action!=='send'||!title||!detail||!Number.isInteger(created)||created<since)return Response.json({status:'off'});
  if(chat?.state==='human')return Response.json({status:'paused'});
  return Response.json(await sendUpdate(e,phone,title,detail,chat?.last_in>time()-85500));
+}
+
+async function merchantCall(e,data){
+ const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify(data)});
+ if(!r.ok)throw Error('Merchant service unavailable');
+ return r.json();
+}
+async function merchantRequest(e,phone,m,state){
+ const key=m.kind.slice(9);
+ const action=key.length===64?'prove':key;
+ const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
+ const reply=output=>({output:state==='stopped'?'':output,model:'merchant'});
+ if(state==='stopped'&&action!=='unlink')return reply('');
+ if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status or UNLINK WEBSITE to disconnect.\n'+dashboard);
+ try{
+  const result=await merchantCall(e,{phone,ts:m.ts,action,proof:action==='prove'?key:undefined});
+  if(action==='unlink')return reply('WhatsApp site access is off. Your website and billing settings are unchanged.');
+  if(result.status==='confirm')return reply('Phone verified. Return to your signed-in dashboard to confirm the website. Only confirm if you started this request.\n'+dashboard);
+  if(result.status==='invalid')return reply('This code is invalid, expired or already used. Check your dashboard.\n'+dashboard);
+  if(result.status!=='linked')return reply('To check your site, link this number from the owner dashboard.\n'+dashboard);
+  const {site_name,status,plan}=result.site;
+  const name=String(site_name||'Your website').replace(/[\x00-\x1f]/g,' ').slice(0,80);
+  return reply(name+'\nWebsite status · '+status+'\nPlan · '+plan+'\n\nSwitch sites in your dashboard or send UNLINK WEBSITE to disconnect.\n'+dashboard);
+ }catch{
+  if(action==='unlink')throw Error('Retry unlink');
+  return reply('Unable to check site access. Please check your dashboard.\n'+dashboard);
+ }
 }

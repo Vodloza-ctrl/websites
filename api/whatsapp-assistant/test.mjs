@@ -1,3 +1,4 @@
+const merchantCalls=[];
 import {Miniflare} from 'miniflare';
 import {readFileSync} from 'node:fs';
 import {createHmac,createHash,randomUUID} from 'node:crypto';
@@ -141,7 +142,11 @@ const photoDigest=id=>createHash('sha256').update(photoBytes(id)).digest('base64
 let lookups=0;
 const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],queueProducers:{RECOVERY:'recovery'},r2Buckets:['PHOTOS'],
  bindings:{TARGET_NUMBER:'15550000000',LOOKUP_ID:pid,WABA_ID:'account',META_TARGET_APP:'new',WHATSAPP_CANDIDATE_TOKEN:'target',META_CANDIDATE_APP_SECRET:secret,WHATSAPP_ACCESS_TOKEN:'mock',WHATSAPP_VERIFY_TOKEN:secret,META_APP_SECRET:'old',WHATSAPP_REGISTRATION_PIN:'000000'},
- serviceBindings:{RENDERER:async req=>{
+ serviceBindings:{MERCHANT:async req=>{
+  const data=await req.json();
+  merchantCalls.push(data);
+  return Response.json(data.action==='status'?{status:'linked',site:{site_name:'Test Merchant',status:'published',plan:'starter'}}:{status:data.action==='prove'?'confirm':'off'});
+ },RENDERER:async req=>{
    const u=new URL(req.url);assert.equal(u.hostname,'preview.websites.co.zw');assert.equal(u.pathname,'/api/live-preview');
    assert.equal(u.searchParams.get('name'),'Bloom Studio');assert.equal(req.headers.has('cookie'),false);
    assert.equal(req.headers.has('Authorization'),false);
@@ -481,6 +486,27 @@ try{
   await inbound('START');
   assert.equal((await (await staffCall('catalog')).json()).MARKETING,false);
   console.log('Manual templates, consent, expired window, race, image, variables, buttons, delivery, cap and opt-out passed');
+ }
+ {
+  const phone='263771234567',code='ab'.repeat(24);
+  async function send(t){
+   const n=sent.length;
+   await post([msg(t,randomUUID(),phone)]);
+   await wait(n+1);
+   return sent.at(-1).text.body;
+  }
+  assert.match(await send('LINK MY WEBSITE '+code),/Phone verified/);
+  assert.match(merchantCalls.at(-1).proof,/^[a-f0-9]{64}$/);
+  assert.match(await send('my site'),/Test Merchant/);
+  const stored=JSON.stringify(await db.prepare('select * from turns where phone=?').bind(phone).all());
+  assert.ok(!stored.includes(code)&&!stored.includes('Test Merchant'));
+  assert.match(await send('UNLINK WEBSITE'),/access is off/);
+  assert.equal(merchantCalls.at(-1).action,'unlink');
+  const count=merchantCalls.length;
+  await send('STOP');
+  assert.equal(merchantCalls.length,count+1);
+  assert.equal(merchantCalls.at(-1).action,'unlink');
+  console.log('Merchant pairing, privacy, status, unlink and STOP passed');
  }
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
