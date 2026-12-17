@@ -214,9 +214,13 @@ export async function respond(env,chat,m,history=[]) {
  chat.lang=language(text,chat.lang);
  const tr=(en,sn,nd)=>chat.lang==='sn'?sn:chat.lang==='nd'?nd:en;
  const say=(output,model='rules')=>({output,model,chat});
- if(/^(?:please )?(stop|unsubscribe|stop (?:messaging|texting)(?: me)?|don['’]?t message me|cancel messages|mira|yima)(?: please)?[.! ]*$/i.test(text)){
+ if(isStop(text)){
   chat.state='stopped';chat.brief={};chat.step='';chat.brand='';chat.category='';
   return say(tr('Automatic replies are off. Send START to resume.','Mhinduro dzamiswa. Tumirai START kuti mutangezve.','Izimpendulo zimisiwe. Thumelani START ukuqala futhi.'));
+ }
+ if(chat.state!=='stopped'&&/^yes website (offers|updates)$/i.test(text)){
+  const offers=/offers$/i.test(text);
+  return say('You opted in to Websites Zimbabwe '+(offers?'offers and demos':'service updates')+' on WhatsApp for 30 days. Reply STOP anytime.',offers?'grant:MARKETING':'grant:UTILITY');
  }
  if(chat.state!=='bot'){
   if(chat.state==='human'&&/^(?:lenni|talk to lenni)[!. ]*$/i.test(text))return handoff(chat,text,history,tr);
@@ -445,3 +449,5 @@ export async function respond(env,chat,m,history=[]) {
  return say(tr('I can show a sample or explain prices. What would help most? You can also ask for a person.',
  'Munoda kuona demo, mitengo kana kutaura nemunhu?','Lifuna idemo, intengo kumbe ukukhuluma lomuntu?'),'fallback');
 }
+
+export const isStop=text=>/^(?:please )?(stop|stop all|opt[ -]?out|unsubscribe|stop marketing|stop receiving messages|stop offers|stop updates|stop promotions|no more messages|stop (?:messaging|texting)(?: me)?|don['’]?t message me|cancel messages|mira|yima)(?: please)?[.! ]*$/i.test(text);

@@ -1,5 +1,5 @@
 import {sendUpdate} from './meta.mjs';
-import {redact,saveBrief} from './sales.mjs';
+import {isStop,redact,saveBrief} from './sales.mjs';
 import {mediaRow,prepare,deliver} from './gallery.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
 const time=()=>Math.floor(Date.now()/1000);
@@ -20,7 +20,8 @@ export async function ingest(e,ctx,data){
    if(!/^[1-9]\d{7,14}$/.test(m?.from)||!/^wamid\.[\w+/=-]{5,480}$/.test(m?.id)||!/^\d{10}$/.test(m.timestamp)
      ||Number(m.timestamp)<(e.SINCE||0)||time()-Number(m.timestamp)>900||Number(m.timestamp)>time()+120||['system','unsupported','reaction'].includes(m.type))continue;
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
-   const body=m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
+   const action=/^wcz:(demo|stop|lenni):[a-f0-9-]{36}$/.exec(m.button?.payload||'')?.[1];
+   const body=({stop:'STOP',demo:'View my demo',lenni:'Talk to Lenni'})[action]||m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
    const kind=body?'text':m.type==='image'?'image':'media';
    const link=String(body||'').trim().match(/^WEBSITE UPDATES ([a-f0-9]{32})$/i);
    if(link && await sql(e,'SELECT 1 FROM turns WHERE mid=?',m.id).first())continue;
@@ -47,7 +48,7 @@ export async function drain(e,phone){
    const m=await sql(e,"SELECT * FROM turns WHERE phone=? AND status='queued' ORDER BY seq LIMIT 1",phone).first();
    if(!m)break;
    if(m.kind!=='image'&&m.kind!=='media')work++;
-   if(time()-m.ts>900 || (m.source==='staff' && chat.last_in<=time()-85500)){
+   if((time()-m.ts>900&&!isStop(m.input)) || (m.source==='staff' && chat.last_in<=time()-85500)){
     await sql(e,"UPDATE turns SET status='expired',finish=unixepoch() WHERE seq=?",m.seq).run();continue;
    }
    const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept') ORDER BY seq DESC LIMIT 4",phone).all();
@@ -57,10 +58,11 @@ export async function drain(e,phone){
     'Website payment and domain updates are on. Reply STOP to unsubscribe.':'Link expired. Open your customer dashboard for a fresh link.'};
    else {
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
-    response=limited.n>15 && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
+    response=limited.n>15 && !isStop(m.input) && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
    if(chat.state==='stopped')await sql(e,"DELETE FROM control WHERE key LIKE 'billing:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phone') END=?",phone).run();
-   const {output,model}=response;
+   const {output}=response;
+   const model=m.source==='customer'&&isStop(m.input)?'withdraw':response.model;
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
     sql(e,"UPDATE turns SET output=?,status=?,model=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",output,status,model,m.seq,phone,lease,chat.revision),

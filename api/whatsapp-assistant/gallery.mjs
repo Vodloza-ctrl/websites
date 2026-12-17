@@ -208,6 +208,12 @@ export async function transfer(req,e){
 
 export async function prepare(e,c,m,history){
  loadBrief(c);
+ if(c.state!=='stopped'&&/^view my demo[.! ]*$/i.test(m.input)){
+  const demo=await sql(e,"SELECT id FROM wa_demos WHERE phone=? AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1",c.phone).first();
+  if(demo)return reply('Here is your latest demo. The original expiry still applies. '+urlFor(demo.id));
+  if(c.category)return reply('Here is a sample with example content. '+preview(c.category,c.brand));
+  return reply(c.state==='human'?'Please send your business name and type so the team can help with your demo.':'What kind of business do you run? I’ll help you create a demo.');
+ }
  const oldBrand=c.brand,oldCategory=c.category;
  const list=m.input.match(/^(products|services):\s*([\s\S]+)$/i);
  if(list&&c.state==='bot'&&c.brand&&c.category){

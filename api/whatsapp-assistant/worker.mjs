@@ -1,7 +1,7 @@
 import {origin,path,updateTemplate,probe,candidateProbe,switchRoute} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover,billing} from './store.mjs';
-import {staff,inbox} from './staff.mjs';
+import {staff,inbox,approved} from './staff.mjs';
 import {serveDemo,transfer} from './gallery.mjs';
 import {respond} from './sales.mjs';
 const plain=(s,status=200)=>new Response(s,{status,headers:{'Cache-Control':'no-store','Content-Type':'text/plain','X-Content-Type-Options':'nosniff'}});
@@ -23,6 +23,11 @@ async function check(e){
   const allow=await sql(e,"DELETE FROM control WHERE key='billing_submit_once' AND value='yes' RETURNING key").first();
   const result=active.PHONE_ID?await updateTemplate(active,!!allow).catch(()=>({status:'unconfirmed'})):{status:'offline'};
   await sql(e,"UPDATE control SET value=? WHERE key='billing_template'",JSON.stringify(result)).run();
+ }
+ const catalogue=await sql(e,"UPDATE control SET value='running' WHERE key='catalog_check' AND value='pending' RETURNING key").first();
+ if(catalogue){
+  const result=await approved(await routed(e)).then(rows=>({count:rows.length,usable:rows.filter(x=>x.supported).length,categories:[...new Set(rows.map(x=>x.category))]})).catch(()=>({error:'lookup'}));
+  await sql(e,"UPDATE control SET value=? WHERE key='catalog_check'",JSON.stringify(result)).run();
  }
  const test=await sql(e,"UPDATE control SET value='running' WHERE key='test' AND value='pending' RETURNING key").first();
  if(test){

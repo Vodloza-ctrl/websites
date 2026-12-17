@@ -1,17 +1,18 @@
 import {drain,mode,sql,schedule} from './store.mjs';
 import {respond,redact,loadBrief} from './sales.mjs';
-import {origin} from './meta.mjs';
+import {isStop} from './sales.mjs';
+import {origin,graph,meta} from './meta.mjs';
 const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export async function staff(req,e,ctx){
  const auth=req.headers.get('Authorization')||'';
  if(!/^Bearer [a-f0-9]{64}$/.test(auth)||req.method!=='POST'||req.headers.get('Origin')!==origin)return json({},401);
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(auth.slice(7)))),x=>x.toString(16).padStart(2,'0')).join('');
  if(!await sql(e,'SELECT 1 FROM staff WHERE digest=? AND expires>unixepoch()',hash).first())return json({},401);
- if(+req.headers.get('Content-Length')>8192)return json({},413);
+ if(+req.headers.get('Content-Length')>7100000)return json({},413);
  const {op,phone,body,requestId}=await req.json();
  if(op==='list'){
   const {results}=await sql(e,`SELECT phone,last_in,category,brand,lang,state,step,
-   (SELECT count(*) FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone AND (t.status='review' OR r.status='failed')) failures,
+   (SELECT count(*) FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone AND (t.status IN ('review','failed') OR r.status='failed')) failures,
    (SELECT t.source='staff' AND t.status='accepted' AND COALESCE(r.status,'')!='failed' FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone ORDER BY t.seq DESC LIMIT 1) answered
    FROM chats ORDER BY (state='human') DESC,last_in DESC LIMIT 150`).all();
   const rows=results.map(({step,...row})=>{
@@ -27,6 +28,10 @@ export async function staff(req,e,ctx){
   return json({output:r.output,model:r.model});
  }
  if(!/^[1-9]\d{7,14}$/.test(phone))return json({},400);
+ if(op==='catalog'||op==='manual'){
+  try{return await manual(e,op,phone,body,requestId,hash)}
+  catch{return json({error:'Could not confirm the request. Check history before retrying.'},503)}
+ }
  if(op==='history'){
   const rows=await sql(e,"SELECT t.ts,t.input,t.output,t.source,t.status,r.status AS delivery,COALESCE(t.error,r.code) AS code FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=? ORDER BY t.seq DESC LIMIT 80",phone).all();
   return json(rows.results.reverse());
@@ -44,7 +49,7 @@ export async function staff(req,e,ctx){
 }
 export function inbox(){
  const nonce=crypto.randomUUID();
- return new Response(page.replaceAll('CSPNONCE',nonce),{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
+ return new Response(page.replaceAll('CSPNONCE',nonce),{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
 }
 const page=String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Websites Zimbabwe · WhatsApp inbox</title>
@@ -52,6 +57,7 @@ const page=String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta
 *{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui;color:#122e2a;background:#f3f6f3}header{background:#0a3731;color:white;padding:18px 5%;display:flex;align-items:center;gap:18px;flex-wrap:wrap}header b{flex:1}header span{font-size:13px}main{margin:32px auto;width:min(1100px,92%)}section,aside{background:white;padding:22px;border-radius:16px;border:1px solid #d6e1db}h1{font-size:26px;margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}
 button,input,textarea{font:inherit;padding:10px 14px;border-radius:9px;border:1px solid #baccc1;max-width:100%}textarea{width:100%;resize:vertical}button{cursor:pointer;color:white;background:#13654e;border:0;margin:3px 0}button:disabled{opacity:.5;cursor:default}button.alt{background:#e2f1e9;color:#0f4333}#setup{max-width:640px;margin:auto}#sql{font:14px/1.6 monospace;background:#eef5f0}#board{display:grid;grid-template-columns:310px 1fr;gap:16px}#list{max-height:64vh;overflow:auto}#list button{display:block;width:100%;text-align:left;white-space:pre-wrap;font-size:14px}#messages{height:46vh;overflow:auto;background:#f5f8f6;border-radius:10px;padding:14px;margin:14px 0}article{background:white;border:1px solid #dfebe2;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:86%;padding:10px 14px;border-radius:12px;margin:8px 0}article.out{margin-left:auto;background:#d4f5e3}small{display:block;color:#46665b;font-size:12px}#notice{font-weight:600;color:#934004}#sample{margin-top:16px}#answer{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}@media(max-width:760px){#board{grid-template-columns:1fr}#list{max-height:20vh}main{margin:16px auto}section,aside{padding:15px}}
 #search{width:100%;margin:8px 0}#list button{overflow-wrap:anywhere}#board>*{min-width:0}#context{color:#315449;margin:0 0 8px}#title{overflow-wrap:anywhere}#list .waiting{border-left:4px solid #d98b21}
+dialog{border:0;padding:22px;border-radius:18px;width:min(92vw,490px);max-height:90vh;color:#173834}dialog::backdrop{background:#102a3277}dialog label,dialog strong,dialog small{display:block;margin:9px 0}dialog [hidden]{display:none}dialog select,dialog input{width:100%;padding:10px;border:1px solid #bdcfcb;border-radius:9px;background:white;font:inherit}#bubble{background:#dcf8c6;padding:15px;border-radius:14px;margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}#bubble img{max-width:100%;max-height:240px;border-radius:10px}#bubble .quick{border-top:1px solid #abd3b6;padding-top:8px;margin-top:9px;text-align:center;color:#00634c}#check{font-weight:600}dialog button{margin:4px 0}
 </style>
 <header><b>Websites Zimbabwe &nbsp; / &nbsp; WhatsApp</b><span id="mode">Staff inbox</span><button class="alt" id="logout" hidden>Disconnect</button></header>
 <main><p id="notice" role="status"></p>
@@ -60,7 +66,13 @@ button,input,textarea{font:inherit;padding:10px 14px;border-radius:9px;border:1p
 <button id="copy" class="alt">Copy statement</button> <button id="connect">Connect</button></section>
 <div id="board" hidden><aside><h2>Conversations</h2><div id="summary" role="status"></div><input type="search" id="search" aria-label="Search inbox" placeholder="Reference, business or phone"><button class="alt" id="refresh">Refresh</button><div id="list"></div></aside>
 <section><h2 id="title">Choose a conversation</h2><p id="context"></p><button id="take" class="alt" disabled>Take over</button> <button id="resume" class="alt" disabled>Resolve and resume AI</button>
-<div id="messages"></div><textarea rows="3" maxlength="1400" id="reply" placeholder="Write a staff reply" aria-label="Reply"></textarea><button id="send" disabled>Send WhatsApp reply</button></section></div>
+<div id="messages"></div><textarea rows="3" maxlength="1400" id="reply" placeholder="Write a staff reply" aria-label="Reply"></textarea><button id="send" disabled>Send WhatsApp reply</button> <button class="alt" id="template" disabled>Send template</button>
+<dialog id="composer" aria-labelledby="composeLabel"><h2 id="composeLabel">Send template</h2><p id="destination"></p>
+<label>Approved by Meta<select id="templates"></select></label><div id="variables"></div>
+<label id="photoLabel">Header image · JPG or PNG, up to 5 MB<input type="file" id="picture" accept="image/jpeg,image/png"></label>
+<div id="bubble"></div><p id="budget"></p><p id="check" role="status"></p>
+<small>One send per template per customer every 24 hours. Request permission in an open conversation only.</small>
+<button id="confirmTemplate" disabled>Send now</button> <button class="alt" id="consentDraft">Draft opt-in request</button> <button class="alt" id="closeTemplate">Cancel</button></dialog></section></div>
 <section id="sample" hidden><h2>Try the assistant privately</h2><p>Single question test. Nothing goes to WhatsApp.</p><textarea id="query" maxlength="599" placeholder="I own a salon in Gweru. Can I see a demo?" aria-label="Question"></textarea><button id="try">Test reply</button><p id="answer"></p></section></main>
 <script nonce="CSPNONCE">
 const $=id=>document.getElementById(id), hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
@@ -69,6 +81,7 @@ let selected='',online=false,rows=[],pending=false;
 async function call(op,body='',requestId=''){
  const r=await fetch(location.pathname+'/api',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({op,phone:selected,body,requestId})});
  if(!r.ok){if(r.status===401){online=false;$('board').hidden=$('sample').hidden=$('logout').hidden=true;$('setup').hidden=false}
+ const info=await r.json().catch(()=>({}));if(info.error)throw Error(info.error);
  throw Error(r.status===401?'This browser needs approval in Cloudflare.':r.status===409?'Conversation busy, paused, expired or already submitted. Refresh before retrying.':'Request failed. Refresh to check delivery.')}
  return r.json();
 }
@@ -96,9 +109,10 @@ async function refresh(){
  renderList();
  const r=rows.find(x=>x.phone===selected);
  $('send').disabled=pending||r?.state!=='human'||data.mode!=='inbound'||Date.now()/1000-r?.last_in>=85500;
+ $('template').disabled=!r||pending||r.state==='stopped'||data.mode!=='inbound';
  $('take').disabled=r?.state!=='bot';$('resume').disabled=r?.state!=='human';
  if(!r){$('context').textContent='';$('messages').replaceChildren();$('title').textContent='Choose a conversation';return;}
- $('context').textContent=r.state==='human'?[r.ref,r.concept?'Private demo':'',r.topic,Date.now()/1000-r.last_in>=85500?'Wait for a new customer message':'AI paused'].filter(Boolean).join(' · '):'';
+ $('context').textContent=r.state==='human'?[r.ref,r.concept?'Private demo':'',r.topic,Date.now()/1000-r.last_in>=85500?'Free text closed · use an approved template':'AI paused'].filter(Boolean).join(' · '):'';
  $('title').textContent=(r.brand?r.brand+' · ':'')+'+'+selected;const box=$('messages'),phone=selected,history=await call('history');if(phone!==selected)return;
  box.replaceChildren();
  for(const m of history)for(const [v,who] of [[m.input,'Customer'],[m.output,m.source==='staff'?'Team':'Assistant']]){
@@ -106,6 +120,86 @@ async function refresh(){
  s.textContent=who+' · '+new Date(m.ts*1000).toLocaleString()+(who==='Customer'?'':' · '+(m.delivery||m.status)+(m.code?' ('+m.code+')':''));a.textContent=v;a.append(s);box.append(a)}
  box.scrollTop=box.scrollHeight;
 }
+
+const modal=$('composer'),pick=$('templates'),file=$('picture'),sendTemplate=$('confirmTemplate');
+let catalog,recipient,draftId,picture='',busy=false;
+function node(parent,tag,text){
+ const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;
+}
+const money=c=>'$'+(c/100).toFixed(2);
+function previewTemplate(){
+ const t=catalog.list[pick.value],box=$('bubble');
+ box.replaceChildren();sendTemplate.disabled=true;
+ if(!t)return;
+ const inputs=[...$('variables').querySelectorAll('input')];
+ let i=0;
+ if(t.image&&picture)node(box,'img','').src=picture;
+ for(const f of t.fields){
+  const values=new Map(f.keys.map(k=>[k,inputs[i++].value]));
+  if(f.text)node(box,f.type==='header'?'strong':f.type==='footer'?'small':'div',f.text.replace(/\{\{(\w+)\}\}/g,(m,k)=>values.get(k)||m));
+ }
+ for(const b of t.buttons)node(box,'div',b).className='quick';
+ const consent=catalog[t.category];
+ $('check').textContent=!t.supported?'Unsupported component or category.':!consent?'No current '+t.category.toLowerCase()+' opt-in. Customer must reply '+(t.category==='MARKETING'?'YES WEBSITE OFFERS':'YES WEBSITE UPDATES')+'.':!catalog.cost?'Rate unavailable for this destination.':catalog.spent+catalog.cost>catalog.limit?'Daily limit reached.':'Consent verified · '+t.category.toLowerCase();
+ sendTemplate.disabled=busy||!t.supported||!consent||!catalog.cost||catalog.spent+catalog.cost>catalog.limit||inputs.some(x=>!x.value.trim())||(t.image&&!picture);
+}
+function changeTemplate(){
+ picture='';file.value='';$('variables').replaceChildren();
+ const t=catalog.list[pick.value];$('photoLabel').hidden=!t?.image;
+ for(const f of t?.fields||[])for(const k of f.keys){
+  const label=node($('variables'),'label',f.type+' · '+k);
+  const input=node(label,'input','');input.maxLength=240;input.oninput=previewTemplate;
+ }
+ previewTemplate();
+}
+pick.onchange=changeTemplate;
+file.onchange=()=>{
+ const img=file.files[0];picture='';previewTemplate();
+ if(!img)return;
+ if(!['image/png','image/jpeg'].includes(img.type)||img.size>5000000){$('check').textContent='Select a JPG or PNG up to 5 MB.';file.value='';return}
+ const reader=new FileReader();
+ reader.onload=()=>{if(file.files[0]===img){picture=reader.result;previewTemplate()}};
+ reader.readAsDataURL(img);
+};
+on('template',async()=>{
+ if(pending||!selected)return;
+ recipient=selected;draftId=crypto.randomUUID();
+ $('template').disabled=true;
+ try{
+  catalog=await call('catalog');
+  if(selected!==recipient)return;
+  $('destination').textContent=$('title').textContent;
+  $('budget').textContent='Reserve '+money(catalog.cost)+' per attempt · '+money(Math.max(0,catalog.limit-catalog.spent))+' of '+money(catalog.limit)+' left today (Harare). Meta charges may differ.';
+  pick.replaceChildren();
+  catalog.list.forEach((t,i)=>node(pick,'option',t.name+' · '+t.lang+' · '+t.category+(t.supported?'':' · unsupported')).value=i);
+  $('check').textContent=catalog.list.length?'':'No approved templates found.';
+  changeTemplate();modal.showModal();
+ }finally{$('template').disabled=false}
+});
+modal.oncancel=e=>{if(busy)e.preventDefault()};
+$('closeTemplate').onclick=()=>modal.close();
+$('consentDraft').onclick=()=>{
+ if(selected!==recipient||busy||$('reply').value&&!confirm('Replace your draft?'))return;
+ $('reply').value='May Websites Zimbabwe send you WhatsApp messages for the next 30 days? Reply YES WEBSITE OFFERS for demos and offers, YES WEBSITE UPDATES for service updates, or send both separately. Reply STOP anytime.';
+ modal.close();$('reply').focus();
+};
+sendTemplate.onclick=async()=>{
+ if(busy||pending||selected!==recipient||sendTemplate.disabled)return;
+ const template=catalog.list[pick.value];
+ if(!confirm('Send '+template.name+' to +'+recipient+' now? Reserve '+money(catalog.cost)+' from today’s budget.'))return;
+ busy=pending=true;sendTemplate.disabled=true;
+ for(const el of modal.querySelectorAll('button,select,input'))el.disabled=true;
+ try{
+  const r=await call('manual',{template,values:[...$('variables').querySelectorAll('input')].map(x=>x.value),image:picture,cost:catalog.cost},draftId);
+  $('notice').textContent=r.status==='accepted'?'Accepted by Meta. Check delivery below.':r.status==='failed'?'Meta rejected this message. Check the error below.':'Delivery uncertain. Check history before taking further action.';
+ }catch(e){$('notice').textContent=e.message}
+ finally{
+  busy=pending=false;modal.close();picture='';
+  for(const el of modal.querySelectorAll('button,select,input'))el.disabled=false;
+  await refresh().catch(()=>{});
+ }
+};
+
 on('connect',refresh);on('refresh',refresh);on('copy',()=>navigator.clipboard.writeText($('sql').value));
 on('logout',async()=>{await call('revoke');sessionStorage.removeItem('wa');location.reload()});
 on('take',async()=>{await call('human');await refresh()});on('resume',async()=>{if(pending||!confirm('Close the request and let the assistant answer future messages?'))return;await call('bot');await refresh()});
@@ -116,4 +210,117 @@ crypto.subtle.digest('SHA-256',new TextEncoder().encode(key)).then(h=>{$('sql').
 refresh().catch(()=>{});setInterval(()=>{if(online&&!document.hidden&&!pending&&!$('reply').value)refresh().catch(e=>$('notice').textContent=e.message)},15000);
 </script></html>`;
 
+
+
+// Manual staff sends only. The account-wide ledger lives in turns. Integer USD cents.
+// A reservation survives provider errors and ambiguous responses. Never retry automatically.
+const spentSQL="COALESCE((SELECT SUM(CAST(substr(kind,5) AS INTEGER)) FROM turns WHERE source='staff' AND kind LIKE 'tpl:%' AND ts>=unixepoch('now','+2 hours','start of day','-2 hours')),0)";
+const budgetSQL="(SELECT value FROM control WHERE key='manual_budget')";
+const consentSQL=`EXISTS(SELECT 1 FROM turns g WHERE g.phone=chats.phone AND g.source='customer'
+ AND g.model=? AND g.ts>unixepoch()-2592000 AND g.status IN ('accepted','review','sending')
+ AND NOT EXISTS(SELECT 1 FROM turns x WHERE x.phone=g.phone AND x.model='withdraw' AND (x.seq>=g.seq OR x.ts>=g.ts)))`;
+function describeTemplate(t){
+ const parts=t.components||[], head=parts.find(x=>x.type==='HEADER'), buttons=parts.find(x=>x.type==='BUTTONS')?.buttons||[];
+ const image=head?.format==='IMAGE';
+ let supported=['MARKETING','UTILITY'].includes(t.category)&&parts.some(x=>x.type==='BODY')&&
+  parts.every(x=>['BODY','HEADER','FOOTER','BUTTONS'].includes(x.type))&&(!head||image||head.format==='TEXT')&&buttons.every(b=>b.type==='QUICK_REPLY'||b.type==='PHONE_NUMBER'||b.type==='URL'&&b.url&&!b.url.includes('{{'));
+ const fields=parts.filter(x=>['HEADER','BODY','FOOTER'].includes(x.type)).map(x=>{
+  const text=x.text||'',keys=[...new Set(Array.from(text.matchAll(/\{\{(\w+)\}\}/g),m=>m[1]))];
+  if(text.replace(/\{\{\w+\}\}/g,'').includes('{{')||x.type==='FOOTER'&&keys.length)supported=false;
+  if(t.parameter_format!=='NAMED'){
+   keys.sort((a,b)=>Number(a)-Number(b));
+   if(keys.some((k,i)=>k!==String(i+1)))supported=false;
+  }
+  return {type:x.type.toLowerCase(),text,keys};
+ });
+ return {id:t.id,name:t.name,lang:t.language,category:t.category,named:t.parameter_format==='NAMED',image,fields,buttonTypes:buttons.map(b=>b.type),buttons:buttons.map(b=>b.text),supported};
+}
+export async function approved(e){
+ if(!e.PHONE_ID||!e.WABA_ID)throw Error('Inactive');
+ const templates=[];
+ let cursor='';
+ for(let page=0;page<16;page++){
+  const data=await meta(e,e.WABA_ID+'/message_templates?status=APPROVED&fields=id,name,status,language,category,components,parameter_format&limit=100'+cursor);
+  if(!Array.isArray(data.data))throw Error('Catalogue unavailable');
+  for(const item of data.data)if(item.status==='APPROVED')templates.push(describeTemplate(item));
+  if(!data.paging?.next)return templates;
+  if(!data.paging.cursors?.after)break;
+  cursor='&after='+encodeURIComponent(data.paging.cursors.after);
+ }
+ throw Error('Incomplete catalogue');
+}
+async function upload(e,image){
+ const match=/^data:image\/(png|jpeg);base64,/.exec(image);
+ if(!match||image.length>7000000)throw Error('image');
+ const bytes=Uint8Array.from(atob(image.slice(match[0].length)),c=>c.charCodeAt(0));
+ const signature=match[1]==='png'?[137,80,78,71,13,10,26,10]:[255,216,255];
+ if(bytes.length>5000000||signature.some((n,i)=>bytes[i]!==n))throw Error('invalid');
+ const form=new FormData();
+ form.set('messaging_product','whatsapp');
+ form.set('file',new Blob([bytes],{type:'image/'+match[1]}),'header.'+match[1]);
+ const r=await fetch(graph+e.PHONE_ID+'/media',{method:'POST',headers:{Authorization:'Bearer '+e.WHATSAPP_ACCESS_TOKEN},body:form,redirect:'manual',signal:AbortSignal.timeout(18000)});
+ const id=(await r.json()).id;
+ if(!r.ok||!/^\d+$/.test(id))throw Error('upload');
+ return id;
+}
+async function manual(e,op,phone,body,requestId,hash){
+ const fail=(error,status=409)=>json({error},status);
+ if(await mode(e)!=='inbound')return fail('Messaging is paused.');
+ const row=await sql(e,`SELECT state,${budgetSQL} config,${spentSQL} spent,${consentSQL} marketing,${consentSQL} utility FROM chats WHERE phone=?`,'grant:MARKETING','grant:UTILITY',phone).first();
+ if(!row||row.state==='stopped')return fail('No active conversation or customer opted out.');
+ const config=JSON.parse(row.config||'{}');
+ const limit=Number.isSafeInteger(config.limit)&&config.limit>0?config.limit:0;
+ const cost=/^263\d{9}$/.test(phone)&&Number.isSafeInteger(config.zw)&&config.zw>0?config.zw:0;
+ const list=await approved(e);
+ if(op==='catalog')return json({list,limit,cost,spent:row.spent,MARKETING:!!row.marketing,UTILITY:!!row.utility});
+ const t=list.find(x=>x.id===body?.template?.id);
+ if(!t?.supported||JSON.stringify(t)!==JSON.stringify(body.template))return fail('Approval or template content changed. Reopen the catalogue.');
+ if(!cost||cost!==body.cost||!row[t.category.toLowerCase()]||row.spent+cost>limit)return fail('Consent, rate or budget check failed.');
+ if(!/^[a-f0-9-]{36}$/.test(requestId)||!Array.isArray(body.values))return fail('Invalid request.',400);
+ let index=0;
+ const components=[],lines=[];
+ for(const field of t.fields){
+  const map=new Map(),parameters=[];
+  for(const key of field.keys){
+   const text=body.values[index++];
+   if(typeof text!=='string'||!text.trim()||text.length>240||/[\x00-\x1f]| {4}/.test(text))return fail('Check each variable.',400);
+   map.set(key,text);parameters.push({type:'text',text,...(t.named?{parameter_name:key}:{})});
+  }
+  if(parameters.length)components.push({type:field.type,parameters});
+  lines.push(field.text.replace(/\{\{(\w+)\}\}/g,(_,k)=>map.get(k)));
+ }
+ if(index!==body.values.length)return fail('Unexpected values.',400);
+ if(t.image){
+  let id;
+  try{id=await upload(e,body.image)}catch{return fail('Image upload failed. Use a JPG or PNG up to 5 MB.',400)}
+  components.unshift({type:'header',parameters:[{type:'image',image:{id}}]});
+  lines.unshift('[Image]');
+ }
+ t.buttons.forEach((text,i)=>{
+  if(t.buttonTypes[i]!=='QUICK_REPLY')return;
+  const action=/^view my demo$/i.test(text.trim())?'demo':/^talk to lenni$/i.test(text.trim())?'lenni':isStop(text)?'stop':'reply';
+  components.push({type:'button',sub_type:'quick_reply',index:String(i),parameters:[{type:'payload',payload:'wcz:'+action+':'+requestId}]});
+ });
+ const output=lines.concat(t.buttons).filter(Boolean).join('\n');
+ const model='manual:'+t.name;
+ const mid='template:'+requestId;
+ // One SQLite statement validates the current consent, session, pause, duplicate guard and remaining funds.
+ const claim=await sql(e,`INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind,output,source,status,finish,model)
+ SELECT ?,phone,unixepoch(),'',?,?,'staff','sending',unixepoch(),? FROM chats
+ WHERE phone=? AND state!='stopped' AND until_at<unixepoch() AND ${consentSQL}
+ AND EXISTS(SELECT 1 FROM staff WHERE digest=? AND expires>unixepoch())
+ AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')
+ AND ${budgetSQL}=? AND ${spentSQL}+?<=?
+ AND NOT EXISTS(SELECT 1 FROM turns WHERE phone=? AND (status IN ('queued','sending') OR (model=? AND ts>unixepoch()-86400)))`,
+ mid,'tpl:'+cost,output,model,phone,'grant:'+t.category,hash,row.config,cost,limit,phone,model).run();
+ if(!claim.meta.changes)return fail('Blocked. Check consent, daily limit and recent sends. Each template can be sent once per customer in 24 hours.');
+ let result;
+ try{
+  result=await meta(e,e.PHONE_ID+'/messages',{messaging_product:'whatsapp',to:phone,type:'template',template:{name:t.name,language:{code:t.lang},components}});
+ }catch{}
+ const id=result?.messages?.[0]?.id;
+ const status=id?'accepted':result?.error?'failed':'review';
+ await sql(e,'UPDATE turns SET status=?,graph_id=?,error=?,finish=unixepoch() WHERE mid=?',status,id||null,id?null:String(result?.error||'uncertain'),mid).run();
+ return json({status});
+}
 

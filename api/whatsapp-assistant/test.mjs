@@ -152,7 +152,10 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   if(req.method==='GET'){
    assert.equal(req.headers.get('Authorization'),'Bearer target');
    const id=u.pathname.split('/').at(-1);
-   if(u.pathname.endsWith('/message_templates'))return Response.json({data:[]});
+   if(u.pathname.endsWith('/message_templates'))return Response.json({data:[0,1,2,3].map(i=>({
+     id:String(i+1),name:'offer_'+i,language:'en_US',status:i===3?'PENDING':'APPROVED',category:'MARKETING',parameter_format:i===1?'NAMED':'POSITIONAL',
+     components:[...(i===1?[{type:'HEADER',format:'IMAGE'}]:[]),{type:'BODY',text:i===1?'Hi {{name}}':'Hi {{1}}'},{type:'BUTTONS',buttons:[{type:'QUICK_REPLY',text:'View my demo'}]}]
+    }))});
    if(u.hostname==='graph.facebook.com'){
     lookups++;
     assert.equal(u.searchParams.get('phone_number_id'),pid);
@@ -161,6 +164,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
    assert.equal(u.hostname,'lookaside.fbsbx.com');
    return new Response(photoBytes(id==='7'?'6':id),{headers:{'content-type':'image/png'}});
   }
+  if(u.pathname.endsWith('/media'))return Response.json({id:'123'});
   assert.equal(req.url,'https://graph.facebook.com/v24.0/'+pid+'/messages');
   assert.equal(req.headers.get('Authorization'),'Bearer target');const v=await req.json();sent.push(v);
   if(v.to==='15550000009'&&v.type==='interactive')return Response.json({error:{code:131009}},{status:400});
@@ -437,6 +441,47 @@ try{
  await post([msg('STOP',randomUUID(),subscriber)]);await sleep(350);
  assert.equal((await billing('status')).status,'off');
  console.log('Verified WhatsApp account links, consent cutoff, 24-hour gate and STOP passed');
+ {
+  const phone='263770000001';
+  const staffCall=(op,body={},requestId=randomUUID())=>mf.dispatchFetch(url+'/inbox/api',{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+staffKey},body:JSON.stringify({op,phone,body,requestId})});
+  const inbound=async(text,payload)=>{
+   const n=sent.length;
+   await post([payload?{...msg('',randomUUID(),phone),type:'button',button:{payload,text}}:msg(text,randomUUID(),phone)]);
+   await wait(n+1);
+  };
+  await db.prepare("INSERT INTO control VALUES('manual_budget',?)").bind(JSON.stringify({limit:50,zw:25})).run();
+  await db.prepare("INSERT INTO chats(phone,last_in,brand,category) VALUES(?,unixepoch()-95000,'Test','beauty-salon')").bind(phone).run();
+  const catalog=await (await staffCall('catalog')).json();
+  assert.equal(catalog.list.length,3);
+  const tpl={template:catalog.list[0],values:['Jane'],cost:25};
+  assert.equal((await staffCall('manual',tpl)).status,409);
+  await inbound('YES WEBSITE OFFERS');
+  await db.prepare('UPDATE chats SET last_in=unixepoch()-95000 WHERE phone=?').bind(phone).run();
+  assert.equal((await staffCall('send','free text')).status,409);
+  assert.equal((await staffCall('manual',{...tpl,template:{...tpl.template,name:'other'}})).status,409);
+  const request=randomUUID();
+  const batch=await Promise.all([staffCall('manual',tpl,request),staffCall('manual',tpl)]);
+  assert.deepEqual(batch.map(r=>r.status).sort(),[200,409]);
+  assert.equal(sent.at(-1).template.components[0].parameters[0].text,'Jane');
+  const payload=sent.at(-1).template.components[1].parameters[0].payload;
+  const graphId='wamid.reply'+sent.length;
+  for(const status of ['sent','delivered','read','sent'])await post([],{statuses:[{status,id:graphId}]});
+  assert.equal((await (await staffCall('history')).json()).at(-1).delivery,'read');
+  await inbound('View my demo',payload);
+  assert.ok(JSON.stringify(sent.at(-1)).includes('preview.websites.co.zw'));
+  const img={...tpl,template:catalog.list[1],image:'data:image/png;base64,'+Buffer.from(photoBytes('1')).toString('base64')};
+  assert.equal((await staffCall('manual',img)).status,200);
+  assert.equal(sent.at(-1).template.components[0].parameters[0].image.id,'123');
+  assert.equal(sent.at(-1).template.components[1].parameters[0].parameter_name,'name');
+  assert.equal((await staffCall('manual',{...tpl,template:catalog.list[2]})).status,409);
+  await inbound('Talk to Lenni','wcz:lenni:'+request);
+  assert.equal((await db.prepare('SELECT state FROM chats WHERE phone=?').bind(phone).first()).state,'human');
+  await inbound('Opt out','wcz:stop:'+request);
+  assert.equal((await staffCall('catalog')).status,409);
+  await inbound('START');
+  assert.equal((await (await staffCall('catalog')).json()).MARKETING,false);
+  console.log('Manual templates, consent, expired window, race, image, variables, buttons, delivery, cap and opt-out passed');
+ }
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
  assert.equal(await post([msg('private')]),503);
