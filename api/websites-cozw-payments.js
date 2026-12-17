@@ -486,11 +486,13 @@ async function handlePaySitePlan(body, env) {
   ).bind(reference,reason,httpStatus).run().catch(()=>console.warn("Payment diagnostic unavailable"));
   try {
     const pnResp = await fetch(PAYNOW_REMOTE_URL, {
-      method:"POST", redirect:"error", signal:AbortSignal.timeout(15000),
+      method:"POST", redirect:"manual", signal:AbortSignal.timeout(15000),
       headers:{"content-type":"application/x-www-form-urlencoded"},
       body:new URLSearchParams({...fields,hash}).toString()
     });
+    // Workers supports manual or follow only. Never forward payment data to a redirect.
     httpStatus=pnResp.status;
+    if(httpStatus>=300&&httpStatus<400){await record("provider_redirect");return unconfirmed();}
     parsed=parseForm(await pnResp.text());
     if(!pnResp.ok){await record(parsed.has("error")?paynowReason(parsed.get("error")):"http_error");return unconfirmed();}
   } catch { await record("transport");return unconfirmed(); }
@@ -1593,7 +1595,8 @@ async function pollAndConfirm(env, payment) {
   }
   if (!creds) return "pending";
 
-  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10000) });
+  const resp = await fetch(payment.poll_url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10000) });
+  if(!resp.ok)return "pending";
   const fields = parseForm(await resp.text());
 
   if (!(await verifyPaynowHash(fields, creds.key))) return "pending";
@@ -1899,7 +1902,7 @@ async function domainCloud(env, path, method="GET", body) {
   const r=await fetch("https://api.cloudflare.com/client/v4"+path,{
     method,headers:{Authorization:"Bearer "+env.CF_API_TOKEN,"Content-Type":"application/json",
       ...(method==="POST"?{Prefer:"respond-async"}:{})},
-    body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(9000)
+    body:body && JSON.stringify(body),redirect:"manual",signal:AbortSignal.timeout(9000)
   });
   const data=await r.json();
   if(!r.ok || !data.success) throw Error("Cloudflare "+r.status+" ("+(Number(data.errors?.[0]?.code)||0)+")");

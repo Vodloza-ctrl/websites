@@ -138,6 +138,7 @@ sqlite.prepare(`INSERT INTO merchant_credentials
 const provider = new Map();
 globalThis.fetch = async (input, options) => {
   const url = new URL(input);
+  assert.notEqual(options?.redirect,"error","Cloudflare Workers rejects this redirect mode");
   assert.equal(url.hostname, 'www.paynow.co.zw');
   if (url.pathname === '/interface/remotetransaction') {
     const body = new URLSearchParams(options.body);
@@ -611,6 +612,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   try{
     let form;
     globalThis.fetch=async (url,opts)=>{
+      assert.equal(opts.redirect,"manual");
       form=new URLSearchParams(opts.body);
       return new Response(new URLSearchParams({status:'Error',error:'Test mode requires email billing@example.test'}));
     };
