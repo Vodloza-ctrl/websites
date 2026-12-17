@@ -422,6 +422,16 @@ export async function serveDemo(e,request,url,ctx){
 export async function deliver(e,phone,r){
  const base={messaging_product:'whatsapp',to:phone};
  const send=message=>meta(e,e.PHONE_ID+'/messages',{...base,...message});
+ if(r.model==='merchant'&&(r.imageChange||r.ownerImage)){
+  const image=typeof r.ownerImage==='string'?{link:r.ownerImage}:r.ownerImage;
+  const interactive={type:'button',body:{text:r.output},action:{buttons:['save','cancel'].map(action=>({
+    type:'reply',reply:{id:'wzi:'+action+':'+r.imageChange,title:action==='save'?'Save change':'Cancel'}
+  }))}};
+  if(image)interactive.header={type:'image',image};
+  const response=await send(r.imageChange?{type:'interactive',interactive}:{type:'image',image:{...image,caption:r.output}});
+  if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;
+  return send({type:'text',context:{message_id:r.quote},text:{body:r.imageChange?r.output:'Could not show this image. Check your dashboard gallery.'}});
+ }
  if(r.card||r.contact||r.choices){
   let interactive;
   if(r.choices){

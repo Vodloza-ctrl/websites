@@ -43,6 +43,13 @@ export async function ingest(e,ctx,data){
    if(m.type==='text'&&/^(?:MY TEXT$|EDIT TEXT$|SAVE TEXT [a-f0-9]{10}$|CANCEL TEXT$|(?:edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(?:about(?: us)?|tagline|headline|introduction|services)\b)/i.test(productText)){
     merchant='copy:'+JSON.stringify(productText.length<=600?productText:'MY TEXT');
    }
+   const imageButton=m.type==='interactive'&&/^wzi:(save|cancel):([a-f0-9]{10})$/.exec(m.interactive?.button_reply?.id||'');
+   const imageCmd=imageButton?imageButton[1]+' IMAGE '+imageButton[2]:productText;
+   if(/^(?:SITE (?:LOGO|BANNER)|ADD GALLERY|REPLACE GALLERY\b.*)$/i.test(imageCmd)||
+      (m.type!=='image'&&/^(?:MY IMAGES|(?:SAVE|CANCEL) IMAGE(?: [a-f0-9]{10})?|(?:SHOW|REMOVE) SITE (?:LOGO|BANNER)|(?:MOVE|REMOVE|SHOW) GALLERY\b.*|SITE COLOU?R\b.*)$/i.test(imageCmd))){
+    const media=m.type==='image'?{media:m.image?.id,digest:m.image?.sha256}:null;
+    merchant='images:'+JSON.stringify({command:imageCmd.length>80?'MY IMAGES':imageCmd,media});
+   }
    const input=merchant?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,merchant?"merchant:"+merchant:link?"account":kind));
@@ -192,11 +199,22 @@ async function merchantRequest(e,phone,m,state){
  const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
  const reply=output=>({output:state==='stopped'?'':output,model:'merchant'});
  if(state==='stopped'&&action!=='unlink')return reply('');
- if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status, MY TEXT for writing help, MY PRODUCTS for catalogue commands or UNLINK WEBSITE to disconnect.\n'+dashboard);
+ if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status, MY IMAGES for photos, MY TEXT for writing help, MY PRODUCTS for catalogue commands or UNLINK WEBSITE to disconnect.\n'+dashboard);
  try{
   if(key.startsWith('copy:')){
    const result=await merchantCall(e,{phone,ts:m.ts,action:'copy',command:JSON.parse(key.slice(5))});
    return reply(result.text||'Send MY TEXT for help.');
+  }
+  if(key.startsWith('images:')){
+   const data={phone,ts:m.ts,action:'images',...JSON.parse(key.slice(7))};
+   let answer=await merchantCall(e,data);
+   if(answer.media){
+    let photo;
+    try{photo=await download(e,answer.media,null,AbortSignal.timeout(14000))}
+    catch{return reply('The photo could not be verified. Resend a JPEG or PNG up to 5 MB with the same website caption.')}
+    answer=await merchantCall(e,data,photo);
+   }
+   return {...reply(answer.text||'Send MY IMAGES for help.'),imageChange:answer.code,ownerImage:answer.image,quote:m.mid};
   }
   if(key.startsWith('products:')){
    const data={phone,ts:m.ts,action:'products',...JSON.parse(key.slice(9))};

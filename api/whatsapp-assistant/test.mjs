@@ -146,6 +146,15 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='images'){
+   if(form){
+    assert.equal(form.get('photo').type,'image/png');
+    return Response.json({text:'Logo saved'});
+   }
+   if(data.command.toUpperCase()==='SAVE IMAGE ABCD123456')return Response.json({media:{media:'3',digest:photoDigest(3)}});
+   if(data.media)return Response.json({text:'Review your logo',image:{id:data.media.media},code:'abcd123456'});
+   return Response.json({text:'Image help'});
+  }
   if(data.action==='copy')return Response.json({text:'Copy preview'});
   if(data.action==='products'){
    if(form){
@@ -525,6 +534,20 @@ try{
   assert.equal(await db.prepare('SELECT * FROM wa_media WHERE mid=?').bind(upload.id).first(),null);
   assert.match(await send('CONFIRM abc1234567'),/Product photo saved/);
   console.log('Product captions, private photo transfer and command routing passed');
+  assert.equal(await send('MY IMAGES'),'Image help');
+  const websiteLogo=pictured(3,phone);
+  websiteLogo.image.caption='Site Logo';
+  const beforeLogo=sent.length;
+  await post([websiteLogo]);await wait(beforeLogo+1);
+  assert.equal(await db.prepare('SELECT * FROM wa_media WHERE mid=?').bind(websiteLogo.id).first(),null);
+  const previewLogo=sent.at(-1).interactive;
+  assert.equal(previewLogo.header.image.id,'3');
+  assert.equal(previewLogo.action.buttons[1].reply.id,'wzi:cancel:abcd123456');
+  const confirmLogo={...msg('',randomUUID(),phone),type:'interactive',interactive:{button_reply:previewLogo.action.buttons[0].reply}};
+  await post([confirmLogo]);await wait(beforeLogo+2);
+  assert.equal(sent.at(-1).text.body,'Logo saved');
+  assert.equal(merchantCalls.at(-1).action,'images');
+  console.log('Image caption isolation, interactive preview and approval passed');
   const stored=JSON.stringify(await db.prepare('select * from turns where phone=?').bind(phone).all());
   assert.ok(!stored.includes(code)&&!stored.includes('Test Merchant')&&!stored.includes('Red dress')&&!stored.includes('abc1234567'));
   assert.match(await send('UNLINK WEBSITE'),/access is off/);
