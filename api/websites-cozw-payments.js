@@ -369,6 +369,21 @@ function computeZigStorePrice(usdAmount, env) {
 // rejects outright as a malformed URL. That's the most likely explanation
 // for the paynow_error you were seeing. Both now fall back to a sane
 // default so a missing var degrades instead of breaking checkout.
+// Never persist Paynow response bodies. They may contain personal details.
+function paynowReason(message) {
+  const reasons=[
+    [/test[ -]?mode|test integration|in test|test account/i,"test_mode"],
+    [/hash|signature/i,"signature"],
+    [/integration|merchant|not enabled|not active/i,"integration"],
+    [/email|e-mail/i,"payer_email"],
+    [/phone|mobile|msisdn|ecocash number/i,"phone"],
+    [/amount|minimum|maximum|currency/i,"amount_currency"],
+    [/duplicate|already exists/i,"duplicate"],
+    [/timeout|temporarily|offline|unavailable/i,"provider_unavailable"]
+  ];
+  return reasons.find(([pattern])=>pattern.test(message))?.[1]||"provider_rejection";
+}
+
 async function handlePaySitePlan(body, env) {
   const siteId = body.site_id;
   const currency = String(body.currency || "").toUpperCase();
@@ -465,24 +480,35 @@ async function handlePaySitePlan(body, env) {
   const hash = await generateFieldsHash(fields, creds.key);
 
   const unconfirmed = () => json({reference,status:"pending",resumed:true,purpose,amount,currency},202,env);
-  let parsed;
+  let parsed,httpStatus=null;
+  const record=reason=>env.DB.prepare(
+    "INSERT OR IGNORE INTO paynow_diagnostics(reference,reason,http_status) VALUES(?1,?2,?3)"
+  ).bind(reference,reason,httpStatus).run().catch(()=>console.warn("Payment diagnostic unavailable"));
   try {
     const pnResp = await fetch(PAYNOW_REMOTE_URL, {
-      method:"POST", signal:AbortSignal.timeout(15000),
+      method:"POST", redirect:"error", signal:AbortSignal.timeout(15000),
       headers:{"content-type":"application/x-www-form-urlencoded"},
       body:new URLSearchParams({...fields,hash}).toString()
     });
-    if (!pnResp.ok) return unconfirmed();
-    parsed = parseForm(await pnResp.text());
-  } catch { return unconfirmed(); }
-  const outcome = (parsed.get("status") || "").toLowerCase();
+    httpStatus=pnResp.status;
+    parsed=parseForm(await pnResp.text());
+    if(!pnResp.ok){await record(parsed.has("error")?paynowReason(parsed.get("error")):"http_error");return unconfirmed();}
+  } catch { await record("transport");return unconfirmed(); }
+  const outcome = (parsed.get("status") || parsed.get("Status") || "").toLowerCase();
+  if(parsed.has("hash") && !(await verifyPaynowHash(parsed,creds.key))){
+    await record("response_signature");return unconfirmed();
+  }
   if (outcome === "error") {
+    const reason=paynowReason(parsed.get("error")||parsed.get("Error")||"");
+    await record(reason);
+    if(["duplicate","provider_unavailable"].includes(reason))return unconfirmed();
     await markPayment(env,reference,"failed");
     if (purpose === "publish") await revertToDraft(env,siteId);
-    return json({error:"paynow_error",detail:parsed.get("error") || "initiate failed"},502,env);
+    const hint=reason==="phone"?"Check your EcoCash number.":reason==="payer_email"?"Check the Paynow receipt email.":"Contact support before retrying.";
+    return json({error:"paynow_error",detail:"Paynow declined the request. "+hint+" Reference "+reference},502,env);
   }
   const pollUrl = parsed.get("pollurl");
-  if (outcome !== "ok" || !allowedPollUrl(pollUrl)) return unconfirmed();
+  if (outcome !== "ok" || !allowedPollUrl(pollUrl)){await record("unconfirmed_response");return unconfirmed();}
   await env.DB.prepare("UPDATE payments SET poll_url=?2 WHERE reference=?1 AND poll_url IS NULL")
     .bind(reference,pollUrl).run();
 
@@ -2104,10 +2130,10 @@ function integrationFor(currency, env) {
 
 function integrationByKind(kind, env) {
   if (kind === "usd" && env.PAYNOW_USD_ID && env.PAYNOW_USD_KEY) {
-    return { kind: "usd", id: env.PAYNOW_USD_ID, key: env.PAYNOW_USD_KEY };
+    return { kind: "usd", id: env.PAYNOW_USD_ID.trim(), key: env.PAYNOW_USD_KEY.trim() };
   }
   if (kind === "zig" && env.PAYNOW_ZIG_ID && env.PAYNOW_ZIG_KEY) {
-    return { kind: "zig", id: env.PAYNOW_ZIG_ID, key: env.PAYNOW_ZIG_KEY };
+    return { kind: "zig", id: env.PAYNOW_ZIG_ID.trim(), key: env.PAYNOW_ZIG_KEY.trim() };
   }
   return null;
 }

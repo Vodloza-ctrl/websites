@@ -297,3 +297,16 @@ CREATE INDEX IF NOT EXISTS billing_owner ON billing_events(owner_id,created);
 CREATE INDEX IF NOT EXISTS billing_paid ON payments(confirmed_at);
 CREATE INDEX IF NOT EXISTS billing_published ON sites(published_at);
 CREATE INDEX IF NOT EXISTS billing_domain ON domain_jobs(updated);
+
+-- A checkout default is separate from login identity and application receipts.
+CREATE TABLE IF NOT EXISTS paynow_preferences (
+  owner_id TEXT PRIMARY KEY REFERENCES owners(id) ON DELETE CASCADE,
+  payer_email TEXT NOT NULL
+);
+-- Only classifications. Never store raw forms, payer contact data, keys or hashes.
+CREATE TABLE IF NOT EXISTS paynow_diagnostics (
+  reference TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  http_status INTEGER,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);

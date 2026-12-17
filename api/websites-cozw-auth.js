@@ -628,7 +628,9 @@ async function handleMe(request, env) {
     "JOIN owners o ON o.id = s.owner_id WHERE s.token=?1 AND s.expires_at > ?2"
   ).bind(token, nowSec()).first();
   if (!row) return { authenticated: false };
-  return { authenticated: true, owner: { id: row.owner_id, phone: row.phone.startsWith("email-only:") ? "" : row.phone, name: row.name, email: row.email } };
+  const pref=await env.DB.prepare("SELECT payer_email FROM paynow_preferences WHERE owner_id=?1")
+    .bind(row.owner_id).first().catch(()=>null);
+  return { authenticated: true, owner: { paynow_email:pref?.payer_email||null, id: row.owner_id, phone: row.phone.startsWith("email-only:") ? "" : row.phone, name: row.name, email: row.email } };
 }
 
 async function handleLogout(request, env) {

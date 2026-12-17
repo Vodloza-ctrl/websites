@@ -335,7 +335,7 @@ async function fetchKnownContact() {
     var r = await apiFetch(AUTH_BASE + "/me");
     if (r.data && r.data.authenticated && r.data.owner) {
       knownPhone = r.data.owner.phone || "";
-      knownEmail = r.data.owner.email || "";
+      knownEmail = r.data.owner.paynow_email || r.data.owner.email || "";
     }
   } catch (e) { /* non-fatal — fields just start blank */ }
 }
@@ -464,9 +464,9 @@ function renderCheckout() {
 
         // Email — Paynow's Express Checkout requires a real email for the
         // receipt; sign-in here doesn't always collect one.
-        '<div class="field-label">Email for your receipt</div>' +
+        '<div class="field-label">Paynow receipt email</div>' +
         '<input type="email" id="payerEmail" class="phone-input" placeholder="you@example.com" autocomplete="email" value="' + esc(knownEmail) + '" />' +
-        '<div class="currency-note">We\'ll send an EcoCash approval prompt to your phone, and your Paynow receipt to this email.</div>' +
+        '<div class="currency-note">We\'ll send an EcoCash approval prompt to your phone, and your Paynow receipt to this email. Your sign-in and website invoice email stay the same.</div>' +
 
         // Error box
         '<div class="msg" id="errMsg"></div>' +
@@ -615,6 +615,11 @@ window.startPayment = async function () {
     return showError('Your website or price has changed. <a href="'+esc(location.href)+'">Refresh and review the total</a> before paying.');
   }
   if (!r.data.poll_url || !r.data.reference) {
+    if(r.data.error==="paynow_error"){
+      showFormError(r.data.detail || "Paynow declined the request. Check your account before trying again.");
+      btn.classList.remove("loading"); btn.disabled=false;
+      return;
+    }
     // r.data.detail now carries the actual Paynow-side error (auth-worker
     // no longer wraps it an extra level deep), so this shows the real
     // reason instead of just the literal string "paynow_error".

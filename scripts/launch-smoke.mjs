@@ -597,3 +597,37 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     console.log('Owner history, invoice isolation, consent API, email, WhatsApp, trial and domain updates passed');
   }finally{globalThis.fetch=previous;}
 }
+
+// Separate Paynow contact from owner identity. Never put the account email into other checkouts.
+{
+  const previous=globalThis.fetch;
+  sqlite.exec(`INSERT INTO paynow_preferences VALUES('owner','billing@example.test');
+    INSERT INTO sites(id,owner_id,site_name,status,plan,content) VALUES('receipt-test','owner','Receipt','draft','starter','{}');`);
+  const me=async token=>(await auth.fetch(request('/auth/me',undefined,{authorization:'Bearer '+token}),environment)).json();
+  const account=(await me(ownerToken)).owner;
+  assert.equal(account.paynow_email,'billing@example.test');
+  assert.equal(account.email,'merchant@example.test');
+  assert.equal((await me(otherToken)).owner.paynow_email,null);
+  try{
+    let form;
+    globalThis.fetch=async (url,opts)=>{
+      form=new URLSearchParams(opts.body);
+      return new Response(new URLSearchParams({status:'Error',error:'Test mode requires email billing@example.test'}));
+    };
+    const env={...environment,PAYNOW_USD_ID:' platform ',PAYNOW_USD_KEY:' '+providerKey+' '};
+    const result=await payments.fetch(request('/pay',{site_id:'receipt-test',plan:'starter',currency:'USD',email:account.paynow_email,phone:'+263772000000'},headers),env);
+    assert.equal(result.status,502);
+    assert.equal(form.get('authemail'),account.paynow_email);
+    assert.equal(form.get('method'),'ecocash');
+    assert.equal(form.get('phone'),'0772000000');
+    assert.equal(form.get('id'),'platform');
+    assert.equal(form.get('amount'),'30.00');
+    const hash=form.get('hash');
+    form.delete('hash');
+    assert.equal(hash,createHash('sha512').update([...form.values()].join('')+providerKey).digest('hex').toUpperCase());
+    assert.ok(!(await result.text()).includes('@'));
+    assert.equal(sqlite.prepare('SELECT reason FROM paynow_diagnostics WHERE reference=?').get(form.get('reference')).reason,'test_mode');
+    assert.equal(sqlite.prepare("SELECT status FROM sites WHERE id='receipt-test'").get().status,'draft');
+    console.log('Paynow payer separation, Express fields, signature and private failure diagnosis passed');
+  }finally{globalThis.fetch=previous;}
+}
