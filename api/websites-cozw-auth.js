@@ -816,12 +816,29 @@ async function pendingWebsitePayment(env, id) {
   ).bind(id).first();
 }
 
+async function editorDigest(token) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
+}
+
+// The grant is not a customer session. Only four editor operations accept it.
+async function editorAccess(request, env, id) {
+  const token = resolveToken(request);
+  if (!token?.startsWith('outedit_')) return {ownerId:await resolveOwner(request,env)};
+  const row = await env.DB.prepare(`SELECT s.owner_id FROM outreach_editor_grants g
+    JOIN sites s ON s.id=g.site_id AND s.owner_id=g.owner_id
+    WHERE g.digest=?1 AND s.id=?2 AND g.expires>unixepoch()
+      AND s.is_prospect_demo=1 AND s.demo_claimed_at IS NULL AND s.status='draft'`).bind(await editorDigest(token),id).first();
+  return {ownerId:row?.owner_id, outreach:true};
+}
+
 async function getSite(request, env, origin, id) {
-  const ownerId = await resolveOwner(request, env);
+  const {ownerId, outreach} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const site = await loadSite(env, id);
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
+  if (outreach) return jsonResp({site},200,origin);
   const choices=await env.DB.prepare(`SELECT choice_1,tld FROM domain_wishes WHERE site_id=?1 AND owner_id=?2
     AND status IN ('pending','pending_auto') ORDER BY updated_at DESC`).bind(id,ownerId).all();
   const direct=await env.DB.prepare("SELECT tier,promo,closes FROM direct_quote WHERE site_id=?1").bind(id).first();
@@ -829,7 +846,7 @@ async function getSite(request, env, origin, id) {
 }
 
 async function saveSite(request, env, origin, id) {
-  const ownerId = await resolveOwner(request, env);
+  const {ownerId, outreach} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const row = await env.DB.prepare("SELECT owner_id, status, template_id FROM sites WHERE id=?1").bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
@@ -863,10 +880,11 @@ async function saveSite(request, env, origin, id) {
   const fields=['content=?3','updated_at=unixepoch()'];
   if(siteName)fields.push('site_name=?'+args.push(siteName));
   if(siteName&&templateId)fields.push('template_id=?'+args.push(templateId));
-  const saved=await env.DB.prepare(`UPDATE sites SET ${fields.join(',')} WHERE id=?1 AND owner_id=?2 AND
+  const scope = outreach ? "AND status='draft' AND is_prospect_demo=1 AND demo_claimed_at IS NULL" : "";
+  const saved=await env.DB.prepare(`UPDATE sites SET ${fields.join(',')} WHERE id=?1 AND owner_id=?2 ${scope} AND
     coalesce(json_extract(content,'$.content._copyVersion'),json_extract(content,'$._copyVersion')) IS ?4`).bind(...args).run();
   if(!saved.meta.changes)return jsonResp({error:'text_changed'},409,origin);
-  if (siteName && row.status === "draft") {
+  if (!outreach && siteName && row.status === "draft") {
     const newSlug = await uniqueSlug(env, slugify(siteName), id);
     await env.DB.prepare("UPDATE sites SET draft_subdomain=?2 WHERE id=?1 AND status='draft'")
       .bind(id, newSlug).run().catch(() => {});
@@ -2006,7 +2024,7 @@ async function pollPayment(request, env, origin, ref) {
 }
 
 async function getPreviewToken(request, env, origin, id) {
-  const ownerId = await resolveOwner(request, env);
+  const {ownerId} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const site = await env.DB.prepare("SELECT owner_id, draft_subdomain FROM sites WHERE id=?1").bind(id).first();
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
@@ -2178,7 +2196,7 @@ function defaultSectionsFor(t) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 async function getUploadUrl(request, env, origin, id) {
-  const ownerId = await resolveOwner(request, env);
+  const {ownerId, outreach} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const row = await env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
@@ -2186,6 +2204,7 @@ async function getUploadUrl(request, env, origin, id) {
   const body        = await readJson(request);
   const contentType = String(body.content_type || "").toLowerCase();
   const uploadType  = String(body.type || "gallery");
+  if (outreach && !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadType)) return jsonResp({error:'invalid_type'},400,origin);
   const filename    = String(body.filename || "image").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
   const ALLOWED_TYPES = ["image/jpeg","image/png","image/webp","image/gif","image/svg+xml"];
   if (!ALLOWED_TYPES.includes(contentType)) return jsonResp({ error: "invalid_content_type", allowed: ALLOWED_TYPES }, 400, origin);

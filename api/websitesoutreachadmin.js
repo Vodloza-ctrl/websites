@@ -147,6 +147,19 @@ export default {
       if (url.pathname === "/api/demos" && request.method === "POST") {
         return await createDemo(request, env);
       }
+      const edit = url.pathname.match(/^\/api\/demos\/(site_[a-f0-9]+)\/editor$/);
+      if (edit && request.method === 'POST') {
+        const token = 'outedit_' + randomHex(32);
+        const [,created] = await env.DB.batch([
+          env.DB.prepare('DELETE FROM outreach_editor_grants WHERE expires<=unixepoch()'),
+          env.DB.prepare(`INSERT INTO outreach_editor_grants(digest,site_id,owner_id,expires)
+            SELECT ?1,id,owner_id,unixepoch()+3600 FROM sites
+            WHERE id=?2 AND owner_id=?3 AND is_prospect_demo=1 AND demo_claimed_at IS NULL AND status='draft'`)
+            .bind(await editorDigest(token),edit[1],env.OUTREACH_OWNER_ID || 'user_001')
+        ]);
+        if (!created.meta.changes) return json({error:'not_editable'},403);
+        return Response.json({token},{headers:{'Cache-Control':'no-store'}});
+      }
       const demoMatch = url.pathname.match(/^\/api\/demos\/([^/]+)$/);
       if (demoMatch && request.method === "GET") {
         return await getDemo(env, demoMatch[1]);
@@ -620,6 +633,11 @@ function clampStr(v, max) {
 function slugify(s) {
   return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "demo";
 }
+async function editorDigest(token) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
+}
+
 function randomHex(bytes) {
   const arr = new Uint8Array(bytes);
   crypto.getRandomValues(arr);
@@ -916,8 +934,30 @@ document.addEventListener('DOMContentLoaded', function() {
 // Shared by createDemo() (fresh demo) and sendExisting() (coming back to
 // an already-created demo later, e.g. after editing photos) -- one place
 // renders the "here's your link, here's your message, send it" box.
+// Bind the handoff to the editor window opened by this click.
+document.addEventListener('click', function(e) {
+  const link = e.target.closest('a[href^="https://www.websites.co.zw/editor/?outreach=1&site="]');
+  if (!link) return;
+  e.preventDefault();
+  const url = new URL(link.href);
+  const id = url.searchParams.get('site');
+  const tab = window.open(url.href, '_blank');
+  if (!tab) return alert('Allow pop-ups to open the editor.');
+  function stop() { window.removeEventListener('message', ready); }
+  async function ready(event) {
+    if (event.origin !== url.origin || event.source !== tab || event.data !== 'edit-ready:'+id) return;
+    stop();
+    let token = '';
+    try { token = (await api('/api/demos/'+encodeURIComponent(id)+'/editor',{method:'POST'})).token; }
+    catch (_) { /* editor displays access error */ }
+    tab.postMessage({site:id, grant:token}, url.origin);
+  }
+  window.addEventListener('message', ready);
+  setTimeout(stop,30000);
+});
+
 function renderSendBox(data) {
-  const editorUrl = 'https://www.websites.co.zw/editor/?site=' + encodeURIComponent(data.id);
+  const editorUrl = 'https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(data.id);
   const box = document.getElementById('create-result');
   box.style.display = '';
   box.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1033,7 +1073,7 @@ async function loadDemos() {
         '<td>' + escapeHtml(d.business_name) + '</td>' +
         '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
         '<td>' + sentDate + '</td>' +
-        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a></td>' +
+        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a></td>' +
         '</tr>';
     }).join('');
   } catch (e) {

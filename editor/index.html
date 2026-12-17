@@ -975,6 +975,22 @@ img{display:block;max-width:100%}
 var API_BASE="https://app.websites.co.zw";
 var DASH_URL="https://www.websites.co.zw/dashboard/customer.html";
 var siteId=new URLSearchParams(location.search).get("site");
+// Keep staff access in memory, separate from the customer's login.
+var outreachMode=new URLSearchParams(location.search).get('outreach')==='1';
+var outreachGrant='';
+function requestOutreachGrant(){
+  return new Promise(function(resolve){
+    var studio='https://outreach.websites.co.zw', parentTab=window.opener;
+    if(!parentTab)return resolve('');
+    function done(value){window.removeEventListener('message',receive);clearTimeout(timer);resolve(value);}
+    function receive(e){
+      if(e.origin===studio && e.source===parentTab && e.data && e.data.site===siteId)done(e.data.grant);
+    }
+    var timer=setTimeout(function(){done('');},20000);
+    window.addEventListener('message',receive);
+    parentTab.postMessage('edit-ready:'+siteId,studio);
+  });
+}
 var state={site:null,content:null,dirty:false,products:[],productsV2:[],images:{},gallery:[],previewOpen:false};
 window.state=state;
 var STARTER_PRODUCT_LIMIT=6;
@@ -983,14 +999,19 @@ var STARTER_IMAGE_LIMIT=10;
 window.videoData = {};
 window._storedFavicon = null;
 
-function getToken(){return localStorage.getItem("wcz_token")||"";}
+function getToken(){return outreachMode ? "" : localStorage.getItem("wcz_token")||"";}
 async function api(path,opts){
   var token=getToken();
+  if(outreachMode){
+    var root='/api/sites/'+encodeURIComponent(siteId);
+    if(!outreachGrant || [root,root+'/upload-url',root+'/preview-token'].indexOf(path)<0)return {ok:false,status:403,data:{}};
+    token=outreachGrant;
+  }
   var headers={"Content-Type":"application/json"};
   if(token)headers["Authorization"]="Bearer "+token;
   var r=await fetch(API_BASE+path,Object.assign({headers:headers},opts||{}));
   var data={};try{data=await r.json();}catch(e){}
-  if(r.status===401){location.href=DASH_URL;return{ok:false,status:401,data:{}};}
+  if(r.status===401){if(outreachMode)toast('Reopen this demo from Outreach Studio to renew access','err');else location.href=DASH_URL;return{ok:false,status:401,data:{}};}
   return{ok:r.ok,status:r.status,data:data};
 }
 window.__api = api;
@@ -1102,6 +1123,14 @@ window.onSave = async function() {
     if (typeof window.__mergeV3IntoState === "function") window.__mergeV3IntoState();
     var brief = readBrief();
     var built = buildContent(brief);
+    if (outreachMode) {
+      var original = state.content.content || {};
+      built.content.contact = Object.assign({}, original.contact, built.content.contact);
+      built.content.socials = Object.assign({}, original.socials, built.content.socials);
+      // Outreach also stores the cover in the renderer's preferred legacy field.
+      built.content.hero_image_url = built.content.images.hero || "";
+      built = Object.assign({}, state.content, built);
+    }
     var faviconData = getFaviconData();
     if (faviconData) { window._storedFavicon = faviconData; if (!built.favicon) built.favicon = faviconData; }
     var r = await api("/api/sites/" + encodeURIComponent(siteId), {
@@ -1222,7 +1251,10 @@ window.updateVideoPreview = function() {
 };
 
 (async function init(){
-  if(!getToken()){location.href=DASH_URL;return;}
+  if(outreachMode){
+    outreachGrant=await requestOutreachGrant();
+    if(!outreachGrant){toast('Open this draft from a signed-in Outreach Studio tab','err');return;}
+  }else if(!getToken()){location.href=DASH_URL;return;}
   if(!siteId){
     document.getElementById("topSiteName").textContent="No site selected";
     document.getElementById("saveBtn").style.display="none";
@@ -1231,7 +1263,7 @@ window.updateVideoPreview = function() {
     return;
   }
   var r=await api("/api/sites/"+encodeURIComponent(siteId));
-  if(!r.ok||!r.data.site){toast("Site not found","err");return;}
+  if(!r.ok||!r.data.site){toast(outreachMode?"Draft unavailable. Reopen it from Outreach Studio.":"Site not found","err");return;}
   state.site=r.data.site;
   var raw={};
   try{var stored=state.site.content;raw=(typeof stored==="string")?JSON.parse(stored):(stored||{});}catch(e){raw={};}
@@ -3630,7 +3662,7 @@ window.pressEnabledV3 = inner.press_enabled !== false;
 var __pressToggle = document.getElementById("pressEnabledToggle"); if (__pressToggle) __pressToggle.checked = window.pressEnabledV3;
 window.newsletterEnabledV3 = inner.newsletter_enabled !== false;
 var __nlToggle = document.getElementById("newsletterEnabledToggle"); if (__nlToggle) __nlToggle.checked = window.newsletterEnabledV3;
-loadNewsletterSubCount(); function ensureArticleLocalId(a){if(!a.id)a.id="art_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);if(!a.status)a.status="draft";if(!Array.isArray(a.images))a.images=[];return a;} if(Array.isArray(inner.articles))v3state.articles=inner.articles.map(ensureArticleLocalId); window.articlesEnabledV3 = inner.articles_enabled !== false; var __artToggle = document.getElementById("articlesEnabledToggle"); if (__artToggle) __artToggle.checked = window.articlesEnabledV3; function ensureWorkExpId(e){if(!e.id)e.id="exp_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return e;} if(Array.isArray(inner.experience))v3state.workExperience=inner.experience.map(ensureWorkExpId); function ensureAwardId(a){if(!a.id)a.id="awd_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return a;} if(Array.isArray(inner.awards))v3state.awards=inner.awards.map(ensureAwardId); if(inner.hours&&typeof inner.hours==="object")v3state.hours=inner.hours; function ensureRoomId(r) { if (!r.id) r.id = 'rm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); if (!Array.isArray(r.photos)) r.photos = r.photo ? [r.photo] : []; return r; } if(Array.isArray(inner.rooms)&&inner.rooms.length){ v3state.rooms=inner.rooms.map(ensureRoomId); }else if(tplId==="hospitality-inn"&&Array.isArray(inner.services)&&inner.services.length){ v3state.rooms=inner.services.map(function(s){return ensureRoomId(Object.assign({},s));}); } if(Array.isArray(inner.amenities))v3state.amenities=inner.amenities; function ensureGalleryItemId(it){if(typeof it==="string")it={thumbnail:it,url:it,caption:"",category:"",type:"",video_url:""};if(!it.id)it.id="gal_"+Date.now()+"_"+Math.random().toString(36).slice(2,6);if(!it.thumbnail)it.thumbnail=it.url||it.photo||"";return it;} if(Array.isArray(inner.gallery)&&inner.gallery.length){v3state.richGallery=inner.gallery.map(ensureGalleryItemId);}else if(tplId==="creative-studio"&&inner.images&&Array.isArray(inner.images.gallery)&&inner.images.gallery.length){v3state.richGallery=inner.images.gallery.map(ensureGalleryItemId);}else{v3state.richGallery=[];} if(Array.isArray(inner.conference))v3state.conference=inner.conference.map(function(v){if(!Array.isArray(v.photos))v.photos=v.photo?[v.photo]:[];return v;}); if(Array.isArray(inner.experiences))v3state.experiences=inner.experiences; if(Array.isArray(inner.packages))v3state.packages=inner.packages; if(inner.dining&&typeof inner.dining==="object")v3state.dining=inner.dining; function ensureServiceLocalId(s) { if (!s.id) s.id = 'svc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); return s; } if (Array.isArray(inner.booking_services)) { v3state.bookingServices = inner.booking_services.map(ensureServiceLocalId); } renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty"); renderRepListV3("menu-rep-list",v3state.menu,renderMenuRowV3,"menu-rep-empty"); renderRepListV3("listings-rep-list",v3state.listings,renderListingRowV3,"listings-rep-empty"); renderRepListV3("team-rep-list",v3state.team,renderTeamRowV3,"team-rep-empty"); renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty"); renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty"); renderRepListV3("testimonials-rep-list",v3state.testimonials,renderTestiRowV3,"testimonials-rep-empty"); renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty"); renderRepListV3("conference-rep-list",v3state.conference,renderVenueRowV3,"conference-rep-empty"); renderRepListV3("experiences-rep-list",v3state.experiences,renderExperienceRowV3,"experiences-rep-empty"); renderRepListV3("packages-rep-list",v3state.packages,renderPackageRowV3,"packages-rep-empty"); renderRepListV3("amenities-rep-list",v3state.amenities,renderAmenityRowV3,"amenities-rep-empty"); renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty"); renderRepListV3("gallery-rich-rep-list",v3state.richGallery,renderGalleryItemV3,"gallery-rich-rep-empty"); renderAmenityPresetChips(); renderDiningPanel(); renderHoursGrid(); renderReviewsPanelV3(); renderPressPanelV3(); renderMusicPanelV3(); renderArticlesPanelV3(); renderWorkExperiencePanelV3(); renderAwardsPanelV3(); }
+if(new URLSearchParams(location.search).get('outreach')!=='1')loadNewsletterSubCount(); function ensureArticleLocalId(a){if(!a.id)a.id="art_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);if(!a.status)a.status="draft";if(!Array.isArray(a.images))a.images=[];return a;} if(Array.isArray(inner.articles))v3state.articles=inner.articles.map(ensureArticleLocalId); window.articlesEnabledV3 = inner.articles_enabled !== false; var __artToggle = document.getElementById("articlesEnabledToggle"); if (__artToggle) __artToggle.checked = window.articlesEnabledV3; function ensureWorkExpId(e){if(!e.id)e.id="exp_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return e;} if(Array.isArray(inner.experience))v3state.workExperience=inner.experience.map(ensureWorkExpId); function ensureAwardId(a){if(!a.id)a.id="awd_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return a;} if(Array.isArray(inner.awards))v3state.awards=inner.awards.map(ensureAwardId); if(inner.hours&&typeof inner.hours==="object")v3state.hours=inner.hours; function ensureRoomId(r) { if (!r.id) r.id = 'rm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); if (!Array.isArray(r.photos)) r.photos = r.photo ? [r.photo] : []; return r; } if(Array.isArray(inner.rooms)&&inner.rooms.length){ v3state.rooms=inner.rooms.map(ensureRoomId); }else if(tplId==="hospitality-inn"&&Array.isArray(inner.services)&&inner.services.length){ v3state.rooms=inner.services.map(function(s){return ensureRoomId(Object.assign({},s));}); } if(Array.isArray(inner.amenities))v3state.amenities=inner.amenities; function ensureGalleryItemId(it){if(typeof it==="string")it={thumbnail:it,url:it,caption:"",category:"",type:"",video_url:""};if(!it.id)it.id="gal_"+Date.now()+"_"+Math.random().toString(36).slice(2,6);if(!it.thumbnail)it.thumbnail=it.url||it.photo||"";return it;} if(Array.isArray(inner.gallery)&&inner.gallery.length){v3state.richGallery=inner.gallery.map(ensureGalleryItemId);}else if(tplId==="creative-studio"&&inner.images&&Array.isArray(inner.images.gallery)&&inner.images.gallery.length){v3state.richGallery=inner.images.gallery.map(ensureGalleryItemId);}else{v3state.richGallery=[];} if(Array.isArray(inner.conference))v3state.conference=inner.conference.map(function(v){if(!Array.isArray(v.photos))v.photos=v.photo?[v.photo]:[];return v;}); if(Array.isArray(inner.experiences))v3state.experiences=inner.experiences; if(Array.isArray(inner.packages))v3state.packages=inner.packages; if(inner.dining&&typeof inner.dining==="object")v3state.dining=inner.dining; function ensureServiceLocalId(s) { if (!s.id) s.id = 'svc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); return s; } if (Array.isArray(inner.booking_services)) { v3state.bookingServices = inner.booking_services.map(ensureServiceLocalId); } renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty"); renderRepListV3("menu-rep-list",v3state.menu,renderMenuRowV3,"menu-rep-empty"); renderRepListV3("listings-rep-list",v3state.listings,renderListingRowV3,"listings-rep-empty"); renderRepListV3("team-rep-list",v3state.team,renderTeamRowV3,"team-rep-empty"); renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty"); renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty"); renderRepListV3("testimonials-rep-list",v3state.testimonials,renderTestiRowV3,"testimonials-rep-empty"); renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty"); renderRepListV3("conference-rep-list",v3state.conference,renderVenueRowV3,"conference-rep-empty"); renderRepListV3("experiences-rep-list",v3state.experiences,renderExperienceRowV3,"experiences-rep-empty"); renderRepListV3("packages-rep-list",v3state.packages,renderPackageRowV3,"packages-rep-empty"); renderRepListV3("amenities-rep-list",v3state.amenities,renderAmenityRowV3,"amenities-rep-empty"); renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty"); renderRepListV3("gallery-rich-rep-list",v3state.richGallery,renderGalleryItemV3,"gallery-rich-rep-empty"); renderAmenityPresetChips(); renderDiningPanel(); renderHoursGrid(); renderReviewsPanelV3(); renderPressPanelV3(); renderMusicPanelV3(); renderArticlesPanelV3(); renderWorkExperiencePanelV3(); renderAwardsPanelV3(); }
 
 function bootV3(){ injectV3Nav();upgradePreviewDrawer(); var attempts=0; var poll=setInterval(function(){attempts++;if(window.state&&window.state.site){clearInterval(poll);var tpl=(window.state.site&&window.state.site.template_id)||g("f_template")||"bold-retail";applyTemplateConfigV3(tpl);loadV3DataFromSite();var sel=document.getElementById("f_template");if(sel){sel.addEventListener("change",function(){applyTemplateConfigV3(this.value);});}}if(attempts>50)clearInterval(poll);},100); }
 if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",bootV3);}else{bootV3();}

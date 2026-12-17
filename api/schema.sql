@@ -382,3 +382,7 @@ CREATE TABLE IF NOT EXISTS wa_orders(
  linked INTEGER, revoked INTEGER, started INTEGER
 );
 CREATE INDEX IF NOT EXISTS wa_orders_sender ON wa_orders(sender,expires);
+CREATE TABLE IF NOT EXISTS outreach_editor_grants (
+  digest TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  owner_id TEXT NOT NULL, expires INTEGER NOT NULL
+);
