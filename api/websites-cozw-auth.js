@@ -286,6 +286,7 @@ const OG_ALLOWED_HOSTS = ["facebook.com", "m.facebook.com", "web.facebook.com"];
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 export default {
+  async scheduled(event,env,ctx){ctx.waitUntil(runBilling(env));},
   async fetch(request, env) {
     const url    = new URL(request.url);
     const path   = url.pathname;
@@ -342,6 +343,7 @@ export default {
 
     // ── Admin API routes ──────────────────────────────────────────────────────
     try {
+      if (path === "/api/billing" || path.startsWith("/api/billing/")) return await billingRoute(request,env,origin,url);
       if (path === "/api/admin/stats" && method === "GET")
         return await adminStats(request, env, origin);
       if (path === "/api/admin/secrets-check" && method === "GET")
@@ -1500,6 +1502,11 @@ async function adminStats(request, env, origin) {
     sites: { total: totalSites, published: (statusCounts["published"] || 0) + (statusCounts["active"] || 0), draft: statusCounts["draft"] || 0, grace: statusCounts["grace"] || 0, suspended: statusCounts["suspended"] || 0 },
     owners: { total: owners?.n || 0 },
     payment_review: review?.results ?? null,
+    delivery_review: (await env.DB.prepare(`SELECT s.site_name,b.channel,b.status,b.created,
+      json_extract(b.snapshot,'$.invoice.reference') reference
+      FROM billing_events b JOIN sites s ON s.id=b.site_id AND s.owner_id=b.owner_id
+      WHERE b.status IN ('review','failed','unverified') AND b.created>unixepoch()-2592000
+      ORDER BY b.created DESC LIMIT 50`).all().catch(()=>null))?.results || [],
     payments: { paid_count: paidPayments?.n || 0, revenue_usd: paidPayments?.total || 0 },
     ai: { total_generations: aiRow?.total || 0, total_cost_usd: aiRow?.cost || 0 },
     generated_at: nowSec(),
@@ -2768,4 +2775,178 @@ function applyCors(h, origin) {
   h.set("Access-Control-Allow-Headers",     "Content-Type, Authorization");
   h.set("Access-Control-Allow-Credentials", "true");
   h.set("Vary",                             "Origin");
+}
+
+// Customer communications run independently of payment settlement.
+const customerKinds="p.kind IN ('site_plan','addon','store_payments_subscription') AND p.purpose IN ('publish','renewal','addon_purchase','store_payments_subscription')";
+const billingFields=`p.reference,p.amount,p.currency,p.status,p.created_at,p.confirmed_at,p.purpose,p.addon_type,s.site_name,
+ EXISTS(SELECT 1 FROM domain_wishes w WHERE w.site_id=s.id AND w.status='closed_test' AND w.updated_at>=p.created_at) AS test`;
+function serviceName(p){
+  return ({publish:'Annual website plan',renewal:'Website renewal',addon_purchase:'Add-on - '+String(p.addon_type||'website').replaceAll('_',' '),store_payments_subscription:'Store payments subscription'})[p.purpose];
+}
+function charge(p){return p.currency+' '+Number(p.amount).toFixed(2);}
+function invoicePDF(p){
+  const safe=t=>String(t).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7e]/g,'?').replace(/[\\()]/g,'\\$&');
+  const line=(y,size,t,bold=false)=>`BT /${bold?'B':'R'} ${size} Tf 48 ${y} Td (${safe(t)}) Tj ET\n`;
+  const body='0.05 0.16 0.26 rg 0 710 595 132 re f 1 1 1 rg\n'+
+    line(781,25,'Websites.co.zw',true)+line(749,12,'Yasibo Media (PBC)   /   admin@websites.co.zw')+
+    '0.05 0.16 0.26 rg\n'+line(650,24,p.test?'TEST RECORD - NO VALUE':'Paid invoice / receipt',true)+
+    line(605,11,'Reference   '+p.reference)+line(578,11,'Payment date   '+new Date(p.confirmed_at*1000).toISOString().slice(0,10)+' UTC')+
+    line(540,12,'Website   '+p.site_name.slice(0,58))+line(508,10,'Customer account   '+p.owner_id.slice(0,64))+
+    '0.92 0.96 0.97 rg 40 380 515 75 re f 0.05 0.16 0.26 rg\n'+
+    line(425,13,serviceName(p).slice(0,55),true)+line(398,12,'Total paid   '+charge(p))+
+    line(330,16,'Balance   '+p.currency+' 0.00',true)+line(100,10,'For billing support, send your reference to WhatsApp +263 79 112 1374.')+
+    line(78,10,'Payment record only. This is not a fiscal tax invoice.');
+  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /R 4 0 R /B 5 0 R >> >> /Contents 6 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+    '<< /Length '+body.length+' >>\nstream\n'+body+'endstream'];
+  let pdf='%PDF-1.4\n',xref='xref\n0 7\n0000000000 65535 f \n';
+  objects.forEach((o,i)=>{xref+=String(pdf.length).padStart(10,'0')+' 00000 n \n';pdf+=(i+1)+' 0 obj\n'+o+'\nendobj\n';});
+  return pdf+xref+'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n'+pdf.length+'\n%%EOF\n';
+}
+async function billingWA(env,owner,action,data={}){
+  if(!env.SESSION_SECRET)throw Error('Missing link key');
+  const r=await env.WA_TRANSFER.fetch('https://transfer.internal/billing',{method:'POST',
+    body:JSON.stringify({account:await hmac(env.SESSION_SECRET,'billing:'+owner),action,...data})});
+  if(!r.ok)throw Error('WhatsApp unavailable');
+  return r.json();
+}
+async function billingRoute(request,env,origin,url){
+  const owner=await resolveOwner(request,env);
+  const reply=(value,status=200)=>{
+    const resp=jsonResp(value,status,origin);
+    resp.headers.set('Cache-Control','private, no-store');
+    return resp;
+  };
+  if(!owner)return reply({error:'sign_in'},401);
+  if(url.pathname==='/api/billing/whatsapp'){
+    let action='status';
+    if(request.method==='POST'){
+      if(!request.headers.get('Authorization')?.startsWith('Bearer '))return reply({},403);
+      action=(await readJson(request))?.action;
+      if(!['link','disable'].includes(action))return reply({},400);
+    }else if(request.method!=='GET')return reply({},405);
+    return reply(await billingWA(env,owner,action));
+  }
+  if(request.method!=='GET')return reply({},405);
+  const query=`SELECT ${billingFields} FROM payments p JOIN sites s ON s.id=p.site_id WHERE s.owner_id=?1 AND ${customerKinds}`;
+  if(url.pathname==='/api/billing/invoice'){
+    const p=await env.DB.prepare(query+" AND p.reference=?2 AND p.status='paid' AND p.confirmed_at IS NOT NULL").bind(owner,url.searchParams.get('ref')||'').first();
+    if(!p)return reply({},404);
+    const headers=new Headers({'Content-Type':'application/pdf','Cache-Control':'private, no-store','Content-Disposition':'attachment; filename="invoice.pdf"'});
+    applyCors(headers,origin);
+    const saved=await env.DB.prepare(`SELECT snapshot FROM billing_events WHERE owner_id=?1 AND channel='email'
+      AND event=(SELECT 'paid:'||id FROM payments WHERE reference=?2)`).bind(owner,p.reference).first();
+    return new Response(invoicePDF(!p.test&&saved?JSON.parse(saved.snapshot).invoice:{...p,owner_id:owner}),{headers});
+  }
+  if(url.pathname!=='/api/billing')return reply({},404);
+  const offset=Math.max(0,Math.min(100000,Number(url.searchParams.get('offset'))|0));
+  const {results}=await env.DB.prepare(query+' ORDER BY p.created_at DESC,p.id DESC LIMIT 16 OFFSET ?2').bind(owner,offset).all();
+  const updates=await env.DB.prepare(`SELECT b.snapshot FROM billing_events b JOIN sites s ON s.id=b.site_id AND s.owner_id=b.owner_id
+    WHERE b.owner_id=?1 AND b.channel='email' ORDER BY b.created DESC LIMIT 6`).bind(owner).all();
+  return reply({payments:results.slice(0,15).map(p=>({...p,service:serviceName(p)})),more:results.length>15,
+    updates:updates.results.map(r=>{const {title,detail,created}=JSON.parse(r.snapshot);return {title,detail,created};})});
+}
+
+const domainCopy={
+  manual:'Your registration request is queued for our team. Registration is not yet confirmed.',
+  ownership:'We need to verify domain ownership. Contact support for the connection steps.',
+  approved:'Your registration request is queued.',registering:'Registration is in progress.',
+  connect:'Connection is in progress.',verifying:'We are checking DNS and secure access.',
+  review:'Our team needs to review this domain. Please contact support if you need help.',
+  active:'Your domain is connected and secure.'
+};
+async function collectBilling(env){
+  const db=env.DB;
+  const {since}=await db.prepare("SELECT since FROM billing_config WHERE id=1").first();
+  const cutoff=Math.max(since,nowSec()-7*86400);
+  const source=`s.id site_id,s.owner_id,s.site_name,s.draft_subdomain,s.status site_status`;
+  const real=" JOIN owners o ON o.id=s.owner_id AND o.is_demo=0 ";
+  const select=async (q,key)=> (await db.prepare(q+` AND NOT EXISTS(SELECT 1 FROM billing_events b WHERE b.event=${key} AND b.channel='email') LIMIT 10`).bind(cutoff).all()).results;
+  const paid=await select(`SELECT ${source},${billingFields},p.id FROM payments p JOIN sites s ON p.site_id=s.id ${real}
+    WHERE p.confirmed_at>=?1 AND p.status='paid' AND ${customerKinds}`,"'paid:'||p.id");
+  const domains=await select(`SELECT ${source},j.* FROM domain_jobs j JOIN sites s ON s.id=j.site_id ${real}
+    JOIN domain_wishes w ON w.id=j.wish_id AND w.owner_id=s.owner_id AND w.status!='closed_test'
+    JOIN payments p ON p.reference=j.payment_ref AND p.site_id=s.id AND p.status='paid'
+    WHERE j.updated>=?1 AND p.confirmed_at>=?1`,"'domain:'||j.wish_id||':'||j.state");
+  const trials=await select(`SELECT ${source},s.published_at FROM sites s ${real}
+    WHERE s.published_at>=?1 AND s.plan='trial' AND s.status='published'`,"'trial:'||s.id");
+  const inserts=[];
+  for(const row of [...paid,...domains,...trials]){
+    const title=row.site_name.replace(/[\s\x00-\x1f]+/g,' ').trim().slice(0,60)||'Your website';
+    const address=/^[a-z0-9-]{1,63}$/.test(row.draft_subdomain||'')?' at https://'+row.draft_subdomain+'.websites.co.zw':'';
+    let event,detail,created,invoice;
+    if(row.reference){
+      event='paid:'+row.id;
+      created=row.confirmed_at;
+      invoice=row;
+      detail='Payment received: '+charge(row)+' for '+serviceName(row)+'. Reference '+row.reference+'.';
+      if(row.site_status==='published'&&row.purpose==='publish')detail+=' Your website is live'+address+'.';
+      if(row.site_status==='published'&&row.purpose==='renewal')detail+=' Your website has been renewed.';
+    }else if(row.wish_id){
+      event='domain:'+row.wish_id+':'+row.state;
+      created=row.updated;
+      detail=row.hostname+' — '+(domainCopy[row.state]||'Your request has been updated.');
+    }else{
+      event='trial:'+row.site_id;
+      created=row.published_at;
+      detail='Your trial website is live'+address+'.';
+    }
+    const snapshot=JSON.stringify({title,detail,created,invoice,wish:row.wish_id,state:row.state});
+    for(const channel of ['email','wa'])inserts.push(db.prepare(
+      'INSERT OR IGNORE INTO billing_events(event,channel,owner_id,site_id,created,snapshot,status) VALUES(?1,?2,?3,?4,?5,?6,?7)'
+    ).bind(event,channel,row.owner_id,row.site_id,created,snapshot,row.test?'test':'queued'));
+  }
+  if(inserts.length)await db.batch(inserts);
+}
+async function deliverBilling(env,row){
+  const {title,detail,created,invoice,wish,state}=JSON.parse(row.snapshot);
+  const owner=await env.DB.prepare(`SELECT o.email,
+    (o.phone LIKE 'email-only:%' OR EXISTS(SELECT 1 FROM google_identities g WHERE g.owner_id=o.id)
+      OR EXISTS(SELECT 1 FROM otp_codes c WHERE c.phone='email:'||lower(trim(o.email)) AND c.channel='email' AND c.attempts>0 AND c.consumed_at IS NOT NULL)) verified,
+    s.plan,s.status FROM owners o JOIN sites s ON s.owner_id=o.id WHERE o.id=?1 AND s.id=?2 AND o.is_demo=0`).bind(row.owner_id,row.site_id).first();
+  if(!owner||(!invoice&&!wish&&(owner.plan!=='trial'||owner.status!=='published')))return {status:'obsolete'};
+  if(wish&&!await env.DB.prepare("SELECT 1 FROM domain_jobs WHERE wish_id=?1 AND state=?2 AND site_id=?3").bind(wish,state,row.site_id).first())return {status:'obsolete'};
+  if(invoice&&!await env.DB.prepare("SELECT 1 FROM payments WHERE id=?1 AND site_id=?2 AND status='paid'").bind(invoice.id,row.site_id).first())return {status:'obsolete'};
+  if(row.channel==='wa')return billingWA(env,row.owner_id,'send',{title,detail,created});
+  if(!owner.verified||!owner.email)return {status:'unverified'};
+  const message={from:env.RESEND_FROM||'noreply@mail.websites.co.zw',to:[owner.email],
+    subject:invoice?'Websites Zimbabwe | Payment receipt':wish?'Websites Zimbabwe | Domain update':'Websites Zimbabwe | Website activated',
+    text:title+'\n\n'+detail+'\n\nView your website and billing history:\nhttps://www.websites.co.zw/dashboard/customer.html\n\nNeed help? https://wa.me/263791121374?text=Payment%20issue\nPlease keep passwords and payment codes private.'};
+  if(invoice)message.attachments=[{filename:'paid-invoice.pdf',content:btoa(invoicePDF(invoice))}];
+  if(!env.RESEND_API_KEY)return {status:'review'};
+  const result=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(10000),
+    headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'wcz-'+row.event},
+    body:JSON.stringify(message)});
+  if(result.status===429||result.status>=500)return {status:'retry'};
+  const id=result.ok&&(await result.json()).id;
+  return id?{status:'accepted',id}:{status:'review'};
+}
+async function runBilling(env){
+  const db=env.DB;
+  await collectBilling(env);
+  await db.prepare(`UPDATE billing_events SET status=CASE WHEN channel='email' AND created>unixepoch()-72000 THEN 'queued' ELSE 'review' END
+    WHERE status='sending' AND due<unixepoch()`).run();
+  const rows=(await db.prepare("SELECT * FROM billing_events WHERE status='queued' AND due<=unixepoch() ORDER BY created,event LIMIT 6").all()).results;
+  for(const row of rows){
+    const locked=await db.prepare(`UPDATE billing_events SET status='sending',due=unixepoch()+600,attempts=attempts+1
+      WHERE event=?1 AND channel=?2 AND status='queued' AND due<=unixepoch()`).bind(row.event,row.channel).run();
+    if(!locked.meta.changes)continue;
+    let result;
+    try{result=await deliverBilling(env,row);}catch{result={status:row.channel==='email'?'retry':'review'};}
+    let {status,id}=result;
+    const retry=status==='retry'||status==='template_wait'||status==='paused';
+    if(retry)status=row.attempts<15&&row.created>nowSec()-72000?'queued':'review';
+    await db.prepare("UPDATE billing_events SET status=?3,provider_id=?4,due=?5 WHERE event=?1 AND channel=?2 AND status='sending'")
+      .bind(row.event,row.channel,status||'review',id||null,nowSec()+Math.min(7200,60*2**row.attempts)).run();
+  }
+  // A provider accepting a send is not proof of delivery. Check callbacks without resending.
+  const checks=await db.prepare(`SELECT event,owner_id,provider_id FROM billing_events WHERE channel='wa'
+    AND status IN ('accepted','sent') AND due<=unixepoch() AND created>unixepoch()-86400 LIMIT 3`).all();
+  for(const r of checks.results){
+    const result=await billingWA(env,r.owner_id,'receipt',{id:r.provider_id}).catch(()=>null);
+    await db.prepare(`UPDATE billing_events SET status=COALESCE(?2,status),due=unixepoch()+1800
+      WHERE event=?1 AND channel='wa' AND status IN ('accepted','sent')`).bind(r.event,result?.status||null).run();
+  }
 }

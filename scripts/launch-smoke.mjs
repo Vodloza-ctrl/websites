@@ -538,3 +538,54 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     console.log('Paid orders, domain confirmations, registrar limits, single attempt, local ownership, TLS, aliases and primary switching passed');
   }finally{globalThis.fetch=previous;}
 }
+
+// Test the real collection and delivery path with local providers only.
+{
+  const previous=globalThis.fetch,mail=[],wa=[];
+  const env={...environment,SESSION_SECRET:'test',RESEND_API_KEY:'test',WA_TRANSFER:{async fetch(url,opts){
+    assert.equal(url,'https://transfer.internal/billing');
+    const data=JSON.parse(opts.body);
+    assert.match(data.account,/^[a-f0-9]{64}$/);
+    wa.push(data);
+    return Response.json({status:'accepted',id:'wamid.mock'});
+  }}};
+  const tick=async()=>{let work;await auth.scheduled({},env,{waitUntil(p){work=p;}});await work;};
+  const get=(path,who=headers,body)=>auth.fetch(request('/api/billing'+path,body,who),env);
+  try{
+    globalThis.fetch=async(url,opts)=>{
+      assert.equal(url,'https://api.resend.com/emails');
+      assert.ok(opts.headers['Idempotency-Key']);
+      mail.push(JSON.parse(opts.body));
+      return Response.json({id:'mock'});
+    };
+    sqlite.exec("UPDATE billing_config SET since=unixepoch()+60");
+    await tick();
+    assert.equal(mail.length+wa.length,0);
+    sqlite.exec(`INSERT INTO payments(id,reference,site_id,integration,currency,amount,status,confirmed_at)
+      VALUES('new-receipt','WCZ-new','site','usd','USD',30,'paid',unixepoch()+60),('unpaid','WCZ-open','site','usd','USD',50,'pending',NULL);
+      INSERT INTO sites(id,owner_id,site_name,status,plan,published_at) VALUES('newtrial','owner','Salon','published','trial',unixepoch()+60);
+      INSERT INTO domain_wishes(id,owner_id,site_id,choice_1) VALUES('newwish','owner','site','new');
+      INSERT INTO domain_jobs(wish_id,site_id,payment_ref,hostname,tld,state,updated) VALUES('newwish','site','WCZ-new','new.co.zw','.co.zw','manual',unixepoch()+60)`);
+    const invoice='/invoice?ref=WCZ-new';
+    assert.equal((await get('',{})).status,401);
+    assert.equal((await get(invoice,{authorization:'Bearer '+otherToken})).status,404);
+    assert.equal((await get('/invoice?ref=WCZ-open')).status,404);
+    assert.equal((await get('/whatsapp',headers,{action:'send'})).status,400);
+    const doc=await (await get(invoice)).text();
+    assert.match(doc,/^%PDF-1.4/);
+    assert.match(doc,/USD 30.00/);
+    await tick();await tick();
+    assert.equal(mail.length,3);
+    assert.equal(wa.length,3);
+    assert.equal(atob(mail.find(m=>m.attachments).attachments[0].content),doc);
+    assert.ok(mail.every(m=>m.to[0]==='merchant@example.test'));
+    sqlite.exec("UPDATE domain_jobs SET state='active',updated=unixepoch()+65 WHERE wish_id='newwish'");
+    await tick();
+    assert.equal(wa.length,4);
+    assert.match(wa.at(-1).detail,/connected and secure/);
+    const history=await (await get('')).json();
+    assert.ok(history.payments.every(p=>!['booking_deposit','store_purchase'].includes(p.purpose)));
+    assert.equal(history.updates.length,4);
+    console.log('Owner history, invoice isolation, consent API, email, WhatsApp, trial and domain updates passed');
+  }finally{globalThis.fetch=previous;}
+}

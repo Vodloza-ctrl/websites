@@ -383,6 +383,9 @@ async function fetchKnownContact() {
     purpose === "renewal" ? "Renew your site" : "Publish your site";
 
   renderCheckout();
+  var prefs=document.createElement("section");
+  app.after(prefs);
+  import("/dashboard/billing.js").then(m=>m.mount(prefs)).catch(()=>{});
 })();
 
 // ── Render checkout form ──────────────────────────────────────────────────
@@ -691,7 +694,7 @@ function startPolling(reference, opts) {
     }
     if (result === "cancelled" || result === "failed") {
       clearInterval(interval);
-      return showFailed();
+      return showFailed(reference);
     }
     if (attempts >= maxAttempts) {
       clearInterval(interval);
@@ -710,7 +713,7 @@ window.pollNow = async function (reference) {
   if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
   var result = await pollStatus(reference);
   if (result === "paid")   return showSuccess();
-  if (result === "cancelled" || result === "failed") return showFailed();
+  if (result === "cancelled" || result === "failed") return showFailed(reference);
   if (btn) { btn.disabled = false; btn.textContent = "Check again"; }
 };
 
@@ -738,7 +741,7 @@ function showSuccess() {
 }
 
 // ── Failed screen ────────────────────────────────────────────────────────
-function showFailed() {
+function showFailed(reference) {
   document.getElementById("barLabel").textContent = "Payment failed";
   app.innerHTML = "";
   app.appendChild(make(
@@ -747,6 +750,7 @@ function showFailed() {
         '<div class="failed-icon">✕</div>' +
         '<h2>Payment not completed</h2>' +
         '<p>Your payment was cancelled or failed. Your website content is saved. If you were charged, contact support before retrying.</p>' +
+        '<p><a href="https://wa.me/263791121374?text=Payment%20issue%20'+encodeURIComponent(reference)+'">Get payment help on WhatsApp</a></p>'+
         '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">' +
           '<button class="btn-pay" style="max-width:200px" onclick="location.href=location.pathname+\'?site=' + esc(siteId) + '&purpose=' + esc(purpose) + '&plan=' + esc(planParam) + '\'">Try again</button>' +
           '<button class="btn-ghost" onclick="location.href=\'' + DASH + '\'">Dashboard</button>' +

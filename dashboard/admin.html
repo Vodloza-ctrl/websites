@@ -217,6 +217,7 @@ main{overflow-x:hidden;padding:28px 28px 60px}
         <div><h1>Operations overview</h1><div class="sub" id="overviewSub">Loading live data…</div></div>
         <button class="btn btn-ghost" onclick="loadOverview()">↺ Refresh</button>
       </div>
+      <div class="panel" id="deliveryReview" hidden style="margin-bottom:16px;padding:18px;overflow:auto"></div>
       <div class="panel" id="paymentReview" hidden style="margin-bottom:16px;padding:18px;overflow:auto"></div>
       <div class="stat-grid" id="statGrid">
         <div class="stat-card"><div class="stat-label">Total sites</div><div class="stat-value skeleton" style="width:60px;height:28px"></div></div>
@@ -593,6 +594,10 @@ window.loadOverview = async function() {
 
     if (stats) {
       var review = document.getElementById("paymentReview");
+      var delivery=document.getElementById("deliveryReview"), issues=stats.delivery_review||[];
+      delivery.hidden=!issues.length;
+      delivery.innerHTML='<h3>Customer updates to review</h3><p>Last 30 days. Verify contact details and delivery before following up. No new payment is required.</p>'+
+        issues.map(function(x){return '<p>'+esc(new Date(x.created*1000).toLocaleDateString())+' · '+esc(x.site_name)+' · '+esc(x.channel==='wa'?'WhatsApp':'Email')+' · '+esc(x.status)+' '+esc(x.reference||'')+'</p>';}).join('');
       var rows = stats.payment_review;
       review.hidden = Array.isArray(rows) && !rows.length;
       review.innerHTML = '<h3>Website payments to review</h3>' + (!rows ? '<p>Review unavailable. Refresh to retry.</p>' :

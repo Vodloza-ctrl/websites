@@ -440,6 +440,9 @@
           '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>'+
         '</div>'+
       '</div>';
+    var billing=document.createElement("section");
+    document.getElementById("grid").after(billing);
+    import("/dashboard/billing.js").then(m=>m.mount(billing,true)).catch(()=>{billing.textContent="Payments unavailable. Refresh to retry.";});
     var so = document.getElementById("signout");
     if (so) so.addEventListener("click", signOut);
 
