@@ -1,6 +1,6 @@
 import {sendUpdate} from './meta.mjs';
 import {isStop,redact,saveBrief} from './sales.mjs';
-import {mediaRow,prepare,deliver} from './gallery.mjs';
+import {download,mediaRow,prepare,deliver} from './gallery.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
 const time=()=>Math.floor(Date.now()/1000);
 export const mode=async e=>!e.PHONE_ID?'off':(await sql(e,"SELECT value FROM control WHERE key='mode'").first())?.value;
@@ -35,10 +35,15 @@ export async function ingest(e,ctx,data){
      merchant=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
     }
    }
+   const productText=String(m.type==='image'?m.image?.caption||'':m.type==='text'?body||'':'').trim();
+   if(/^(?:MY PRODUCTS(?: \d+)?$|ADD PRODUCT\b|REMOVE PRODUCT\b|CANCEL PRODUCT$|CONFIRM [a-f0-9]{10}$|(?:STOCK|PRICE)\s+[^|]+\||SOLD\s+#|PHOTO\s+#)/i.test(productText)){
+    const media=m.type==='image'?{media:m.image?.id,digest:m.image?.sha256}:null;
+    merchant='products:'+JSON.stringify({command:productText.length>180?'HELP':productText,media});
+   }
    const input=merchant?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,merchant?"merchant:"+merchant:link?"account":kind));
-   const attach=mediaRow(e,m);
+   const attach=!merchant&&mediaRow(e,m);
    if(attach)writes.push(attach);
    writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
    pending.add(m.from);
@@ -77,7 +82,7 @@ export async function drain(e,phone){
    if(model==='withdraw'&&e.MERCHANT)await merchantCall(e,{phone,action:'unlink'});
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
-    sql(e,"UPDATE turns SET output=?,status=?,model=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,m.seq,phone,lease,chat.revision),
+    sql(e,"UPDATE turns SET output=?,status=?,model=?,kind=CASE WHEN kind LIKE 'merchant:%' THEN 'merchant' ELSE kind END,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,m.seq,phone,lease,chat.revision),
     sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision)
    ]);
    if(!claim[0].meta.changes)break;
@@ -166,8 +171,15 @@ export async function billing(req,e){
  return Response.json(await sendUpdate(e,phone,title,detail,chat?.last_in>time()-85500));
 }
 
-async function merchantCall(e,data){
- const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify(data)});
+async function merchantCall(e,data,photo){
+ let body=JSON.stringify(data);
+ if(photo){
+  const form=new FormData();
+  form.append('data',body);
+  form.append('photo',photo,'product');
+  body=form;
+ }
+ const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body});
  if(!r.ok)throw Error('Merchant service unavailable');
  return r.json();
 }
@@ -177,8 +189,19 @@ async function merchantRequest(e,phone,m,state){
  const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
  const reply=output=>({output:state==='stopped'?'':output,model:'merchant'});
  if(state==='stopped'&&action!=='unlink')return reply('');
- if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status or UNLINK WEBSITE to disconnect.\n'+dashboard);
+ if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status, MY PRODUCTS for catalogue commands or UNLINK WEBSITE to disconnect.\n'+dashboard);
  try{
+  if(key.startsWith('products:')){
+   const data={phone,ts:m.ts,action:'products',...JSON.parse(key.slice(9))};
+   let answer=await merchantCall(e,data);
+   if(answer.media){
+    let photo;
+    try{photo=await download(e,answer.media,null,AbortSignal.timeout(14000))}
+    catch{return reply('The photo could not be verified. Resend a WhatsApp JPEG or PNG under 5 MB with the product caption.')}
+    answer=await merchantCall(e,data,photo);
+   }
+   return reply(answer.text||'Check MY PRODUCTS before retrying.');
+  }
   const result=await merchantCall(e,{phone,ts:m.ts,action,proof:action==='prove'?key:undefined});
   if(action==='unlink')return reply('WhatsApp site access is off. Your website and billing settings are unchanged.');
   if(result.status==='confirm')return reply('Phone verified. Return to your signed-in dashboard to confirm the website. Only confirm if you started this request.\n'+dashboard);

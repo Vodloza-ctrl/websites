@@ -143,8 +143,17 @@ let lookups=0;
 const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'2025-09-01',d1Databases:['DB'],queueProducers:{RECOVERY:'recovery'},r2Buckets:['PHOTOS'],
  bindings:{TARGET_NUMBER:'15550000000',LOOKUP_ID:pid,WABA_ID:'account',META_TARGET_APP:'new',WHATSAPP_CANDIDATE_TOKEN:'target',META_CANDIDATE_APP_SECRET:secret,WHATSAPP_ACCESS_TOKEN:'mock',WHATSAPP_VERIFY_TOKEN:secret,META_APP_SECRET:'old',WHATSAPP_REGISTRATION_PIN:'000000'},
  serviceBindings:{MERCHANT:async req=>{
-  const data=await req.json();
+  const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
+  const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='products'){
+   if(form){
+    assert.equal(form.get('photo').type,'image/png');
+    return Response.json({text:'Product photo saved'});
+   }
+   if(data.command==='CONFIRM abc1234567')return Response.json({media:{media:'3',digest:photoDigest(3)}});
+   return Response.json({text:'Product preview'});
+  }
   return Response.json(data.action==='status'?{status:'linked',site:{site_name:'Test Merchant',status:'published',plan:'starter'}}:{status:data.action==='prove'?'confirm':'off'});
  },RENDERER:async req=>{
    const u=new URL(req.url);assert.equal(u.hostname,'preview.websites.co.zw');assert.equal(u.pathname,'/api/live-preview');
@@ -498,8 +507,21 @@ try{
   assert.match(await send('LINK MY WEBSITE '+code),/Phone verified/);
   assert.match(merchantCalls.at(-1).proof,/^[a-f0-9]{64}$/);
   assert.match(await send('my site'),/Test Merchant/);
+  assert.match(await send('MY PRODUCTS'),/Product preview/);
+  for(const t of ['STOCK #abcd12 | 2','PRICE #abcd12 | 15','SOLD #abcd12','REMOVE PRODUCT #abcd12','CANCEL PRODUCT']){
+   assert.match(await send(t),/Product preview/);
+   assert.equal(merchantCalls.at(-1).command,t);
+  }
+  const upload=pictured(3,phone);
+  upload.image.caption='ADD PRODUCT Red dress | 25 | 2';
+  const total=sent.length;
+  await post([upload]);await wait(total+1);
+  assert.equal(merchantCalls.at(-1).media.media,'3');
+  assert.equal(await db.prepare('SELECT * FROM wa_media WHERE mid=?').bind(upload.id).first(),null);
+  assert.match(await send('CONFIRM abc1234567'),/Product photo saved/);
+  console.log('Product captions, private photo transfer and command routing passed');
   const stored=JSON.stringify(await db.prepare('select * from turns where phone=?').bind(phone).all());
-  assert.ok(!stored.includes(code)&&!stored.includes('Test Merchant'));
+  assert.ok(!stored.includes(code)&&!stored.includes('Test Merchant')&&!stored.includes('Red dress')&&!stored.includes('abc1234567'));
   assert.match(await send('UNLINK WEBSITE'),/access is off/);
   assert.equal(merchantCalls.at(-1).action,'unlink');
   const count=merchantCalls.length;

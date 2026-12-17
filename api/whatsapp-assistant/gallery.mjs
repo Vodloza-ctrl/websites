@@ -72,7 +72,7 @@ export function sanitize(a,png){
  }
  throw Error('incomplete');
 }
-async function download(e,row,key,signal){
+export async function download(e,row,key,signal){
  const info=await meta(e,row.media+'?phone_number_id='+e.PHONE_ID,undefined,undefined,signal);
  if(String(info.id)!==row.media||!['image/jpeg','image/png'].includes(info.mime_type)||
   !Number.isInteger(info.file_size)||info.file_size<10||info.file_size>bytesLimit)throw Error('metadata');
@@ -85,6 +85,7 @@ async function download(e,row,key,signal){
  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',a));
  if(i!==a.length||!matches(hash,row.digest)||info.sha256&&!matches(hash,info.sha256))throw Error('digest');
  const bytes=sanitize(a,info.mime_type==='image/png');
+ if(key===null)return new Blob([bytes],{type:info.mime_type});
  await e.PHOTOS.put(key,bytes,{httpMetadata:{contentType:info.mime_type,cacheControl:'private, no-store'}});
 }
 async function clear(e,phone,seq,revoke=true){
