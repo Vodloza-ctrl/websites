@@ -109,6 +109,7 @@ function getName(text,waiting){
  if(!waiting&&!explicit)return '';
  if(/\b(?:my (?:full )?name is|i am called|i['’]m called|my address|my phone|my number|my email|my password|my bank|my id|account number|my surname|private|confidential|do not share|don['’]?t share)\b/i.test(text))return '';
  let val=(explicit?.[1]||explicit?.[2]||text.replace(/^(?:it['’]s|it is|we are|the name['’]s)\s+/i,'')).trim().replace(/[.!]+$/,'').trim();
+ if(explicit)val=val.split(/[.!]\s+|,\s*(?:we|our|offering|specialis)/i)[0];
  const town=cityOf(val);
  if(town)val=val.replace(new RegExp('(?:,? in |, | based in )'+town+'$','i'),'').trim();
  if(!explicit && (question.test(text)||affirmative.test(text)||negative.test(text)||town?.toLowerCase()===val.toLowerCase()||
@@ -130,6 +131,8 @@ function gather(brief,text,stage){
  else if(/\b(whatsapp|messages?|inbox)\b/i.test(text))brief.channel='WhatsApp';
  else if(/\b(online bookings?|book online|booking calendar|appointments?|online scheduling|bookings?)\b/i.test(text))brief.channel='booking';
  else if(/\b(call|phone calls?|telephone)\b/i.test(text))brief.channel='call';
+ const schedule=text.match(/\b(?:mon(?:day)?|weekdays?|sat(?:urday)?|sun(?:day)?|weekends?|fri(?:day)?)\b[^.!?\n]{0,68}?(?:\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:to|[-–—])\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)?|closed)/gi);
+ if(schedule?.length)brief.hours=schedule.map(x=>x.trim()).join(', ');
  if(stage==='contact'&&no)brief.channel='later';
  if(/\b(pics?|pictures?|photos?|images?|logo)\b/i.test(text)){
   brief.photos=/\b(no|not|don['’]?t|without|none|haven['’]?t|need)\b/i.test(text)?'later':'ready';

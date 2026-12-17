@@ -1,4 +1,4 @@
-const merchantCalls=[];
+const merchantCalls=[],followups=[];
 import {Miniflare} from 'miniflare';
 import {readFileSync} from 'node:fs';
 import {createHmac,createHash,randomUUID} from 'node:crypto';
@@ -146,7 +146,8 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
-  if(data.action==='domain-search')return Response.json({promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
+  if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
+  if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
   if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',images:1,products:1,copy:1,title:'Test Merchant'}:{});
   if(data.action==='products'&&data.command==='PRICE Red dress | 22')return Response.json({text:'Price preview',code:'123456789a'});
   if(data.action==='copy'&&data.command.includes('friendlier'))return Response.json({text:'Copy preview',code:'987654321a'});
@@ -194,7 +195,10 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   }
   if(u.pathname.endsWith('/media'))return Response.json({id:'123'});
   assert.equal(req.url,'https://graph.facebook.com/v24.0/'+pid+'/messages');
-  assert.equal(req.headers.get('Authorization'),'Bearer target');const v=await req.json();sent.push(v);
+  assert.equal(req.headers.get('Authorization'),'Bearer target');const v=await req.json();
+  if(v.status==='read')return Response.json({success:true});
+  if(v.interactive?.body?.text.startsWith('Does this design work for')){followups.push(v);return Response.json({messages:[{id:'wamid.follow'+followups.length}]})}
+  sent.push(v);
   if(v.to==='15550000009'&&v.type==='interactive')return Response.json({error:{code:131009}},{status:400});
   if(v.to==='15550000004')return Response.json({error:{code:190}},{status:403});
   return Response.json({messages:[{id:'wamid.reply'+sent.length}]});
@@ -282,7 +286,7 @@ try{
  const album=[1,2,3,4].map(i=>pictured(i));
  await post([msg('I have a salon called Bloom Studio',randomUUID(),picSender)]);await wait(11);
  await post(album);await wait(12);await post(album);await wait(12);
- assert.match(sent[11].text.body,/USE PHOTOS/);
+ assert.match(sent[11].interactive.action.buttons[0].reply.title,/Use these photos/);
  assert.equal(lookups,0);
  assert.equal((await db.prepare("SELECT count(*) n FROM wa_media WHERE state='pending'").first()).n,4);
  await post([msg('use photos',randomUUID(),another)]);await wait(13);
@@ -438,7 +442,7 @@ try{
  assert.equal((await transfer(demoId)).status,404);
  await step('GO LIVE '+demoId,53,another);
  assert.match(sent.at(-1).text.body,/unavailable/);
- await step('GO LIVE '+demoId,54);
+ await step('Free trial',54);
  const secretKey=take();
  const imported=await(await transfer(secretKey)).json();
  assert.equal(imported.brand,'Fresh Studio');assert.equal(imported.n,2);
@@ -446,7 +450,10 @@ try{
  assert.equal((await transfer(secretKey,2)).status,404);
  assert.equal(await db.prepare("SELECT 1 FROM turns WHERE output LIKE ?").bind('%'+secretKey+'%').first(),null);
  await step('Services: Braids $20, Nails $10',55);
- await step('Go live',56);assert.equal((await(await transfer(take())).json()).id,demoId);
+ const revision=sent.at(-1).interactive.action.parameters.url.split('/').at(-1);
+ assert.notEqual(revision,demoId);
+ assert.equal((await(await transfer(secretKey)).json()).items.length,0);
+ await step('Free trial',56);assert.equal((await(await transfer(take())).json()).id,revision);
  assert.equal((await(await transfer(take())).json()).items[0].price,'20');
  await step('DELETE PHOTOS',57);assert.equal((await transfer(secretKey)).status,404);
  console.log('Transfers require original sender, isolate media, exclude secrets from transcripts and respect revocation');
@@ -614,22 +621,59 @@ try{
   const phone='263777111987';
   const say=async(text,extra={})=>{
    const n=sent.length;
+   await db.prepare("UPDATE turns SET ts=ts-120 WHERE phone=? AND ts>=unixepoch()-60").bind(phone).run();
    assert.equal(await post([{...msg(text,randomUUID(),phone),...extra}]),200);
    await wait(n+1);
    return JSON.stringify(sent.at(-1));
   };
   assert.match(await say('Christmas website',{referral:{source_type:'ad',source_id:'974'}}),/US\$25/);
   await say('I have a salon in Bulawayo');
-  assert.match(await say('Demo: Bloom Studio'),/APPROVE DESIGN/);
+  assert.match(await say('Demo: Bloom Studio'),/Review your preview/);
   assert.match(await say('APPROVE DESIGN'),/three/);
   assert.match(await say('Check bloom.co.zw, blossoming.co.zw, spa.co.zw'),/Preliminary/);
   assert.match(await say('OWN myshop.net'),/Ownership/);
   assert.match(await say('Is bloomstudio.com available?'),/US\$45/);
-  assert.match(await say('CONFIRM DOMAIN'),/Secure checkout/);
-  assert.match(await say('RESUME CHECKOUT'),/Secure checkout/);
+  assert.match(await say('CONFIRM DOMAIN'),/Pay with EcoCash/);
+  assert.match(await say('RESUME CHECKOUT'),/Pay with EcoCash/);
   const record=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('sales:'+phone).first('value'));
   assert.equal(record.direct.source,'974');
   assert.equal(record.direct.names[0],'bloomstudio.com');
+  const press=async button=>say('',{type:'interactive',interactive:{button_reply:button}});
+  const pick=i=>sent.at(-1).interactive.action.buttons[i].reply;
+  assert.match(await press(pick(0)),/EcoCash USD number/);
+  assert.match(await press(pick(1)),/mobile number/);
+  assert.match(await say('0772000000'),/email/);
+  assert.match(await say('test@example.test'),/six-digit/);
+  assert.match(await say('128334'),/2222|0000/);
+  const confirmPay=pick(0);
+  assert.match(await press(confirmPay),/Approve US\$45/);
+  assert.match(await press(confirmPay),/expired/);
+  assert.equal(merchantCalls.filter(x=>x.op==='pay').length,1);
+  assert.equal(await db.prepare("SELECT count(*) n FROM turns WHERE phone=? AND (input LIKE '%128334%' OR kind LIKE '%128334%' OR output LIKE '%128334%' OR input LIKE '%@%')").bind(phone).first('n'),0);
+  assert.match(await say('I have paid'),/pending/);
+  assert.match(await say('Get my receipt'),/document/);
+  assert.equal(sent.at(-1).document.filename,'website-receipt.pdf');
+  assert.match(await say('I want to build another website'),/business name/);
+  const intro=await say('I run a construction company in Bulawayo called Junza Construction. We specialise in residential building, renovations and paving.');
+  assert.match(intro,/Junza Construction/);
+  const demoUrl=sent.at(-1).interactive.action.parameters.url;
+  const stored=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('brief:'+demoUrl.split('/').at(-1)).first('value'));
+  assert.equal(stored.city,'Bulawayo');assert.match(stored.offer,/paving/);
+  await say('Monday to Friday 8am to 5pm, Saturday 9am to 1pm');
+  const hoursID=sent.at(-1).interactive.action.parameters.url.split('/').at(-1);
+  const hours=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('brief:'+hoursID).first('value'));
+  assert.match(hours.hours,/Monday.*Saturday.*1pm/);
+  const previous=followups.at(-1).interactive.action.buttons[0].reply;
+  assert.match(await say('I love it'),/three/);
+  assert.match(await press(previous),/expired/);
+  assert.match(await say('taken.co.zw, junza.co.zw, junzazw.co.zw'),/appears taken/);
+  const mixed=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('sales:'+phone).first('value'));
+  assert.deepEqual(mixed.direct.names,['junza.co.zw','junzazw.co.zw']);
+  await db.prepare("UPDATE chats SET state='human' WHERE phone=?").bind(phone).run();
+  assert.match(await say('Christmas website offer'),/US\$25/);
+  assert.equal(await db.prepare("SELECT state FROM chats WHERE phone=?").bind(phone).first('state'),'bot');
+  console.log('Native buttons, payer, private code, replay prevention, PDF payload, project reset, construction brief, handoff and mixed choices passed');
+
   const f=new FormData();
   for(const [k,v] of Object.entries({permission:'yes',template:'beauty-salon',brand:'Salon Two',phone}))f.set(k,v);
   f.append('image',new Blob([photoBytes(1)],{type:'image/png'}),'one.png');
@@ -644,8 +688,8 @@ try{
   assert.ok(record2.expires<=now+86460);
   assert.match(await (await mf.dispatchFetch(studio.url)).text(),/og:image/);
   assert.match(await say('GO LIVE '+sid),/Salon Two/);
-  assert.match(await say('salontwo.co.zw'),/CONFIRM DOMAIN/);
-  assert.match(await say('CONFIRM DOMAIN'),/Secure checkout/);
+  assert.match(await say('salontwo.co.zw'),/Confirm domain/);
+  assert.match(await say('CONFIRM DOMAIN'),/Pay with EcoCash/);
   console.log('Studio private route, direct upload, 24-hour preview, social tags and sender checkout passed');
   console.log('Christmas ad, salon demo, approval, local choices, own domain, .com, checkout and resume passed');
  }

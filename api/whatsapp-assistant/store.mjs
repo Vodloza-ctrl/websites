@@ -1,6 +1,6 @@
 import {sendUpdate} from './meta.mjs';
-import {isStop,redact,saveBrief} from './sales.mjs';
-import {download,mediaRow,prepare,deliver} from './gallery.mjs';
+import {isStop,redact,saveBrief,loadBrief} from './sales.mjs';
+import {sendPDF,download,mediaRow,prepare,deliver} from './gallery.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
 const time=()=>Math.floor(Date.now()/1000);
 export const mode=async e=>!e.PHONE_ID?'off':(await sql(e,"SELECT value FROM control WHERE key='mode'").first())?.value;
@@ -56,16 +56,20 @@ export async function ingest(e,ctx,data){
     const cmd=(type==='copy'?(verb==='save'?'SAVE TEXT ':'CANCEL TEXT '):(verb==='save'?'CONFIRM ':'CANCEL PRODUCT '))+id;
     merchant=type+':'+JSON.stringify(type==='copy'?cmd:{command:cmd});
    }
-   const candidate=!merchant&&!link&&e.MERCHANT&&naturalInput(m,productText);
-   const input=merchant||candidate?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
+   // Keep credentials out of transcripts, history and merchant intent extraction.
+   const confidential=m.type==='text'&&(/^\s*(?:\d{6}|[+\d][\d ()-]{8,18}|[^\s@]+@[^\s@]+\.[^\s@]+)\s*$/.test(productText));
+   const actionId=m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||'';
+   const saleAction=/^sale:[a-f0-9]{32}:\d$/.test(actionId);
+   const candidate=!confidential&&!saleAction&&!merchant&&!link&&e.MERCHANT&&naturalInput(m,productText);
+   const input=confidential?'[private input]':saleAction?'[choice]':merchant||candidate?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
-   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,candidate?"natural:"+JSON.stringify(candidate):merchant?"merchant:"+merchant:link?"account":kind));
+   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,confidential?"private:"+await privateInput(e,m.from,m.id,productText):saleAction?actionId:candidate?"natural:"+JSON.stringify(candidate):merchant?"merchant:"+merchant:link?"account":kind));
+   const attach=!merchant&&mediaRow(e,m);
+   if(attach)writes.push(attach);
    if(m.referral?.source_type==='ad'&&/^[0-9]{1,32}$/.test(m.referral.source_id)){
     writes.push(sql(e,"INSERT OR IGNORE INTO control(key,value) SELECT ?,? WHERE changes()=1",'sales:'+m.from,
       JSON.stringify({source:m.referral.source_id,stage:'enquiry',until:time()+2592000})));
    }
-   const attach=!merchant&&mediaRow(e,m);
-   if(attach)writes.push(attach);
    writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
    pending.add(m.from);
    if(writes.length>=24)await commit();
@@ -90,8 +94,34 @@ export async function drain(e,phone){
    }
    const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept','merchant') ORDER BY seq DESC LIMIT 4",phone).all();
    let response;
+   const creating=await sql(e,"SELECT 1 FROM control WHERE key=? AND json_extract(value,'$.until')>unixepoch() AND coalesce(json_extract(value,'$.stage'),'') NOT IN ('manage','paid')",'sales:'+phone).first();
+   if(m.kind.startsWith('private:')){
+    m.kindOriginal=m.kind;m.kind='text';
+    if(chat.state==='bot')try{m.private=await privateInput(e,phone,m.mid,null,m.kindOriginal.slice(8))}catch{}
+    if(!m.private)response={model:'private',output:chat.state==='bot'?'Please request a fresh checkout step.':''};
+   }
+   if(m.kind.startsWith('sale:')){
+    const [,nonce,i]=m.kind.split(':');
+    const row=await sql(e,"DELETE FROM control WHERE key=? AND json_extract(value,'$.nonce')=? AND json_extract(value,'$.expires')>unixepoch() RETURNING value",'buttons:'+phone,nonce).first();
+    const menu=row&&JSON.parse(row.value);
+    m.kind='text';
+    if(chat.state!=='bot'||!menu?.actions[i]||menu.rev!==chat.revision||menu.brand!==chat.brand)
+     response={model:'expired',output:chat.state==='bot'?'That option has expired. Send menu to continue.':''};
+    else {m.input=menu.actions[i];m.choice=true}
+   }
+   if(chat.state==='human'&&/^(?:(?:i want to |can i |please )?(?:create|build|start|make) (?:a |my |another |new )*(?:website|site)|let['’]?s continue|i want to pay now|show me my website|i need to update my products|can i speak to the assistant|resume assistant|christmas website offer|continue with assistant)[!.? ]*$/i.test(m.input)){
+    const staff=await sql(e,"SELECT 1 FROM turns WHERE phone=? AND source='staff' AND (ts>unixepoch()-1800 OR status IN ('queued','sending'))",phone).first();
+    if(!staff&&chat.last_agent<time()-1800){
+     loadBrief(chat);chat.state='bot';delete chat.brief.ref;delete chat.brief.topic;delete chat.brief.concept;chat.step=chat.brand?'details':'';
+     if(/continue|assistant/i.test(m.input))m.input='menu';
+    }
+   }
+   if(creating&&m.kind.startsWith('merchant:')&&!/^(merchant:unlink|merchant:status)$/.test(m.kind)){
+    response={model:'create',output:'You’re creating a website. Choose Manage website before editing your published site.'};
+    m.kind='text';
+   }
    if(natural){
-    if(chat.state==='bot'){
+    if(chat.state==='bot'&&!creating){
      try{response=await conversation(e,m)}
      catch{response={model:'merchant',output:'I couldn’t check that request. Please try again or open your dashboard.'}}
     }
@@ -111,12 +141,17 @@ export async function drain(e,phone){
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
     response=limited.n>15 && !isStop(m.input) && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
+   const panel=response.follow||response;
+   if(panel.options&&chat.state==='bot'){
+    panel.nonce=crypto.randomUUID().replaceAll('-','');
+    await sql(e,'INSERT OR REPLACE INTO control VALUES(?,?)','buttons:'+phone,JSON.stringify({nonce:panel.nonce,actions:panel.options.map(x=>x[1]),brand:chat.brand,rev:chat.revision,expires:time()+600})).run();
+   }else if(response?.output)await sql(e,'DELETE FROM control WHERE key=?','buttons:'+phone).run();
    if(chat.state==='stopped')await sql(e,"DELETE FROM control WHERE key LIKE 'billing:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phone') END=?",phone).run();
    const {output}=response;
    const model=m.source==='customer'&&isStop(m.input)?'withdraw':response.model;
    if(model==='withdraw'||m.kind.startsWith('merchant:')||chat.state!=='bot'||/^(?:delete|remove|clear|forget) (?:my |all )?(?:photos?|images?|pictures?|pics?)[.! ]*$/i.test(m.input))
     await sql(e,'DELETE FROM control WHERE key=?','edit:'+phone).run();
-   if(model==='withdraw')await sql(e,'DELETE FROM control WHERE key=?','sales:'+phone).run();
+   if(model==='withdraw')await sql(e,"DELETE FROM control WHERE key IN (?,?,?) OR key LIKE ?",'sales:'+phone,'buttons:'+phone,'native:'+phone,'draft:'+phone+':%').run();
    if(model==='withdraw'&&e.MERCHANT)await merchantCall(e,{phone,action:'unlink'});
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
@@ -132,6 +167,9 @@ export async function drain(e,phone){
    const gid=result?.messages?.[0]?.id||null;
    await sql(e,'UPDATE turns SET status=?,graph_id=?,error=?,finish=unixepoch() WHERE seq=?',gid?'accepted':'review',gid,gid?null:String(result.error||'unknown'),m.seq).run();
    if(!gid)break;
+   if(response.follow&&await sql(e,"SELECT 1 FROM chats WHERE phone=? AND state='bot' AND revision=? AND lease=?",phone,chat.revision,lease).first()){
+    await deliver(e,phone,response.follow).catch(()=>{});
+   }
   }
  }finally{
   await sql(e,"UPDATE chats SET lease='',until_at=0 WHERE phone=? AND lease=?",phone,lease).run();
@@ -153,6 +191,7 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped'"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
+  sql(e,"DELETE FROM control WHERE (key LIKE 'buttons:%' OR key LIKE 'draft:%' OR key LIKE 'native:%' OR key LIKE 'route:%') AND json_extract(value,'$.expires')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'studio:%' AND CAST(value AS INTEGER)<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
@@ -160,6 +199,7 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
   sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'brief:%' AND NOT EXISTS(SELECT 1 FROM wa_demos WHERE id=substr(key,7))"),
   sql(e,"DELETE FROM wa_demo_options WHERE NOT EXISTS(SELECT 1 FROM wa_demos d WHERE d.id=wa_demo_options.id)")
  ]);
  await sql(e,"DELETE FROM control WHERE key='cleanup'").run();
@@ -184,8 +224,26 @@ async function acceptUpdates(e,phone,token){
 }
 export async function billing(req,e){
  if(await mode(e)!=='inbound')return Response.json({status:'offline'}, {status:503});
- const {account,action,title,detail,created,id}=await req.json();
+ const {account,action,title,detail,created,id,stamp,pdf}=await req.json();
  if(!/^[a-f0-9]{64}$/.test(account))return new Response('',{status:400});
+ if(action==='order'){
+  const route=await sql(e,"SELECT value FROM control WHERE key=? AND json_extract(value,'$.expires')>unixepoch()",'route:'+stamp).first();
+  if(!route)return Response.json({status:'off'});
+  const {phone,site}=JSON.parse(route.value);
+  const chat=await sql(e,'SELECT state,last_in FROM chats WHERE phone=?',phone).first();
+  if(!chat||chat.state==='stopped')return Response.json({status:'off'});
+  if(chat.state==='human')return Response.json({status:'paused'});
+  const open=chat.last_in>time()-85500;
+  if(pdf){
+   await sql(e,"UPDATE control SET value=json_set(value,'$.stage','paid') WHERE key=? AND EXISTS(SELECT 1 FROM control WHERE key=? AND json_extract(value,'$.site')=?)",'sales:'+phone,'native:'+phone,site).run();
+   if(open){
+    const r=await sendPDF(e,phone,pdf,title+' — '+detail+' Reply STOP to opt out.');
+    const id=r.messages?.[0]?.id;
+    return Response.json(id?{status:'accepted',id}:{status:'review'});
+   }
+  }
+  return Response.json(await sendUpdate(e,phone,title,detail,open));
+ }
  const key='billing:'+account;
  if(action==='link'||action==='disable'){
   await sql(e,"DELETE FROM control WHERE key LIKE 'billing-link:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.account')=? OR json_extract(value,'$.expires')<=unixepoch() END",account).run();
@@ -405,4 +463,15 @@ async function conversation(e,m){
    const kind='merchant:'+intent.type+':'+JSON.stringify(payload);
    return merchantRequest(e,phone,{...m,kind},'bot');
  }
+}
+
+// Encrypted only while the signed turn waits for the sender lease. Scrubbed on claim or expiry.
+async function privateInput(e,phone,mid,text,cipher){
+ const enc=new TextEncoder(),raw=await crypto.subtle.digest('SHA-256',enc.encode('private-turn:'+e.META_APP_SECRET));
+ const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+ const buf=cipher?Uint8Array.from(atob(cipher),c=>c.charCodeAt(0)):null;
+ const iv=buf?buf.slice(0,12):crypto.getRandomValues(new Uint8Array(12));
+ const alg={name:'AES-GCM',iv,additionalData:enc.encode(phone+':'+mid)};
+ if(buf)return new TextDecoder().decode(await crypto.subtle.decrypt(alg,key,buf.slice(12)));
+ return btoa(String.fromCharCode(...iv,...new Uint8Array(await crypto.subtle.encrypt(alg,key,enc.encode(text)))));
 }

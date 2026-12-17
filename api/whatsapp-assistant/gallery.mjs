@@ -1,6 +1,6 @@
 import {capture} from './capture.mjs';
 import {salon} from './salon.mjs';
-import {origin,path,meta} from './meta.mjs';
+import {origin,path,meta,graph} from './meta.mjs';
 import {catalog,preview,loadBrief,respond,needsPerson} from './sales.mjs';
 import {thumbnail} from './thumbnail.mjs';
 
@@ -10,6 +10,7 @@ const uuid=()=>crypto.randomUUID().replaceAll('-','');
 const sql=(e,q,...v)=>e.DB.prepare(q).bind(...v);
 const lang=(c,en,sn,nd)=>c.lang==='sn'?sn:c.lang==='nd'?nd:en;
 const reply=(output,model='media')=>({output,model});
+const options=(output,...actions)=>({output,model:'sales',options:actions.map(x=>typeof x==='string'?[x,x]:x)});
 const limit=6, bytesLimit=5*1024*1024;
 const use=/^(?:(?:please )?(?:use|include|add|show) (?:my |these |the )?(?:images?|photos?|pictures?|pics?)(?: (?:in|on|for) (?:the |my )?(?:demo|preview))?|use them|shandisa mapikicha|sebenzisa imifanekiso)[.! ]*$/i;
 const forget=/^(?:delete|remove|clear|forget) (?:my |all )?(photos?|images?|pictures?|pics?)[.! ]*$/i;
@@ -87,6 +88,7 @@ export async function download(e,row,key,signal){
  const bytes=sanitize(a,info.mime_type==='image/png');
  if(key===null)return new Blob([bytes],{type:info.mime_type});
  await e.PHOTOS.put(key,bytes,{httpMetadata:{contentType:info.mime_type,cacheControl:'private, no-store'}});
+ return dimensions(bytes);
 }
 async function clear(e,phone,seq,revoke=true){
  const pending=sql(e,"DELETE FROM wa_media WHERE phone=? AND mid IN (SELECT mid FROM turns WHERE phone=? AND seq<=?)",phone,phone,seq);
@@ -139,10 +141,11 @@ async function include(e,c,m){
   const update=await addLogo(e,c,rows[0]);if(update)return update;
  }
  const id=uuid(),signal=AbortSignal.timeout(14000),keys=rows.map((_,i)=>'photos/'+id+'/'+i);
- let n=0;
+ let n=0,landscape=-1;
  for(let i=0;i<rows.length&&!signal.aborted;i+=2){
   const batch=rows.slice(i,i+2);
   const result=await Promise.allSettled(batch.map((r,j)=>download(e,r,keys[i+j],signal)));
+  result.forEach((r,j)=>{if(r.value&&landscape<0&&batch[j].state!=='pending_logo')landscape=i+j});
   n+=result.filter(v=>v.status==='fulfilled').length;
   if(n<i+batch.length)break;
  }
@@ -152,7 +155,7 @@ async function include(e,c,m){
   'Handina kukwanisa kuisa mapikicha. Edzai USE PHOTOS zvakare.','Imifanekiso kayingenanga. Zamani USE PHOTOS futhi.'),'photo_error');
  }
  const logo=rows.findIndex(a=>a.state==='pending_logo');
- const cover=rows.findIndex(a=>a.state==='pending_cover');
+ const cover=rows.some(a=>a.state==='pending_cover')?rows.findIndex(a=>a.state==='pending_cover'):landscape;
  await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,?,?)',id,c.phone,c.brand,c.category,n,expiry()),
   sql(e,'INSERT INTO wa_demo_options(id,logo,cover,accent) VALUES(?,?,?,?)',id,logo,cover,c.brief.accent||''),
   sql(e,"DELETE FROM wa_media WHERE phone=? AND state IN ('pending','pending_logo','pending_cover')",c.phone)]);
@@ -182,7 +185,7 @@ async function trial(e,c,requested,direct){
  const same=!demo||demo.brand===c.brand&&demo.template===c.category;
  const brief=same?c.brief:{};
  const secret=uuid(),key=await transferKey(secret);
- const data={direct,phone:c.phone,id:demo?.id||'',brand:demo?.brand||c.brand,template:demo?.template||c.category,
+ const data={direct,publicContact:!!brief.publicContact,phone:c.phone,id:demo?.id||'',brand:demo?.brand||c.brand,template:demo?.template||c.category,
   concept:!!brief.concept,expires:Math.min(demo?.expires||Infinity,Math.floor(Date.now()/1000)+1800),
   items:brief.items||[],itemType:brief.itemType||'',offer:brief.offer||'',hours:brief.hours||'',city:brief.city||'',channel:brief.channel||'',accent:brief.accent||''};
  await sql(e,'INSERT INTO control(key,value) VALUES(?,?)',key,JSON.stringify(data)).run();
@@ -200,7 +203,7 @@ export async function transfer(req,e){
  if(info.expires<=Date.now()/1000)return unavailable();
  const d=info.id?await readDemo(e,info.id):null;
  if(info.id&&!d)return unavailable();
- if(index===undefined)return Response.json({...info,...d,accent:d?.accent||info.accent,expires:info.expires},{headers});
+ if(index===undefined)return Response.json({...info,...d,...(!info.direct?info:{}),accent:d?.accent||info.accent,expires:info.expires},{headers});
  if(!d||!Number.isInteger(index)||index<0||index>=d.n)return unavailable();
  const image=await e.PHOTOS.get('photos/'+info.id+'/'+index);
  if(!image)return unavailable();
@@ -227,7 +230,7 @@ async function salesFlow(e,c,m){
  const row=await sql(e,'SELECT value FROM control WHERE key=?',key).first();
  const existing=row?JSON.parse(row.value):{};
  const state=existing.until>Date.now()/1000?existing:{};
- if(!state.stage&&!start&&!own&&!matches.length&&!/^approve design/.test(text))return;
+ if((!state.stage||state.stage==='manage'||state.stage==='paid')&&!start&&!own&&!matches.length&&!/^approve design/.test(text))return;
  if(!state.stage&&!start&&!own&&matches.length&&!/\b(domain|available|check|search|can i get|register|want|find|is)\b/.test(text)&&!text.startsWith(matches[0]))return;
  const save=async stage=>{
   Object.assign(state,{stage,until:Math.floor(Date.now()/1000)+86400*30});
@@ -235,12 +238,12 @@ async function salesFlow(e,c,m){
  };
  const config=await get();
  const price=t=>((t==='.com'?50:30)-(config.promo?5:0));
- const closing=config.promo?' Activate directly before '+new Date((config.closes+7200)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time. Publishing a free trial ends this offer.':'';
+ const closing=config.promo?' Activate directly by '+new Date((config.closes+7199)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time. Publishing a free trial ends this offer.':'';
  const intro='If you can use WhatsApp, you can own a website. '+(config.promo?'Christmas offer':'Annual pricing')+' · US$'+price('local')+' including .co.zw or US$'+price('.com')+' with .com for year one. Renewals are US$30 or US$50.'+closing;
- const guide='Tell me your business type and town, then send “Demo: Your Business Name”. Choose a design, add photos with LOGO or COVER captions and send USE PHOTOS. You can also skip photos. Check your preview and send APPROVE DESIGN.';
+ const guide='Tell me your business name, type and town so I can prepare your preview.';
  if((priceQuestion||start)&&!matches.length){
-  await save(state.stage||'enquiry');
-  return reply(intro+'\n\n'+guide);
+  await save(start&&['paid','manage'].includes(state.stage)?'enquiry':state.stage||'enquiry');
+  return options(intro+'\n\nWhat’s your business name, industry and town?', 'Create my website','Resume checkout','Talk to Lenni');
  }
  let demo=c.brand&&c.category&&await sql(e,'SELECT id FROM wa_demos WHERE phone=? AND brand=? AND template=? AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1',c.phone,c.brand,c.category).first();
  const prompt='Send up to three names in order, like kwaba.co.zw, kwabaspa.co.zw, or one .com. Already have one? Send OWN followed by your domain.';
@@ -262,11 +265,11 @@ async function salesFlow(e,c,m){
   if(!state.direct||!demo)return reply(demo?'Send APPROVE DESIGN to select '+c.brand+'. '+prompt:guide);
   if(state.direct.price!==price(state.direct.tld))return reply('Pricing has changed. '+intro+' '+prompt);
   const result=await trial(e,c,state.demo,state.direct);
-  if(result?.contact)await save('checkout link');
-  return result;
+  if(!result?.contact)return result;
+  return beginOrder(e,c,state,result.contact.url.split('#')[1]);
  }
  if(!matches.length&&!own)return;
- const names=own?[own[1]]:matches;
+ let names=own?[own[1]]:matches;
  const tld=own?'own':names[0].endsWith('.com')?'.com':'.co.zw';
  if(names.length>(tld==='.co.zw'?3:1)||(!own&&names.some(n=>!n.endsWith(tld)))||
     (own&&!/^([a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}$/.test(names[0])))return reply(prompt);
@@ -280,40 +283,92 @@ async function salesFlow(e,c,m){
    if(!exact.available)return reply(names[0]+' isn’t available at our standard registrar price. '+(alts.length?'Try '+alts.slice(0,3).map(a=>a.domain).join(', ')+'. Send one to check.':'Try another name.'));
    details='Cloudflare confirms availability now. Registration is requested only after verified payment. Your name is not reserved yet.';
   }else{
-   const taken=results.filter(r=>r.likely_taken);
-   if(taken.length){
-    const base=taken[0].domain.slice(0,-6).slice(0,55);
+   const lines=results.map((r,i)=>names[i]+' — '+(r.likely_taken?'appears taken':r.checked?'possibly available':'needs a manual check'));
+   names=names.filter((_,i)=>!results[i].likely_taken);
+   if(!names.length){
+    const base=matches[0].slice(0,-6).slice(0,55);
     const alts=await Promise.all([base+'zw',base+'online'].map(q=>get(q,'co.zw')));
-    return reply(taken.map(a=>a.domain).join(', ')+' appears taken. Preliminary alternatives with no nameservers found: '+(alts.filter(a=>a.checked&&!a.likely_taken).map(a=>a.domain).join(', ')||'none found')+'. Send new choices for manual confirmation.');
+    return reply(lines.join('\n')+'\nTry '+(alts.filter(a=>a.checked&&!a.likely_taken).map(a=>a.domain).join(' or ')||'another name')+'. All choices need final confirmation.');
    }
-   details=(results.every(r=>r.checked)?'Preliminary check found no nameservers.':'DNS check incomplete.')+' Our team manually verifies and registers one available choice after payment.';
+   details=lines.join('\n')+'\nPreliminary results. We manually verify and register one available choice after payment.';
   }
  }
  const summary=names.join(', ')+' · '+details+'\nUS$'+price(tld)+' first year, US$'+(tld==='.com'?50:30)+' annual renewal.'+closing;
  if(!state.demo)return reply(summary+'\n'+(demo?'Send APPROVE DESIGN then resend your choice.':guide));
  state.direct={names,tld,price:price(tld),source:state.source||'whatsapp'};
  await save('confirm domain');
- return reply(c.brand+' · '+summary+'\nReply CONFIRM DOMAIN to continue or send different names.');
+ return options(c.brand+' · '+summary+'\nConfirm domain or send different choices.', 'Confirm domain','Change domain','Talk to Lenni');
 }
 
 export async function prepare(e,c,m,history){
  loadBrief(c);
+ if(c.state==='bot'&&m.kind==='text'){
+  try{
+   const raw=m.input.trim();
+   if(!m.private&&/^(?:demo|preview):/i.test(raw)&&!c.brief.concept){
+    if(c.brand&&raw.split(':').slice(1).join(':').trim().toLowerCase()!==c.brand.toLowerCase()){
+     const category=c.category;await startProject(e,c);c.category=category;
+    }
+    await createMode(e,c,'creating');
+   }
+   if(/^(?:data:image|\/9j\/)/i.test(raw))return reply('Please attach the image as a WhatsApp photo.');
+   if(!m.private&&/\b(?:i run|i have|i own|we run|we own|i manage)\b/i.test(raw)&&catalog.some(([,re])=>re.test(raw))){
+    if(c.brand&&!raw.toLowerCase().includes(c.brand.toLowerCase()))await startProject(e,c);
+    else await createMode(e,c,'creating');
+    const named=raw.match(/\b(?:called|named)\s+([^.!?,]{2,65})/i);
+    if(named){
+     c.category=catalog.find(([,re])=>re.test(raw))[0];
+     const town=raw.match(/\bin\s+([A-Z][a-z]+(?: [A-Z][a-z]+)?)(?=[.,]| called| named|$)/);
+     const services=raw.match(/\b(?:speciali[sz]e in|offer|provide|services include)\s+([^.!?]{2,200})/i);
+     if(town)c.brief.city=town[1];
+     if(services){c.brief.offer=services[1];c.brief.description=services[0]}
+     const schedule=raw.match(/\b(?:mon(?:day)?|weekdays?|sat(?:urday)?|sun(?:day)?|weekends?|fri(?:day)?)\b[^.!?\n]{0,68}?(?:\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:to|[-–—])\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)?|closed)/gi);
+     if(schedule?.length)c.brief.hours=schedule.map(x=>x.trim()).join(', ');
+     if(/\bWhatsApp\b/i.test(raw))c.brief.channel='WhatsApp';
+     m.input='Demo: '+named[1].trim();
+    }
+   }
+   const next=await checkoutChat(e,c,m);
+   if(next)return next;
+   if(m.private)return reply('I wasn’t expecting private details here. Send menu to continue.');
+  }catch{return safePayment()}
+ }
  if(c.state==='bot'&&m.kind==='text'&&!c.brief.concept&&!/^(?:demo|products|services):/i.test(m.input)){
   try{
    const sales=await salesFlow(e,c,m);
    if(sales)return sales;
   }catch{return reply('I couldn’t verify pricing or availability. Please try again or send LENNI. No payment or domain has been ordered.')}
  }
- const r=await regular(e,c,m,history);
+ const prev=await getState(e,'sales:'+c.phone);
+ const creating=prev&&!['manage','paid'].includes(prev.stage);
+ const stamp=JSON.stringify(publicBrief(c.brief));
+ const prior=c.brief.previewId;
+ const info=m.input.match(/\b(?:mon(?:day)?|weekdays?|sat(?:urday)?|sun(?:day)?|weekends?|fri(?:day)?)\b[^.!?\n]{0,68}?(?:\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:to|[-–—])\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)?|closed)/gi);
+ if(creating&&c.brand&&info&&c.state==='bot')c.brief.hours=info.map(x=>x.trim()).join(', ');
+ let r=m.redesign&&prior?await reviseDemo(e,c,prior):null;
+ if(!r)r=await regular(e,c,m,history);
+ if(creating&&c.brand&&prior&&c.brief.previewId===prior&&c.state==='bot'&&!r.card&&!r.contact&&
+   stamp!==JSON.stringify(publicBrief(c.brief))&&m.kind==='text'&&!/^(?:delete|remove)/i.test(m.input)){
+  r=(await reviseDemo(e,c,prior))||r;
+ }
+ if(r?.card&&c.brand){
+  const id=r.card.url.split('/').pop();
+  c.brief.previewId=id;
+  const data=publicBrief(c.brief);
+  await sql(e,'INSERT OR IGNORE INTO control VALUES(?,?)','brief:'+id,JSON.stringify(data)).run();
+ }
+ if(r.output&&m.kind==='image'&&r.output.startsWith('Photo received'))return options('Photos received for '+(c.brand||'your new website')+'. Send up to six images. Anyone with your preview link can see approved photos for 24 hours.','Use these photos','Add more photos','Remove photos');
  if(r?.card&&c.brand&&await sql(e,"UPDATE control SET value=json_set(value,'$.stage','demo','$.demo',null,'$.direct',null) WHERE key=? RETURNING key",'sales:'+c.phone).first()){
-  r.card.message=r.card.message.split('Would you like to try this design')[0].trim().slice(0,820)+'\n\nHappy with your design? Send APPROVE DESIGN to choose your domain and activate directly. Publishing a trial ends the discount.';
+  r.card.message=(/\d+ images?|with your logo/i.test(r.card.message)?r.card.message.split('\n')[0]:c.brand)+' · Review your preview. Unconfirmed details and stock photos are examples. '+(c.brief.photos==='ready'?'Approved photos are visible to anyone with the link for 24 hours. ':'')+'Open the preview to continue, or tell me what to change.';
   r.output=r.card.message+'\n'+r.card.url;
+  r.follow=options('Does this design work for '+c.brand+'?', 'I like this design','Change something','Add photos');
+  await sql(e,'DELETE FROM control WHERE key=?','native:'+c.phone).run();
  }
  return r;
 }
 async function regular(e,c,m,history){
  if(c.state!=='stopped'&&/^view my demo[.! ]*$/i.test(m.input)){
-  const demo=await sql(e,"SELECT id FROM wa_demos WHERE phone=? AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1",c.phone).first();
+  const demo=await sql(e,"SELECT id FROM wa_demos WHERE phone=? AND expires>unixepoch() AND (?='' OR brand=?) ORDER BY rowid DESC LIMIT 1",c.phone,c.brand||'',c.brand||'').first();
   if(demo)return reply('Here is your latest demo. The original expiry still applies. '+urlFor(demo.id));
   if(c.category)return reply('Here is a sample with example content. '+preview(c.category,c.brand));
   return reply(c.state==='human'?'Please send your business name and type so the team can help with your demo.':'What kind of business do you run? I’ll help you create a demo.');
@@ -354,7 +409,10 @@ async function regular(e,c,m,history){
   return reply(lang(c,'For a private demo, describe the change here or reply LENNI to share files directly with Lenni.','Tumirai LENNI kuti mutaure naye.','Thumelani LENNI ukukhuluma laye.'));
  }
  if(c.state==='bot'&&m.kind!=='text')return notice(e,c,m);
- if(c.state==='bot'&&c.step!=='concept'&&use.test(m.input))return include(e,c,m);
+ if(c.state==='bot'&&c.step!=='concept'&&use.test(m.input)){
+  if(await sql(e,"SELECT 1 FROM control WHERE key=?",'sales:'+c.phone).first())await meta(e,e.PHONE_ID+'/messages',{messaging_product:'whatsapp',status:'read',message_id:m.mid,typing_indicator:{type:'text'}}).catch(()=>{});
+  return include(e,c,m);
+ }
  if(c.state==='bot'&&c.step!=='concept'&&m.kind==='text'&&!needsPerson(m.input)&&!/^Hi, I viewed the website concept /i.test(m.input)){
   const accent=m.input.match(/^brand(?: colou?r)?\s+(#[a-f0-9]{6})$/i);
   if(accent){
@@ -396,7 +454,7 @@ const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<
 const headers={'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow, noarchive','Referrer-Policy':'no-referrer'};
 const unavailable=()=>new Response('This demo is unavailable or has expired. Ask for a new preview on WhatsApp.',{status:404,headers});
 
-const readDemo=(e,id)=>sql(e,'SELECT d.brand,d.template,d.n,d.expires,coalesce(o.logo,-1) logo,coalesce(o.cover,-1) cover,o.accent FROM wa_demos d LEFT JOIN wa_demo_options o ON o.id=d.id WHERE d.id=? AND d.expires>unixepoch()',id).first();
+const rawDemo=(e,id)=>sql(e,'SELECT d.brand,d.template,d.n,d.expires,coalesce(o.logo,-1) logo,coalesce(o.cover,-1) cover,o.accent FROM wa_demos d LEFT JOIN wa_demo_options o ON o.id=d.id WHERE d.id=? AND d.expires>unixepoch()',id).first();
 function dimensions(a){
  const dv=new DataView(a.buffer,a.byteOffset,a.length);
  if(a[0]===137)return dv.getUint32(16)>dv.getUint32(20);
@@ -443,7 +501,9 @@ const policy="default-src 'none'; img-src data: https://api.websites.co.zw https
 const sheetHeaders={...headers,'Content-Type':'text/html;charset=utf-8','Content-Security-Policy':policy+"; frame-ancestors 'self'"};
 async function content(e,d,id,shot=false){
  const base=urlFor(id),head=social(d,base)+'<meta http-equiv="Content-Security-Policy" content="'+policy+'">';
- if(d.template==='beauty-salon')return salon(d,base,await visuals(e,id,d,shot),head,shot);
+ const lines=[d.city,d.description,d.items?.length?d.items.map(i=>i.name+(i.price?' · US$'+i.price:'')).join(' · '):d.offer,d.hours,d.channel&&d.channel!=='later'?'Enquiries via '+d.channel:''].filter(Boolean);
+ const info=lines.length?'<section style="text-align:center;padding:12px 5%;font:16px/1.5 system-ui;background:white;color:#162136;overflow-wrap:anywhere"><strong>'+escape(d.brand)+'</strong><br>'+lines.map(escape).join('<br>')+'<br><small>Preview · Other details and stock images are examples</small></section>':'';
+ if(d.template==='beauty-salon')return salon(d,base,await visuals(e,id,d,shot),head,shot).replace(/<body[^>]*>/,x=>x+info);
  const demo=preview(d.template,d.brand),title=escape(d.brand);
  const [r,assets]=await Promise.all([e.RENDERER.fetch(new Request(demo,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(6000)})).catch(()=>null),visuals(e,id,d,shot)]);
  const pics=assets.filter(a=>a.i!==d.logo),logo=assets.find(a=>a.i===d.logo),cover=pics.find(a=>a.i===d.cover)||pics[0];
@@ -460,6 +520,7 @@ async function content(e,d,id,shot=false){
  const hero={element(el){if(cover){el.setAttribute('src',cover.src);el.removeAttribute('srcset');el.setAttribute('alt',d.brand);el.setAttribute('fetchpriority','high')}}};
  const accent=/^#[a-f0-9]{6}$/i.test(d.accent)?':root{--accent:'+d.accent+'!important;--gold:'+d.accent+'!important;--accent-color:'+d.accent+'!important}':'';
  const clean=new HTMLRewriter()
+  .on('body',{element(el){if(info)el.prepend(info,{html:true})}})
   .on('script,iframe,object,embed,base,meta[http-equiv],title,meta[property^="og:"],.wcz-wa-fab,.fab,body > div[style*="position:fixed"]',{element(el){el.remove()}})
   .on('a',{element(el){if(!el.getAttribute('href')?.startsWith('#'))el.removeAttribute('href')}})
   .on('head',{element(el){el.prepend(head,{html:true});el.append('<style>'+accent+'.fade-up,.reveal,[class*="anim"]{opacity:1!important;visibility:visible!important;transform:none!important}button,input{pointer-events:none!important}*{animation:none!important}body{padding-bottom:74px!important}.hero-overlay{opacity:.65}</style>',{html:true})}})
@@ -524,7 +585,7 @@ export async function serveDemo(e,request,url,ctx){
   if(!stored||!['image/png','image/jpeg'].includes(type))return unavailable();
   return new Response(head?null:stored.body,{headers:{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'none'; sandbox"}});
  }
- if(d.n||d.template==='beauty-salon')return new Response(head?null:await content(e,d,id),{headers:sheetHeaders});
+ if(d.n||d.template==='beauty-salon'||d.city||d.hours||d.offer)return new Response(head?null:await content(e,d,id),{headers:sheetHeaders});
  const demo=preview(d.template,d.brand);
  const site=d.n?base+'/site':escape(demo);
  const trial=base+'/start';
@@ -540,6 +601,16 @@ export async function serveDemo(e,request,url,ctx){
 export async function deliver(e,phone,r){
  const base={messaging_product:'whatsapp',to:phone};
  const send=message=>meta(e,e.PHONE_ID+'/messages',{...base,...message});
+ if(r.pdf)return sendPDF(e,phone,r.pdf,r.output);
+ if(/data:image\/[^;]+;base64,|\/9j\/[A-Za-z0-9+/]{18}/i.test(r.output||''))return send({type:'text',text:{body:'I couldn’t display the preview. Please request another preview.'}});
+ if(r.options&&r.nonce){
+  const rows=r.options.slice(0,10).map(([title],i)=>({id:'sale:'+r.nonce+':'+i,title:title.slice(0,20)}));
+  const button=rows.length<=3;
+  const interactive={type:button?'button':'list',body:{text:r.output.slice(0,1024)},action:button?{buttons:rows.map(reply=>({type:'reply',reply}))}:{button:'Choose',sections:[{rows}]}};
+  const result=await send({type:'interactive',interactive});
+  if(result?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(result?.error))return result;
+  return send({type:'text',text:{body:r.output+'\n'+rows.map(x=>x.title).join(' · ')}});
+ }
  if(r.model==='merchant'&&(r.slotPick||r.review)&&r.output.length<=1024){
   const buttons=r.slotPick?['Logo','Banner','Gallery'].map(title=>({
    type:'reply',reply:{id:'wzpick:'+r.slotPick+':'+title.toLowerCase(),title}
@@ -561,6 +632,7 @@ export async function deliver(e,phone,r){
   if(response?.messages?.[0]?.id||![100,131008,131009,131051,131053].includes(response?.error))return response;
   return send({type:'text',context:{message_id:r.quote},text:{body:r.imageChange?r.output:'Could not show this image. Check your dashboard gallery.'}});
  }
+ if(r.card&&(!r.card.url.startsWith(origin+prefix)||!/^[0-9a-f]{32}$/.test(r.card.url.slice((origin+prefix).length))))return {error:'invalid_preview'};
  if(r.card||r.contact||r.choices){
   let interactive;
   if(r.choices){
@@ -609,4 +681,252 @@ export async function studio(req,e){
   }
   return Response.json({url:urlFor(id),expires},{headers:{'Cache-Control':'no-store'}});
  }catch{return bad()}
+}
+
+const readDemo=async(e,id)=>{
+ const d=await rawDemo(e,id);
+ if(!d)return null;
+ const saved=await sql(e,'SELECT value FROM control WHERE key=?','brief:'+id).first();
+ return saved?{...d,...JSON.parse(saved.value)}:d;
+};
+function publicBrief(b){
+ const {city,offer,hours,items,itemType,channel,description,publicContact}=b;
+ return {publicContact:!!publicContact,city:city||'',offer:offer||'',hours:hours||'',items:items||[],itemType:itemType||'',channel:channel||'',description:description||''};
+}
+
+const clock=()=>Math.floor(Date.now()/1000);
+async function getState(e,key){
+ const r=await sql(e,'SELECT value FROM control WHERE key=?',key).first();
+ if(r){const v=JSON.parse(r.value);if(!v.expires||v.expires>clock())return v}
+}
+const remember=(e,key,v)=>sql(e,'INSERT OR REPLACE INTO control VALUES(?,?)',key,JSON.stringify(v)).run();
+const native=(e,c,v)=>remember(e,'native:'+c.phone,{...v,expires:clock()+2592000});
+const createMode=(e,c,stage)=>sql(e,"INSERT INTO control VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=json_set(value,'$.stage',?,'$.until',?)",'sales:'+c.phone,JSON.stringify({stage,until:clock()+2592000}),stage,clock()+2592000).run();
+async function beginOrder(e,c,state,secret){
+ const d=state.direct;
+ await native(e,c,{step:'summary',secret,brand:c.brand,demo:state.demo,direct:d});
+ await createMode(e,c,'checkout link');
+ return orderSummary(c.brand,d);
+}
+function orderSummary(brand,d){
+ const annual=d.tld==='.com'?50:30;
+ return options(brand+' · Approved design\n'+d.names.join(', ')+(d.tld==='own'?' · ownership check required':' · subject to registration')+'\n12 months hosting'+(annual>d.price?'\nChristmas saving US$5':'')+'\nTotal US$'+d.price+' · renews at US$'+annual+'/year','Pay with EcoCash','Change domain','More options');
+}
+async function orderAPI(e,c,m,op,fields={}){
+ const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:c.phone,action:'checkout',ts:m.ts,op,...fields})});
+ if(!r.ok)throw Error('unavailable');
+ return r.json();
+}
+const safePayment=()=>options('I couldn’t confirm the transaction. Check its status before paying again.','Check payment status','Talk to Lenni');
+const helpMenu=()=>options('What would you like to do?','Create my website','Manage website','Resume checkout','Resume draft','See prices','Talk to Lenni');
+async function rememberDraft(e,c){
+ if(!c.brand)return;
+ const order=await getState(e,'native:'+c.phone);
+ const sales=await getState(e,'sales:'+c.phone);
+ const id=await transferKey(c.brand+'|'+c.category);
+ await remember(e,'draft:'+c.phone+':'+id.slice(6),{brand:c.brand,category:c.category,brief:c.brief,stage:c.step,sales,order:order&&{...order,nonce:null,payer:null},expires:clock()+86400});
+}
+async function startProject(e,c){
+ await rememberDraft(e,c);
+ await clear(e,c.phone,Number.MAX_SAFE_INTEGER,false);
+ await sql(e,'DELETE FROM control WHERE key IN (?,?)','sales:'+c.phone,'native:'+c.phone).run();
+ c.brand='';c.category='';c.brief={};c.step='category';
+ await createMode(e,c,'creating');
+}
+async function checkoutChat(e,c,m){
+ const text=m.input.trim().toLowerCase().replace(/[!.? ]+$/,'');
+ const n=await getState(e,'native:'+c.phone)||{};
+ const save=step=>{n.step=step;return native(e,c,n)};
+ const call=(op,fields)=>orderAPI(e,c,m,op,{site:n.site,...fields});
+ const select=async()=>{
+  const {sites}=await call('list');
+  if(!sites?.length)return reply('Send MY SITE to check an existing link, or tell me what business you’d like to create a site for.');
+  return options('Which site would you like to open?\n'+sites.map((s,i)=>(i+1)+'. '+s.title).join('\n'),...sites.map((s,i)=>[(i+1)+'. '+s.title,'open order '+s.site]));
+ };
+ const status=async(manage=false)=>{
+  if(!n.site)return select();
+  const r=await call(manage?'manage':'status');
+  if(r.error)return options('I couldn’t verify access to this site. Please ask Lenni for help.','Talk to Lenni','My websites');
+  if(r.status==='paid'){
+   n.step='paid';n.renew=false;delete n.payer;delete n.nonce;await native(e,c,n);
+   await createMode(e,c,'manage');
+   return options(r.title+' · '+r.currency+' '+r.amount+' paid. Your site is live.\n'+r.url+'\n'+r.domain+
+    (r.linked?'\nYou can manage products, text and photos here.':'\nChoose Manage website to select this site. If another number is linked, contact Lenni.'),'Manage website','Get my receipt','My websites','Renew website','Talk to Lenni');
+  }
+  if(r.status==='pending')return options('Payment is still pending. Please don’t pay again. Only approve the request in EcoCash.','Check payment status','Talk to Lenni');
+  if(!['failed','cancelled','draft'].includes(r.status))return safePayment();
+  return options(r.title+' · '+(r.status==='draft'?'Saved draft.':'Payment '+r.status+'. No activation was made.'),'Pay with EcoCash','Talk to Lenni');
+ };
+ if(m.private){
+  if(n.step==='payer')return setPayer(m.private);
+  if(n.step==='email'&&m.private.includes('@')){
+   const r=await call('request',{email:m.private,secret:n.secret});
+   if(!r.ok)return options(r.error==='expired'?'This preview expired. Please request another preview.':'I couldn’t send an order code. Check the email or try later.','Resume checkout','Talk to Lenni');
+   await save('code');
+   return reply('Enter only the six-digit Websites Zimbabwe order code we just emailed you. It expires in 10 minutes. Never send a banking PIN or a sign-in code.');
+  }
+  if(n.step==='code'&&/^\d{6}$/.test(m.private)){
+   const r=await call('verify',{secret:n.secret,code:m.private});
+   if(!r.site){
+    if(r.error==='invalid_code')return reply('That order code didn’t match. Please check your email and try again.');
+    await save('summary');
+    return options(r.error==='recheck'?'Please check your domain again.':'That verification expired or the site could not be claimed. You can request a new code or get help.','Pay with EcoCash','Talk to Lenni');
+   }
+   n.site=r.site;
+   await remember(e,'route:'+r.stamp,{phone:c.phone,site:n.site,expires:clock()+2592000});
+   await save('verified');
+   return quote();
+  }
+  return reply('I wasn’t expecting that information. Send menu to continue. Never send your PIN.');
+ }
+ if(/^(?:menu|back|cancel|let['’]?s continue|continue with assistant)$/.test(text)){
+  if(n.step==='confirm'){delete n.nonce;await save('verified')}
+  return helpMenu();
+ }
+ if(/^(?:i (?:want|need) to )?(?:create|start|build|make) (?:a |another |my |new )*(?:website|business|site)$/.test(text)){
+  await startProject(e,c);
+  return reply('Tell me your business name, what you do and your town. I’ll use those details for your preview.');
+ }
+ if(text==='resume draft'){
+  const rows=(await sql(e,"SELECT value,key FROM control WHERE key LIKE ? AND json_extract(value,'$.expires')>unixepoch() ORDER BY rowid DESC LIMIT 10",'draft:'+c.phone+':%').all()).results;
+  return rows.length?options('Which draft?',...rows.map((r,i)=>[(i+1)+'. '+JSON.parse(r.value).brand,'restore '+r.key.split(':').pop()])):options('No other recent draft.','Resume checkout','Create my website');
+ }
+ if(m.choice&&text.startsWith('restore ')){
+  const d=await getState(e,'draft:'+c.phone+':'+text.slice(8));
+  if(!d)return helpMenu();
+  await startProject(e,c);
+  Object.assign(c,{brand:d.brand,category:d.category,brief:d.brief,step:d.stage});
+  if(d.sales)await remember(e,'sales:'+c.phone,d.sales);
+  if(d.order)await native(e,c,d.order);
+  return options('Continuing with '+c.brand+'.','View my demo','Resume checkout','Add photos');
+ }
+ if(text==='my websites')return select();
+ if(text==='resume assistant')return helpMenu();
+ if(m.choice&&text.startsWith('open order ')){
+  await rememberDraft(e,c);
+  n.site=m.input.slice(11);n.renew=false;delete n.secret;delete n.direct;delete n.payer;delete n.nonce;
+  await save('selected');
+  return status(true);
+ }
+ if(/^(?:manage (?:my )?website|show me my website|i need to update my products)$/.test(text)){
+  if(!n.site){await createMode(e,c,'manage');return select()}
+  return status(true);
+ }
+ if(/^(?:get (?:my )?|send (?:me )?(?:my )?|show (?:me )?(?:my )?|please send (?:me )?(?:my )?)?(?:receipt|invoice)(?: please)?$/.test(text)){
+  if(!n.site)return select();
+  const r=await call('receipt');
+  if(!r.pdf)return options('No verified receipt found for this site.','Check payment status','Talk to Lenni');
+  return {output:'Your paid website receipt',model:'receipt',pdf:r.pdf};
+ }
+ if(/^(?:check (?:my )?(?:payment )?status|payment status|i (?:have )?paid|i['’]ve paid)$/.test(text))return status();
+ if(text==='more options')return options('A published trial ends the direct activation discount.','Website checkout','Free trial','Talk to Lenni');
+ if(text==='free trial')return (await trial(e,c,n.demo))||helpMenu();
+ if(text==='website checkout'&&n.secret){
+  const body='Optional secure website checkout. Verify your email to continue.';
+  return {model:'trial',output:body,contact:{button:'Website checkout',body,url:'https://www.websites.co.zw/continue/#'+n.secret}};
+ }
+ if(text==='change domain'){
+  if(n.site)return options('Your selection is already saved. Ask Lenni to review the domain before paying.','Talk to Lenni','Check payment status');
+  await sql(e,'DELETE FROM control WHERE key=?','native:'+c.phone).run();
+  return reply('Which domain would you prefer?');
+ }
+ if(text==='resume checkout'&&n.site)return status();
+ if(text==='resume checkout'&&n.secret&&!await getState(e,await transferKey(n.secret)))return;
+ if(text==='resume checkout'&&n.direct&&n.secret)return orderSummary(n.brand,n.direct);
+ if(/^(?:renew(?: my)? website|renew|pay with ecocash|can i pay now|i want to pay now|pay now)$/.test(text)){
+  if(!n.site&&!n.secret){m.input='approve design';return}
+  n.renew=text.startsWith('renew');
+  if(n.renew&&!n.site)return select();
+  await save('number');
+  return options('Which EcoCash USD number would you like to use? Only use a number you have permission to charge.','My WhatsApp number','Use another number','Cancel');
+ }
+ if(n.step==='number'&&/^(?:use )?(?:my |this )?(?:whatsapp )?number$/.test(text))return setPayer(c.phone);
+ if(n.step==='number'&&text==='use another number'){
+  await save('payer');return reply('Enter the EcoCash USD mobile number. Never send a PIN.');
+ }
+ async function setPayer(raw){
+  const num=raw.replace(/\D/g,'').replace(/^07/,'2637');
+  if(!/^2637\d{8}$/.test(num)){await save('payer');return reply('Enter a Zimbabwean mobile number starting with 07.')}
+  n.payer=num;
+  if(n.site)return quote();
+  await save('email');
+  return reply('What email should we verify for your account and receipt? Use your existing website email if you have one. Your WhatsApp number stays the owner contact.');
+ }
+ async function quote(){
+  const r=await call('quote',{payer:n.payer,renew:n.renew});
+  if(!r.nonce)return r.status==='pending'?status():options('The order has changed. Review the current price before paying.','Resume checkout','Talk to Lenni');
+  n.nonce=r.nonce;n.amount=r.amount;n.brand=r.title;
+  await save('confirm');
+  return options(r.title+' · '+r.domain+'\n'+(n.renew?'Renew':'Activate')+' for 12 months at US$'+r.amount+'. Annual renewal US$'+r.annual+'.\nEcoCash USD ••••'+n.payer.slice(-4)+'. Confirm to request payment, receive order updates here and enable WhatsApp editing on this site. Reply STOP to opt out.','Confirm payment','Use different payer','Cancel');
+ }
+ if(n.step==='confirm'&&text==='use different payer'){await save('payer');return reply('Enter your EcoCash USD number.')}
+ if(text==='confirm payment'){
+  if(!m.choice||n.step!=='confirm'||!n.nonce)return options('Please review the amount and use the current payment button.','Check payment status','Pay with EcoCash');
+  const args={payer:n.payer,nonce:n.nonce,renew:n.renew};
+  delete n.nonce;delete n.payer;await save('checking');
+  const r=await call('pay',args);
+  if(r.error==='declined')return options('Paynow declined this request. Check your payment details before retrying.','Check payment status','Website checkout','Talk to Lenni');
+  if(!r.prompt)return safePayment();
+  return options('Approve US$'+r.amount+' only in the official EcoCash prompt. Never share your PIN. We’ll confirm when payment is verified.','Check payment status','Talk to Lenni');
+ }
+ if(text==='include whatsapp'){
+  return options('Publish your WhatsApp number as the contact for this website? Visitors will be able to message this number.', 'Publish my number','Cancel');
+ }
+ if(m.choice&&text==='publish my number'){c.brief.publicContact=true;c.brief.channel='WhatsApp';m.redesign=true;return}
+ if(text==='add photos'||text==='add more photos')return options('Send your photos here. The first landscape photo can be your cover.','Next photo is logo','Next is cover','Skip photos');
+ if(text==='next photo is logo'||text==='next is cover'){c.brief.nextPhoto=text.endsWith('logo')?'logo':'cover';return reply('Please send that picture now.')}
+ if(/^(?:use (?:those|these|my) (?:photos|pictures)|use them)$/.test(text)){m.input='USE PHOTOS';return}
+ if(text==='skip photos'){await sql(e,"DELETE FROM wa_media WHERE phone=? AND state LIKE 'pending%'",c.phone).run();m.input='preview';return}
+ if(text==='change something')return options('What would you like to change?', 'Change design','Add photos','Include WhatsApp','Remove photos','Edit details');
+ if(text==='edit details')return reply('Send your opening hours, or a list like Services: Braids $15, Nails $10.');
+ if(text==='change design'||/another design/.test(text))return options('Choose a design.',...catalog.slice(0,9).map(([id])=>[id.replaceAll('-',' '),'design '+id]),['More designs','other designs']);
+ if(text==='other designs')return options('Choose a design.',...catalog.slice(9).map(([id])=>[id.replaceAll('-',' '),'design '+id]));
+ if(m.choice&&text.startsWith('design ')&&catalog.some(([id])=>id===text.slice(7))){
+  c.category=text.slice(7);m.redesign=true;m.input='Demo: '+c.brand;return;
+ }
+ if(/^(?:i (?:love|like) (?:it|this design)|let['’]?s go ahead|approve design|i approve|go ahead)$/.test(text))m.input='approve design';
+ if(text==='see prices')m.input='prices';
+}
+
+
+export async function sendPDF(e,phone,pdf,caption){
+ const send=message=>meta(e,e.PHONE_ID+'/messages',{messaging_product:'whatsapp',to:phone,...message});
+ const fallback=()=>send({type:'text',text:{body:caption+'\nYour receipt is available after sign-in at https://www.websites.co.zw/dashboard/customer or ask for your receipt again here.'}});
+ if(!pdf?.startsWith('%PDF-')||pdf.length>100000)return fallback();
+ const form=new FormData();
+ form.set('messaging_product','whatsapp');
+ form.set('file',new Blob([pdf],{type:'application/pdf'}),'website-receipt.pdf');
+ let id;
+ try{
+  const r=await fetch(graph+e.PHONE_ID+'/media',{method:'POST',headers:{Authorization:'Bearer '+e.WHATSAPP_ACCESS_TOKEN},body:form,redirect:'manual',signal:AbortSignal.timeout(15000)});
+  if(r.ok)id=(await r.json()).id;
+ }catch{}
+ if(!/^\d+$/.test(id))return fallback();
+ const sent=await send({type:'document',document:{id,filename:'website-receipt.pdf',caption:caption.slice(0,1000)}});
+ return [100,131008,131009,131051,131053].includes(sent.error)?fallback():sent;
+}
+
+
+// Preserve the old link and original photo expiry when a customer edits the brief.
+async function reviseDemo(e,c,priorId){
+ const prior=await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND id=? AND brand=? AND expires>unixepoch()",c.phone,priorId,c.brand).first();
+ if(!prior)return null;
+ const d=await readDemo(e,priorId);
+ if(!d)return null;
+ const id=uuid(),keys=[];
+ try{
+  for(let i=0;i<prior.n;i++){
+   const item=await e.PHOTOS.get('photos/'+priorId+'/'+i);
+   if(!item)throw Error('expired');
+   const key='photos/'+id+'/'+i;
+   keys.push(key);
+   await e.PHOTOS.put(key,item.body,{httpMetadata:item.httpMetadata});
+  }
+  await e.DB.batch([sql(e,"INSERT INTO wa_demos VALUES(?,?,?,?,?,?)",id,c.phone,c.brand,c.category,prior.n,prior.expires),
+   sql(e,"INSERT INTO wa_demo_options(id,logo,cover,accent) VALUES(?,?,?,?)",id,d.logo,d.cover,c.brief.accent||d.accent||'')]);
+  return card(c,id,'Updated preview for '+c.brand);
+ }catch{
+  if(keys.length)await e.PHOTOS.delete(keys).catch(()=>{});
+  return reply('I couldn’t update the preview. The earlier link is unchanged. Please try again.');
+ }
 }
