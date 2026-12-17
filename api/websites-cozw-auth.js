@@ -352,6 +352,7 @@ export default {
 
     // ── Admin API routes ──────────────────────────────────────────────────────
     try {
+      if (path === "/api/merchant-whatsapp" && ["GET","POST"].includes(method)) return await merchantDashboard(request,env,origin);
       if (path === "/api/billing" || path.startsWith("/api/billing/")) return await billingRoute(request,env,origin,url);
       if (path === "/api/admin/stats" && method === "GET")
         return await adminStats(request, env, origin);
@@ -2959,5 +2960,89 @@ async function runBilling(env){
     const result=await billingWA(env,r.owner_id,'receipt',{id:r.provider_id}).catch(()=>null);
     await db.prepare(`UPDATE billing_events SET status=COALESCE(?2,status),due=unixepoch()+1800
       WHERE event=?1 AND channel='wa' AND status IN ('accepted','sent')`).bind(r.event,result?.status||null).run();
+  }
+}
+
+// Merchant access is independent of billing, customer support and marketing consent.
+const merchantPhone=(env,phone)=>hmac(env.SESSION_SECRET,'merchant-phone:'+phone);
+const merchantEligible=`EXISTS (SELECT 1 FROM sites s JOIN owners o ON o.id=s.owner_id
+ WHERE s.id=merchant_links.site_id AND s.owner_id=merchant_links.owner_id AND o.is_demo=0)`;
+async function merchantDashboard(request,env,origin){
+  function reply(data,status=200){
+    const r=jsonResp(data,status,origin);
+    r.headers.set('Cache-Control','private, no-store');
+    return r;
+  }
+  if(!request.headers.get('Authorization')?.startsWith('Bearer '))return reply({},401);
+  const owner=await resolveOwner(request,env);
+  if(!owner)return reply({},401);
+  if(!env.SESSION_SECRET)return reply({},503);
+  const db=env.DB;
+  const account=await db.prepare('SELECT is_demo FROM owners WHERE id=?1').bind(owner).first();
+  if(!account||account.is_demo)return reply({state:'unavailable'});
+  const body=request.method==='POST'?await readJson(request):{};
+  const action=request.method==='GET'?'status':body?.action;
+  const conflict=()=>reply({error:'Refresh the link status. If this number is already linked, send UNLINK WEBSITE from that phone first.'},409);
+  let token;
+  if(action==='start'){
+    await db.prepare("DELETE FROM merchant_links WHERE expires<=unixepoch() OR NOT "+merchantEligible).run();
+    const raw=String(body.phone||'').trim();
+    const phone=normalizePhone(raw);
+    if(!/^\+?[\d ()-]{8,25}$/.test(raw)||!/^[1-9]\d{7,14}$/.test(phone||'')||
+       (phone.startsWith('263')&&!/^2637\d{8}$/.test(phone))||phone==='263791121374')
+      return reply({error:'Enter your WhatsApp mobile number including the country code.'},400);
+    token=uid(24);
+    const hash=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
+    const inserted=await db.prepare(`INSERT OR IGNORE INTO merchant_links(owner_id,site_id,link_id,phone_hash,ending,token_hash,expires)
+      SELECT owner_id,id,?3,?4,?5,?6,unixepoch()+600 FROM sites WHERE owner_id=?1 AND id=?2
+      ON CONFLICT(owner_id) DO UPDATE SET site_id=excluded.site_id,link_id=excluded.link_id,
+       phone_hash=excluded.phone_hash,ending=excluded.ending,token_hash=excluded.token_hash,
+       verified=NULL,activated=NULL,expires=excluded.expires WHERE merchant_links.expires<=unixepoch()`)
+      .bind(owner,String(body.site||''),uid(),await merchantPhone(env,phone),phone.slice(-4),hash).run();
+    if(!inserted.meta.changes)return conflict();
+  }else if(action==='confirm'){
+    const result=await db.prepare(`UPDATE OR IGNORE merchant_links SET activated=unixepoch(),expires=unixepoch()+2592000
+      WHERE owner_id=?1 AND link_id=?2 AND activated IS NULL AND verified IS NOT NULL
+      AND expires>unixepoch() AND ${merchantEligible}`).bind(owner,String(body.id||'')).run();
+    if(!result.meta.changes)return conflict();
+  }else if(action==='switch'){
+    const result=await db.prepare(`UPDATE merchant_links SET site_id=?3,link_id=?4,activated=unixepoch() WHERE owner_id=?1 AND link_id=?2
+      AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}
+      AND EXISTS(SELECT 1 FROM sites WHERE owner_id=?1 AND id=?3)`)
+      .bind(owner,String(body.id||''),String(body.site||''),uid()).run();
+    if(!result.meta.changes)return conflict();
+  }else if(action==='unlink'){
+    await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
+  }else if(action!=='status')return reply({},400);
+  const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified FROM merchant_links
+    WHERE owner_id=?1 AND expires>unixepoch() AND ${merchantEligible}`).bind(owner).first();
+  if(!row)return reply({state:'off'});
+  return reply({state:row.activated?'linked':row.verified?'confirm':'waiting',...row,token});
+}
+
+// Accessible only through the gateway's named Worker service binding.
+export class MerchantDirectory extends WorkerEntrypoint {
+  async fetch(req){
+    if(req.method!=='POST'||req.url!=='https://merchant.internal/')return new Response(null,{status:404});
+    const {phone,action,proof,ts}=await req.json();
+    const env=this.env,db=env.DB;
+    if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
+    const identity=await merchantPhone(env,phone);
+    const result=(status,extra={})=>Response.json({status,...extra});
+    if(action==='unlink'){
+      await db.prepare("DELETE FROM merchant_links WHERE phone_hash=?1").bind(identity).run();
+      return result('off');
+    }
+    if(action==='prove'&&/^[a-f0-9]{64}$/.test(proof)){
+      const changed=await db.prepare(`UPDATE merchant_links SET token_hash=NULL,verified=unixepoch()
+        WHERE phone_hash=?1 AND token_hash=?2 AND expires>unixepoch() AND verified IS NULL
+        AND activated IS NULL AND ${merchantEligible}`).bind(identity,proof).run();
+      return result(changed.meta.changes?'confirm':'invalid');
+    }
+    if(action!=='status'||!Number.isInteger(ts))return new Response(null,{status:400});
+    const site=await db.prepare(`SELECT s.site_name,s.status,s.plan FROM merchant_links m
+      JOIN sites s ON s.id=m.site_id AND s.owner_id=m.owner_id JOIN owners o ON o.id=m.owner_id
+      WHERE m.phone_hash=?1 AND m.activated<=?2 AND m.expires>unixepoch() AND o.is_demo=0`).bind(identity,ts).first();
+    return site?result('linked',{site}):result('off');
   }
 }

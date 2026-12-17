@@ -60,7 +60,7 @@ const runtime = registerHooks({
   },
 });
 const { default: payments, PaymentReconciler } = await import('../api/websites-cozw-payments.js');
-const {default:auth, CustomerUpdates}=await import('../api/websites-cozw-auth.js');
+const {default:auth, MerchantDirectory, CustomerUpdates}=await import('../api/websites-cozw-auth.js');
 runtime.deregister();
 
 const sqlite = new DatabaseSync(':memory:');
@@ -632,4 +632,39 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     assert.equal(sqlite.prepare("SELECT status FROM sites WHERE id='receipt-test'").get().status,'draft');
     console.log('Paynow payer separation, Express fields, signature and private failure diagnosis passed');
   }finally{globalThis.fetch=previous;}
+}
+{
+  const env={...environment,SESSION_SECRET:'testing'};
+  const call=(body,h=headers)=>auth.fetch(request('/api/merchant-whatsapp',body,h),env);
+  const dir=new MerchantDirectory({},env);
+  const phone='263771234567';
+  const lookup=async(action='status',data={})=>(await dir.fetch(new Request('https://merchant.internal/',{
+    method:'POST',body:JSON.stringify({action,phone,ts:Math.floor(Date.now()/1000),...data})
+  }))).json();
+  const start={action:'start',site:'site',phone:'0771234567'};
+  assert.equal((await call(undefined,{})).status,401);
+  assert.equal((await call({...start,site:'other-site'})).status,409);
+  const {id,token,state}=await (await call(start)).json();
+  assert.equal(state,'waiting');
+  assert.equal((await (await call()).json()).token,undefined);
+  const proof=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  const confirm={action:'confirm',id};
+  assert.equal((await call(confirm)).status,409);
+  assert.equal((await lookup('prove',{proof,phone:'263772345678'})).status,'invalid');
+  assert.equal((await lookup('prove',{proof})).status,'confirm');
+  assert.equal((await lookup('prove',{proof})).status,'invalid');
+  assert.equal((await lookup()).status,'off');
+  assert.equal((await call(confirm,{authorization:'Bearer '+otherToken})).status,409);
+  assert.equal((await (await call(confirm)).json()).state,'linked');
+  assert.equal((await lookup()).status,'linked');
+  assert.equal((await call({action:'switch',id,site:'other-site'})).status,409);
+  sqlite.exec("UPDATE sites SET owner_id='other' WHERE id='site'");
+  assert.equal((await lookup()).status,'off');
+  sqlite.exec("UPDATE sites SET owner_id='owner' WHERE id='site'");
+  await lookup('unlink');
+  assert.equal((await lookup()).status,'off');
+  await call(start);
+  sqlite.exec('UPDATE merchant_links SET expires=0');
+  assert.equal((await (await call()).json()).state,'off');
+  console.log('Merchant identity, isolation, expiry, transfer and revocation passed');
 }

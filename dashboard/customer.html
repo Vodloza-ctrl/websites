@@ -457,6 +457,10 @@
       return;
     }
 
+    var merchant=document.createElement("section");
+    merchant.id="merchant";
+    billing.before(merchant);
+    import("/dashboard/merchant.js").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
     sites = tagDemoSites(sites);
     sub.textContent = sites.length===0 ? "No sites yet" : sites.length+" site"+(sites.length===1?"":"s");
     grid.innerHTML = "";
