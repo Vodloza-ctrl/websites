@@ -154,3 +154,35 @@ export async function switchRoute(e){
   db.prepare("INSERT OR REPLACE INTO control VALUES('candidate_probe','pending')")]);
  await candidateProbe(e);
 }
+
+// Operator-requested template review. Only one submission, read back before use.
+const updateName='websites_service_update_v1';
+const dashboard='https://www.websites.co.zw/dashboard/customer.html';
+const templateText='Websites Zimbabwe update for {{1}}: {{2}}\nView your website, payment history and receipts at '+dashboard+'\nReply STOP to turn off these updates.';
+export async function updateTemplate(e,submit=false){
+ const list=await meta(e,e.WABA_ID+'/message_templates?name='+updateName+'&fields=name,status,category,language,components&limit=25');
+ if(list.error)return {status:'lookup_error',code:list.error,sub:list.sub};
+ const item=list.data?.find(t=>t.name===updateName&&t.language==='en_US');
+ if(item){
+  const ok=item.category==='UTILITY'&&item.components?.find(c=>c.type==='BODY')?.text===templateText;
+  return {status:ok?item.status:'mismatch',category:item.category};
+ }
+ if(!submit)return {status:'missing'};
+ const result=await meta(e,e.WABA_ID+'/message_templates',{name:updateName,language:'en_US',category:'UTILITY',
+  components:[{type:'BODY',text:templateText,example:{body_text:[['Bloom Studio','We received US$30.00 for your annual website subscription. Your site is live.']]}}]});
+ return result.error?{status:'submit_error',code:result.error,sub:result.sub}:{status:result.status||'PENDING'};
+}
+export async function sendUpdate(e,phone,title,detail,inWindow){
+ const payload={messaging_product:'whatsapp',to:phone};
+ if(inWindow){
+  payload.type='text';
+  payload.text={preview_url:false,body:templateText.replace('{{1}}',()=>title).replace('{{2}}',()=>detail)};
+ }else{
+  const state=await updateTemplate(e);
+  if(state.status!=='APPROVED')return {status:'template_wait'};
+  payload.type='template';
+  payload.template={name:updateName,language:{code:'en_US'},components:[{type:'body',parameters:[title,detail].map(text=>({type:'text',text}))}]};
+ }
+ const sent=await meta(e,e.PHONE_ID+'/messages',payload);
+ return sent.messages?.[0]?.id?{status:'accepted',id:sent.messages[0].id}:{status:'review',code:sent.error};
+}

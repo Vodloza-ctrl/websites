@@ -1,6 +1,6 @@
-import {origin,path,probe,candidateProbe,switchRoute} from './meta.mjs';
+import {origin,path,updateTemplate,probe,candidateProbe,switchRoute} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
-import {sql,recover} from './store.mjs';
+import {sql,recover,billing} from './store.mjs';
 import {staff,inbox} from './staff.mjs';
 import {serveDemo,transfer} from './gallery.mjs';
 import {respond} from './sales.mjs';
@@ -17,6 +17,13 @@ async function routed(e){
 async function check(e){
  await Promise.all([probe(e),candidateProbe(e)]);
  await switchRoute(e);
+ const task=await sql(e,"UPDATE control SET value='running' WHERE key='billing_template' AND value IN ('submit','lookup') RETURNING key").first();
+ if(task){
+  const active=await routed(e);
+  const allow=await sql(e,"DELETE FROM control WHERE key='billing_submit_once' AND value='yes' RETURNING key").first();
+  const result=active.PHONE_ID?await updateTemplate(active,!!allow).catch(()=>({status:'unconfirmed'})):{status:'offline'};
+  await sql(e,"UPDATE control SET value=? WHERE key='billing_template'",JSON.stringify(result)).run();
+ }
  const test=await sql(e,"UPDATE control SET value='running' WHERE key='test' AND value='pending' RETURNING key").first();
  if(test){
   const results=[];
@@ -31,6 +38,7 @@ async function check(e){
 export default {
  async fetch(req,e,ctx){
   const url=new URL(req.url);
+  if(url.href==='https://transfer.internal/billing'&&req.method==='POST')return billing(req,await routed(e));
   if(url.href==='https://transfer.internal/draft'&&req.method==='POST')return transfer(req,e);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);
   if(url.pathname.startsWith(path+'/demo/'))return serveDemo(e,req,url,ctx);

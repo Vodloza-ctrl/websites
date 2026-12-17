@@ -152,6 +152,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   if(req.method==='GET'){
    assert.equal(req.headers.get('Authorization'),'Bearer target');
    const id=u.pathname.split('/').at(-1);
+   if(u.pathname.endsWith('/message_templates'))return Response.json({data:[]});
    if(u.hostname==='graph.facebook.com'){
     lookups++;
     assert.equal(u.searchParams.get('phone_number_id'),pid);
@@ -418,6 +419,24 @@ try{
  await step('DELETE PHOTOS',57);assert.equal((await transfer(secretKey)).status,404);
  console.log('Transfers require original sender, isolate media, exclude secrets from transcripts and respect revocation');
  assert.equal((await open()).state,'bot');
+ const account='d'.repeat(64),subscriber='15550000998';
+ const billing=async(action,extra={})=>(await mf.dispatchFetch('https://transfer.internal/billing',{method:'POST',body:JSON.stringify({account,action,...extra})})).json();
+ const count=sent.length;
+ assert.equal((await billing('status')).status,'off');
+ const {token}=await billing('link');
+ assert.match(token,/^[a-f0-9]{32}$/);
+ await post([msg('WEBSITE UPDATES '+token,randomUUID(),subscriber)]);await wait(count+1);
+ assert.equal((await billing('status')).ending,'0998');
+ assert.equal(await db.prepare("SELECT 1 FROM turns WHERE input LIKE ?").bind('%'+token+'%').first(),null);
+ const notice={title:'Example',detail:'Payment received',created:now+300};
+ assert.equal((await billing('send',{...notice,created:now-900})).status,'off');
+ assert.equal((await billing('send',notice)).status,'accepted');
+ assert.equal(sent.at(-1).to,subscriber);
+ await db.prepare("UPDATE chats SET last_in=unixepoch()-90000 WHERE phone=?").bind(subscriber).run();
+ assert.equal((await billing('send',notice)).status,'template_wait');
+ await post([msg('STOP',randomUUID(),subscriber)]);await sleep(350);
+ assert.equal((await billing('status')).status,'off');
+ console.log('Verified WhatsApp account links, consent cutoff, 24-hour gate and STOP passed');
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
  assert.equal(await post([msg('private')]),503);

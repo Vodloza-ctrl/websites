@@ -1,3 +1,4 @@
+import {sendUpdate} from './meta.mjs';
 import {redact,saveBrief} from './sales.mjs';
 import {mediaRow,prepare,deliver} from './gallery.mjs';
 export const sql=(env,q,...p)=>env.DB.prepare(q).bind(...p);
@@ -21,9 +22,11 @@ export async function ingest(e,ctx,data){
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
    const body=m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
    const kind=body?'text':m.type==='image'?'image':'media';
-   const input=body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
+   const link=String(body||'').trim().match(/^WEBSITE UPDATES ([a-f0-9]{32})$/i);
+   if(link && await sql(e,'SELECT 1 FROM turns WHERE mid=?',m.id).first())continue;
+   const input=link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
-   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,kind));
+   writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,link?"account":kind));
    const attach=mediaRow(e,m);
    if(attach)writes.push(attach);
    writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
@@ -50,10 +53,13 @@ export async function drain(e,phone){
    const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept') ORDER BY seq DESC LIMIT 4",phone).all();
    let response;
    if(m.source==='staff')response={output:chat.state==='human'?m.output:'',model:'staff'};
+   else if(m.kind==='account')response={model:'account',output:chat.state==='stopped'?'':m.input==='[linked updates]'?
+    'Website payment and domain updates are on. Reply STOP to unsubscribe.':'Link expired. Open your customer dashboard for a fresh link.'};
    else {
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
     response=limited.n>15 && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
+   if(chat.state==='stopped')await sql(e,"DELETE FROM control WHERE key LIKE 'billing:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phone') END=?",phone).run();
    const {output,model}=response;
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
@@ -104,4 +110,44 @@ export async function recover(e,cleanup){
  const rows=await sql(e,"SELECT DISTINCT phone FROM turns WHERE status='queued' LIMIT 10").all();
  for(const {phone} of rows.results)await drain(e,phone);
  if(await sql(e,"SELECT 1 FROM turns WHERE status IN ('queued','sending') LIMIT 1").first())await schedule(e,true);
+}
+
+// Account keys are opaque HMACs. A link never contains the owner's email or phone.
+async function acceptUpdates(e,phone,token){
+ const row=await sql(e,"DELETE FROM control WHERE key=? RETURNING value",'billing-link:'+token).first();
+ if(!row)return false;
+ const {account,expires}=JSON.parse(row.value);
+ if(expires<=time())return false;
+ if((await sql(e,'SELECT state FROM chats WHERE phone=?',phone).first())?.state==='stopped')return false;
+ await sql(e,'INSERT OR REPLACE INTO control VALUES(?,?)','billing:'+account,JSON.stringify({phone,since:time()})).run();
+ return true;
+}
+export async function billing(req,e){
+ if(await mode(e)!=='inbound')return Response.json({status:'offline'}, {status:503});
+ const {account,action,title,detail,created,id}=await req.json();
+ if(!/^[a-f0-9]{64}$/.test(account))return new Response('',{status:400});
+ const key='billing:'+account;
+ if(action==='link'||action==='disable'){
+  await sql(e,"DELETE FROM control WHERE key LIKE 'billing-link:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.account')=? OR json_extract(value,'$.expires')<=unixepoch() END",account).run();
+  if(action==='disable'){
+   await sql(e,'DELETE FROM control WHERE key=?',key).run();
+   return Response.json({status:'off'});
+  }
+  const token=crypto.randomUUID().replaceAll('-','');
+  await sql(e,'INSERT INTO control VALUES(?,?)','billing-link:'+token,JSON.stringify({account,expires:time()+600})).run();
+  return Response.json({token});
+ }
+ if(action==='receipt'&&/^wamid\.[\w+/=-]+$/.test(id)){
+  const r=await sql(e,'SELECT status FROM receipts WHERE graph_id=?',id).first();
+  return Response.json({status:r?.status||'accepted'});
+ }
+ const row=await sql(e,'SELECT value FROM control WHERE key=?',key).first();
+ if(!row)return Response.json({status:'off'});
+ const {phone,since}=JSON.parse(row.value);
+ const chat=await sql(e,'SELECT state,last_in FROM chats WHERE phone=?',phone).first();
+ if(chat?.state==='stopped')return Response.json({status:'off'});
+ if(action==='status')return Response.json({status:'linked',ending:phone.slice(-4)});
+ if(action!=='send'||!title||!detail||!Number.isInteger(created)||created<since)return Response.json({status:'off'});
+ if(chat?.state==='human')return Response.json({status:'paused'});
+ return Response.json(await sendUpdate(e,phone,title,detail,chat?.last_in>time()-85500));
 }
