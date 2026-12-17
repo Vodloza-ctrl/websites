@@ -204,8 +204,8 @@ async function merchantRequest(e,phone,m,state){
   }
   const result=await merchantCall(e,{phone,ts:m.ts,action,proof:action==='prove'?key:undefined});
   if(action==='unlink')return reply('WhatsApp site access is off. Your website and billing settings are unchanged.');
-  if(result.status==='confirm')return reply('Phone verified. Return to your signed-in dashboard to confirm the website. Only confirm if you started this request.\n'+dashboard);
-  if(result.status==='invalid')return reply('This code is invalid, expired or already used. Check your dashboard.\n'+dashboard);
+  if(result.status==='confirm')return reply('Phone verified. Return to your dashboard now and tap Confirm link before the timer ends. Only confirm if you started this request.\n'+dashboard);
+  if(result.status==='invalid')return reply('This code didn’t work. Return to your dashboard. If you see Confirm link, tap it. Otherwise tap Generate new code and send the new message from the number you entered within 10 minutes.\n'+dashboard);
   if(result.status!=='linked')return reply('To check your site, link this number from the owner dashboard.\n'+dashboard);
   const {site_name,status,plan}=result.site;
   const name=String(site_name||'Your website').replace(/[\x00-\x1f]/g,' ').slice(0,80);
