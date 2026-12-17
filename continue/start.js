@@ -5,6 +5,7 @@ history.replaceState(null,'',location.pathname);
 let token='',busy=false;
 const step=name=>{for(const f of document.forms)f.hidden=f.id!==name};
 const errors={
+ recheck:'Your .com choice could not be verified. Return to WhatsApp and check another name.',
  expired:'This private link is no longer valid. Send GO LIVE in your original WhatsApp chat for a fresh link.',
  claimed:'This draft is saved to another account. Sign in with the original email.',
  needs_review:'We couldn’t match a unique private design to your number. Lenni can help you keep the right one.',
@@ -25,11 +26,19 @@ async function load(confirm=false){
  const r=await api('api/whatsapp-draft',{secret,confirm,contact:el('contact').checked,plan:el('plan').value});
  if(r.id){
   localStorage.setItem('wcz_token',token);
+  if(r.checkout){location.replace('/checkout/?site='+encodeURIComponent(r.id)+'&plan='+r.checkout);return}
   location.replace('/editor/?site='+encodeURIComponent(r.id));
   return;
  }
  el('title').textContent=r.brand;
  el('details').textContent=[r.template.replaceAll('-',' '),r.city,r.offer,r.hours,r.images?r.images+' images'+(r.hasLogo?' including your logo':''):'',r.accent].filter(Boolean).join('\n');
+ if(r.direct){
+  el('plan').value=r.direct.tld;
+  el('plan').parentElement.hidden=true;
+  el('details').textContent+='\n'+r.direct.names.join(', ')+'\nReview the current price before authorising payment. Your domain is subject to verification.';
+  el('review').querySelector('button').textContent='Approve design and continue to payment';
+  document.querySelector('footer').textContent='This saves your design without starting a trial. Your domain isn’t reserved yet.';
+ }
  step('review');
 }
 function submit(name,fn){

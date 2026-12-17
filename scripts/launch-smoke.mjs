@@ -14,7 +14,7 @@ import renewal from '../api/websites-cozw-renewal-cron.js';
 // The public sales links go to the verified Websites Zimbabwe assistant.
 // Merchant numbers stay independent. Lenni's line is available on handoff.
 const salesWhatsApp = '263791121374';
-for (const [path, count] of [['index.html', 2], ['marketing/index.html', 2], ['editor/index.html', 1]]) {
+for (const [path, count] of [['index.html', 4], ['marketing/index.html', 2], ['editor/index.html', 1]]) {
   const html = await readFile(new URL('../' + path, import.meta.url), 'utf8');
   const number = html.match(/\bconst\s+WHATSAPP_NUMBER\s*=\s*['"](\d+)['"]/)?.[1];
   const links = [...html.matchAll(/https:\/\/wa\.me\/(\d+|\$\{WHATSAPP_NUMBER\})\?text=/g)];
@@ -469,6 +469,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   let ssl=false,quote='11.17';
   globalThis.fetch=async(input,opts)=>{
     const url=new URL(input);
+    if(url.hostname==='cloudflare-dns.com')return Response.json({Status:3});
     if(url.hostname==='www.paynow.co.zw')return previous(input,opts);
     if(url.pathname==='/.well-known/websites-connection')
       return ssl?render.fetch(new Request(input),env):new Response('waiting',{status:503});
@@ -536,6 +537,54 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     for(let i=0;i<8;i++)sqlite.prepare("INSERT INTO domain_jobs(wish_id,site_id,payment_ref,hostname,tld,state,attempt_at,cost_cents) VALUES(?,?,'mock','mock.com','.com','active',unixepoch(),1200)").run('wish'+i,'mock'+i);
     await purchase('dailycap');await maintenance.reconcile();
     assert.equal(state('dailycap').state,'review');assert.equal(calls.length,2);
+    sqlite.exec("DELETE FROM domain_jobs WHERE payment_ref='mock'");
+    const directory=new MerchantDirectory({},{...env,SESSION_SECRET:'fixture'});
+    const sales=async body=>(await directory.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify(body)}))).json();
+    const lookup=tld=>sales({action:'domain-search',phone:'15550000000',ts:Math.floor(Date.now()/1000),query:'fixture',tld});
+    assert.equal((await lookup('co.zw')).likely_taken,false);
+    assert.equal((await lookup('com')).suggestions[0].available,true);
+    assert.equal((await auth.fetch(request('/api/domain/search',{query:'fixture',tld:'com'},{}),env)).status,401);
+    // Exercise the real authenticated claim, quote, Paynow signature check, activation and queue.
+    for(const [tld,tier,total,names] of [['.co.zw','starter',25,['exampleone.co.zw','exampletwo.co.zw','examplethree.co.zw']],['.com','pro',45,['verifiedpromo.com']],['own','starter',25,['old.example.net']]]){
+      const manifest={id:({'.com':'a','.co.zw':'b','own':'c'})[tld].repeat(32),phone:'15550000000',brand:'Studio',template:'beauty-salon',n:1,logo:0,
+        direct:{names,tld,source:'974',price:1}};
+      env.WA_TRANSFER={fetch:async(_,o)=>JSON.parse(o.body).index===undefined?Response.json(manifest):new Response('png',{headers:{'content-type':'image/png'}})};
+      env.TRIAL_FILES={put:async()=>{}};
+      const claim=token=>auth.fetch(request('/api/whatsapp-draft',{secret:'a'.repeat(32),confirm:true},{origin:'https://www.websites.co.zw',authorization:'Bearer '+token}),env);
+      const {id,checkout}=await (await claim(ownerToken)).json();
+      assert.equal(checkout,tier);
+      assert.equal((await claim(otherToken)).status,409);
+      assert.equal((await (await claim(ownerToken)).json()).id,id);
+      const input={plan:tier,currency:'USD',phone:'0772000000',email:'owner@example.test',confirmed_com:tier==='pro'?names[0]:null,expected_total:total};
+      assert.equal((await local(id,'publish',{...input,expected_total:1})).status,409);
+      assert.equal((await local(id,'publish',{...input,plan:tier==='pro'?'starter':'pro',expected_total:total===25?45:25})).status,409);
+      sqlite.exec("UPDATE direct_offer SET closes=unixepoch()-1");
+      assert.equal((await local(id,'publish',input)).status,409);
+      sqlite.exec("UPDATE direct_offer SET closes=unixepoch()+600");
+      const {reference}=await (await local(id,'publish',input)).json();
+      const tx=provider.get(reference);
+      assert.equal(+tx.amount,total);
+      assert.equal(state(id,tld),undefined);
+      sqlite.exec("UPDATE direct_offer SET closes=unixepoch()-1");
+      tx.status='Paid';tx.amount='1.00';
+      const poll=()=>pay('/pay/status?ref='+reference,undefined,headers);
+      await poll();
+      assert.equal(state(id,tld),undefined);
+      tx.amount=total+'.00';
+      await poll();await poll();
+      assert.equal(state(id,tld).state,tld==='own'?'ownership':tier==='pro'?'approved':'manual');
+      assert.equal(state(id,tld).hostname,names[0]);
+      assert.equal((await sales({action:'sales-stages',ids:[manifest.id]}))[manifest.id],'verified purchase');
+      const site=sqlite.prepare('SELECT status,plan,expires_at-published_at term FROM sites WHERE id=?').get(id);
+      assert.equal(site.status,'published');assert.equal(site.plan,tier);assert.equal(site.term,365*86400);
+      sqlite.exec("UPDATE direct_offer SET closes=unixepoch()+600");
+      assert.equal((await local(id,'renew',input)).status,409);
+    }
+    await maintenance.reconcile();await maintenance.reconcile();
+    assert.equal(calls.filter(c=>c.domain_name==='verifiedpromo.com').length,1);
+    assert.equal(calls.at(-1).auto_renew,false);
+    console.log('Christmas $25/$45, wrong amount, plan substitution, expiry, late confirmation, ownership, domain jobs and renewals passed');
+
     console.log('Paid orders, domain confirmations, registrar limits, single attempt, local ownership, TLS, aliases and primary switching passed');
   }finally{globalThis.fetch=previous;}
 }
@@ -872,4 +921,20 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   sqlite.exec('UPDATE merchant_links SET expires=0');
   assert.equal((await (await call()).json()).state,'off');
   console.log('Merchant identity, isolation, expiry, transfer and revocation passed');
+}
+
+{
+  const {default:outreach}=await import('../api/websitesoutreachadmin.js');
+  const staff={ADMIN_SECRET:'test',WA_STUDIO:{async fetch(url,opts){
+    assert.equal(url,'https://studio.internal/create');
+    assert.equal(opts.body.get('phone'),'263772000000');
+    return Response.json({ok:true});
+  }}};
+  const page=await(await outreach.fetch(new Request('https://example.test/'),staff)).text();
+  new Script(page.split('<script>').at(-1).split('</script>')[0]);
+  const data=new FormData();data.set('phone','0772000000');
+  const upload=key=>outreach.fetch(new Request('https://example.test/api/private-demo',{method:'POST',body:data,headers:{Authorization:'Bearer '+key}}),staff);
+  assert.equal((await upload('wrong')).status,401);
+  assert.equal((await upload('test')).status,200);
+  console.log('Outreach authentication and private studio service passed');
 }

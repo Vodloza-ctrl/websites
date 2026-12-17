@@ -344,6 +344,10 @@ export default {
       return respond(await handleRequestOtp(request, env), 200, origin);
     if (path === "/auth/verify-otp" && method === "POST")
       return respond(await handleVerifyOtp(request, env), 200, origin);
+    if(path==='/api/direct-offer'&&method==='GET'){
+      const offer=await env.DB.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
+      const r=jsonResp(offer,200,origin);r.headers.set('Cache-Control','no-store');return r;
+    }
     if (path === "/api/whatsapp-draft" && method === "POST") return importWhatsApp(request,env,origin);
     if (path === "/auth/me"  && method === "GET")
       return respond(await handleMe(request, env), 200, origin);
@@ -692,9 +696,15 @@ async function importWhatsApp(request,env,origin) {
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('whatsapp-draft-v1:'+source));
   const id='site_'+Array.from(new Uint8Array(bytes).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');
   const lookup=()=>env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(id).first();
-  const result=row=>row?.owner_id===ownerId?jsonResp({id},200,origin):fail('claimed',409);
+  const direct=d.direct;
+  const result=async row=>{
+    if(row?.owner_id!==ownerId)return fail('claimed',409);
+    const order=await env.DB.prepare('SELECT tier,hostname FROM direct_quote WHERE site_id=?1').bind(id).first();
+    if(direct&&(!order||order.hostname!==direct.names[0]))return fail('needs_review',409);
+    return jsonResp({id,checkout:order?.tier},200,origin);
+  };
   const prev=await lookup();if(prev)return result(prev);
-  if(confirm!==true)return jsonResp({brand:d.brand,template,images:d.n||0,city:d.city,offer:d.items?.length?d.items.map(i=>i.name+(i.price?" $"+i.price:"")).join(", "):d.offer,hours:d.hours,accent:d.accent,hasLogo:d.logo>=0},200,origin);
+  if(confirm!==true)return jsonResp({direct,brand:d.brand,template,images:d.n||0,city:d.city,offer:d.items?.length?d.items.map(i=>i.name+(i.price?" $"+i.price:"")).join(", "):d.offer,hours:d.hours,accent:d.accent,hasLogo:d.logo>=0},200,origin);
   const theme=raw.theme||{palette:paletteFor(template),font_pair:fontFor(template)};
   const c=raw.content||{};
   if(!d.concept){
@@ -715,6 +725,22 @@ async function importWhatsApp(request,env,origin) {
   }
   if(contact===true)c.contact={...c.contact,whatsapp:d.phone};
   if(['.com','.co.zw'].includes(plan))c.domain_preference=plan;
+  const orders=[];
+  if(direct){
+    const {names,tld}=direct;
+    if(!d.id||!['own','.co.zw','.com'].includes(tld)||!Array.isArray(names)||!names.length||names.length>(tld==='.co.zw'?3:1)||
+      names.some(n=>n.length>253||!/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(n)||
+        (tld==='own'?/(^|\.)websites\.co\.zw$/.test(n):!n.endsWith(tld)||n.slice(0,-tld.length).includes('.'))))return fail('invalid',400);
+    if(tld==='.com'&&!(await checkDomainAvailability(names[0],env)).available)return fail('recheck',409);
+    if(!(await env.DB.prepare("SELECT 1 FROM owners WHERE id=?1 AND is_demo=0").bind(ownerId).first()))return fail('needs_review',409);
+    const wish=uid(16),tier=tld==='.com'?'pro':'starter';
+    const choices=names.map(n=>tld==='own'?n:n.slice(0,-tld.length));
+    c.domain_preference=tld;
+    orders.push(env.DB.prepare(`INSERT INTO domain_wishes(id,site_id,owner_id,plan,tld,choice_1,choice_2,choice_3)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE changes()=1`).bind(wish,id,ownerId,tier,tld,choices[0],choices[1]||null,choices[2]||null),
+      env.DB.prepare(`INSERT INTO direct_claim(site_id,owner_id,wish_id,tier,hostname,source)
+      SELECT ?1,?2,?3,?4,?5,?6 WHERE changes()=1`).bind(id,ownerId,wish,tier,names[0],direct.source||null));
+  }
   const files=[];
   try{
     for(let i=0;i<(d.n||0);i++){
@@ -737,10 +763,10 @@ async function importWhatsApp(request,env,origin) {
     // Each insert depends on the one before it in the same atomic D1 batch.
     // A concurrent retry that loses the site insert cannot add products.
     const products=d.concept?[]:(c._brief.catalogue||[]);
-    const [saved]=await env.DB.batch([insert,...products.map((item,i)=>env.DB.prepare(
+    const [saved]=await env.DB.batch([insert,...orders,...products.map((item,i)=>env.DB.prepare(
       "INSERT INTO products(id,site_id,name,base_price,stock,status,position) SELECT ?1,?2,?3,?4,0,'draft',?5 WHERE changes()=1"
     ).bind('prod_'+uid(10),id,item.name,Number(item.price)||0,i))]);
-    if(saved.meta.changes)return jsonResp({id},200,origin);
+    if(saved.meta.changes)return result({owner_id:ownerId});
   }catch{
     // An uncertain write must not remove files referenced by a committed draft.
     const committed=await env.DB.prepare('SELECT owner_id,content FROM sites WHERE id=?1').bind(id).first();
@@ -797,7 +823,8 @@ async function getSite(request, env, origin, id) {
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   const choices=await env.DB.prepare(`SELECT choice_1,tld FROM domain_wishes WHERE site_id=?1 AND owner_id=?2
     AND status IN ('pending','pending_auto') ORDER BY updated_at DESC`).bind(id,ownerId).all();
-  return jsonResp({ site,domain_choices:choices.results,pending_payment:await pendingWebsitePayment(env,id) }, 200, origin);
+  const direct=await env.DB.prepare("SELECT tier,promo,closes FROM direct_quote WHERE site_id=?1").bind(id).first();
+  return jsonResp({ site,direct,domain_choices:choices.results,pending_payment:await pendingWebsitePayment(env,id) }, 200, origin);
 }
 
 async function saveSite(request, env, origin, id) {
@@ -1207,7 +1234,7 @@ async function checkDomainAvailability(domain, env) {
     }
     const result = (data.result?.domains || [])[0];
     return {
-      available: standardCom(result),
+      available: result?.name===domain && standardCom(result),
       reason: result?.registrable ? null : (result?.reason || null),
     };
   } catch (e) {
@@ -1224,6 +1251,9 @@ async function domainSearch(request, env, origin) {
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
 
   const body = await readJson(request);
+  return searchNames(body,env,origin);
+}
+async function searchNames(body,env,origin){
   const query = body.query?.toLowerCase().trim();
   const tld = body.tld || 'com';
 
@@ -1261,6 +1291,7 @@ async function domainSearch(request, env, origin) {
       }
 
       const checkResult = (data.result?.domains || [])[0];
+      if(!checkResult||checkResult.name!==domainName)return jsonResp({error:'unknown'},502,origin);
       const exactAvailable = standardCom(checkResult);
 
       const suggestions = [];
@@ -1312,6 +1343,7 @@ async function domainSearch(request, env, origin) {
         { headers: { 'Accept': 'application/dns-json' } }
       );
       const dnsData = await dnsResp.json();
+      if(!dnsResp.ok||![0,3].includes(dnsData.Status))throw Error('unknown');
       const hasRecords = Array.isArray(dnsData.Answer) && dnsData.Answer.length > 0;
 
       return jsonResp({
@@ -2792,9 +2824,11 @@ function applyCors(h, origin) {
 
 // Customer communications run independently of payment settlement.
 const customerKinds="p.kind IN ('site_plan','addon','store_payments_subscription') AND p.purpose IN ('publish','renewal','addon_purchase','store_payments_subscription')";
-const billingFields=`p.reference,p.amount,p.currency,p.status,p.created_at,p.confirmed_at,p.purpose,p.addon_type,s.site_name,
+const billingFields=`p.checkout_group,p.reference,p.amount,p.currency,p.status,p.created_at,p.confirmed_at,p.purpose,p.addon_type,s.site_name,
  EXISTS(SELECT 1 FROM domain_wishes w WHERE w.site_id=s.id AND w.status='closed_test' AND w.updated_at>=p.created_at) AS test`;
 function serviceName(p){
+  if(p.checkout_group==='christmas26:pro')return 'Christmas .com year one (renews at USD 50)';
+  if(p.checkout_group==='christmas26:starter')return 'Christmas year one (renews at USD 30)';
   return ({publish:'Annual website plan',renewal:'Website renewal',addon_purchase:'Add-on - '+String(p.addon_type||'website').replaceAll('_',' '),store_payments_subscription:'Store payments subscription'})[p.purpose];
 }
 function charge(p){return p.currency+' '+Number(p.amount).toFixed(2);}
@@ -2895,7 +2929,7 @@ async function collectBilling(env){
       created=row.confirmed_at;
       invoice=row;
       detail='Payment received: '+charge(row)+' for '+serviceName(row)+'. Reference '+row.reference+'.';
-      if(row.site_status==='published'&&row.purpose==='publish')detail+=' Your website is live'+address+'.';
+      if(row.site_status==='published'&&row.purpose==='publish')detail+=' Your website is live'+address+'. Link WhatsApp securely to edit products, text, photos and branding at https://www.websites.co.zw/dashboard/customer#merchant';
       if(row.site_status==='published'&&row.purpose==='renewal')detail+=' Your website has been renewed.';
     }else if(row.wish_id){
       event='domain:'+row.wish_id+':'+row.state;
@@ -3063,8 +3097,29 @@ export class MerchantDirectory extends WorkerEntrypoint {
     const data=form?JSON.parse(form.get('data')):await req.json();
     const {phone,action,proof,ts}=data;
     const env=this.env,db=env.DB;
+    if(action==='sales-stages'&&env.SESSION_SECRET&&Array.isArray(data.ids)&&data.ids.length<=150&&data.ids.every(i=>/^[0-9a-f]{32}$/.test(i))){
+      const rows=await Promise.all(data.ids.map(async id=>{
+        const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('whatsapp-draft-v1:'+id));
+        return {id,site:'site_'+Array.from(new Uint8Array(hash).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('')};
+      }));
+      const stages=await db.prepare(`SELECT json_extract(j.value,'$.id') demo,
+        CASE WHEN EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.purpose='publish' AND p.status='paid') THEN 'verified purchase'
+          WHEN EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.status='pending') THEN 'awaiting payment'
+          WHEN c.created<unixepoch()-3600 THEN 'checkout incomplete' ELSE 'claimed' END stage
+        FROM json_each(?1) j JOIN direct_claim c ON c.site_id=json_extract(j.value,'$.site')`).bind(JSON.stringify(rows)).all();
+      return Response.json(Object.fromEntries(stages.results.map(r=>[r.demo,r.stage])));
+    }
     if(!env.SESSION_SECRET||!/^[1-9]\d{7,14}$/.test(phone))return new Response(null,{status:400});
     const identity=await merchantPhone(env,phone);
+    // Only reachable through MerchantDirectory on the gateway's private service binding.
+    if(action==='domain-search'&&Number.isInteger(ts)&&Math.abs(nowSec()-ts)<900){
+      const config=await db.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
+      if(!data.query)return Response.json(config);
+      if(!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(data.query)||!['co.zw','com'].includes(data.tld))return Response.json({error:'invalid'});
+      const r=await searchNames({query:data.query,tld:data.tld},env,'https://www.websites.co.zw');
+      if(!r.ok)return Response.json({error:'unknown'});
+      return Response.json({...config,...await r.json()});
+    }
     if(action==='editing'&&Number.isInteger(ts)){
       const row=await db.prepare(`SELECT m.link_id link,substr(s.site_name,1,70) title,
         EXISTS(SELECT 1 FROM merchant_images g WHERE g.link_id=m.link_id AND g.enabled<=?2) images,

@@ -271,9 +271,20 @@ footer{padding:56px 0 40px}
 
 <section class="hero" id="start">
   <div class="wrap">
-    <span class="eyebrow"><span class="pulse"></span>Live in seconds — not a mockup</span>
-    <h1>websites.co.zw — Get your business online <span class="g">today.</span></h1>
-    <p class="lead">websites.co.zw is a website builder and hosting platform for Zimbabwean businesses, operated by Yasibo Media (PBC). Create, edit, publish and manage a business website without coding. Preview without signing in. Try it free for 14 days, then pay US$30/year including a .co.zw domain.</p>
+    <span class="eyebrow"><span class="pulse"></span>Websites Zimbabwe</span>
+    <h1>If you can use WhatsApp, <span class="g">you can own a website.</span></h1>
+    <p class="lead">Tell us about your business. Send your logo and photos, see your personalised demo and choose a domain, all in WhatsApp.</p>
+    <p id="offerLine" style="margin:12px auto 18px;max-width:52ch">US$30 a year including .co.zw. Choose .com for US$50 a year.</p>
+    <a id="salesChat" class="btn btn-primary" href="https://wa.me/263791121374?text=Help%20me%20create%20my%20website">Start on WhatsApp</a>
+    <a class="btn" href="#builder">Build it myself</a>
+    <script>
+    fetch('https://app.websites.co.zw/api/direct-offer',{cache:'no-store'}).then(r=>r.json()).then(o=>{
+      if(!o?.promo)return;
+      const date=new Date(o.closes*1000-1000).toLocaleString('en-GB',{timeZone:'Africa/Harare',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'});
+      document.getElementById('offerLine').textContent='Christmas offer · Activate directly by '+date+' Zimbabwe time for US$25 with .co.zw or US$45 with .com. Renew at US$30 or US$50 a year. Offer ends if you publish a free trial.';
+      document.getElementById('salesChat').href='https://wa.me/263791121374?text=Christmas%20website%20offer';
+    }).catch(()=>{});
+    </script>
     <p style="margin:12px auto 20px;text-align:center;max-width:75ch;color:var(--ink2);font-size:.95rem">Google sign-in is optional and is used only to identify you, securely access your account and link your existing websites. <a href="https://www.websites.co.zw/privacy/">Privacy Policy</a> · <a href="/terms/">Terms of Service</a> · <a href="#about-platform">About websites.co.zw</a></p>
 
     <div class="builder" id="builder">

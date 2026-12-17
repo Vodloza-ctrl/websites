@@ -312,6 +312,7 @@ var USD_PRICE = { starter: 30, pro: 50 };
 var PAYMENTS_PUBLIC_BASE = "https://api.websites.co.zw";
 var pricingData = { usd: USD_PRICE, zig: null };
 var currency = "USD"; // toggled by the Pay-with buttons once ZiG is available
+var direct = null;
 var site      = null;
 // Prefilled from /auth/me when available — sign-in is phone/WhatsApp-based
 // so email in particular is often missing on first checkout; both stay
@@ -364,6 +365,11 @@ async function fetchKnownContact() {
     return showError("Site not found. <a href='" + DASH + "'>Go to dashboard →</a>");
 
   site = r.data.site;
+  direct=purpose==='publish' && r.data.direct;
+  if(direct){
+    planParam=direct.tier;
+    if(direct.promo){USD_PRICE={starter:25,pro:45};pricingData.zig=null;}
+  }
   if(purpose==="publish") (r.data.domain_choices||[]).forEach(function(w){
     if(w.tld===".com") comName=w.choice_1+".com";
     if(w.tld===".co.zw") localName=w.choice_1+".co.zw";
@@ -389,6 +395,18 @@ async function fetchKnownContact() {
 })();
 
 // ── Render checkout form ──────────────────────────────────────────────────
+async function enableUpdates(){
+  var b=document.getElementById('updates');
+  b.disabled=true;
+  try{
+    var r=await apiFetch(API_DASH+'/billing/whatsapp',{method:'POST',body:JSON.stringify({action:'link'})});
+    if(!r.ok||!/^[a-f0-9]{32}$/.test(r.data.token))throw Error();
+    var a=document.createElement('a');
+    a.href='https://wa.me/263791121374?text=WEBSITE%20UPDATES%20'+r.data.token;
+    a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open WhatsApp and press Send, then return here';
+    b.replaceWith(a);a.click();
+  }catch(e){b.disabled=false;b.textContent='Try linking updates again';}
+}
 function renderCheckout() {
   var plan       = planParam;
   var planLabel  = plan === "pro" ? "Website with .com upgrade" : "Website";
@@ -397,14 +415,14 @@ function renderCheckout() {
   var zigAvailable = zigAmount != null;
   var displayAmount = currency === "ZIG" && zigAvailable ? zigAmount : usdAmount;
   var displayUnit   = currency === "ZIG" && zigAvailable ? "ZiG" : "USD";
-  var isFirstTimePublish = (site.status === "draft" || site.status === "pending_payment") && site.plan !== "trial";
+  var isFirstTimePublish = !direct && (site.status === "draft" || site.status === "pending_payment") && site.plan !== "trial";
   var siteUrl    = site.draft_subdomain
     ? site.draft_subdomain + ".websites.co.zw"
     : site.id + ".websites.co.zw";
 
-  var purposeLabel = purpose === "renewal" ? "Annual renewal" : "Annual subscription";
+  var purposeLabel = direct && direct.promo ? "Christmas year one · renews at US$"+(plan==="pro"?50:30)+"/year" : purpose === "renewal" ? "Annual renewal" : "Annual subscription";
   var domainLine = ownName ? ownName+" · ownership check required" : plan === "pro"
-    ? ".co.zw and .com included · US$30 + US$20/year"
+    ? direct ? ".com registration subject to availability" : ".co.zw and .com included · US$30 + US$20/year"
     : ".co.zw domain included";
 
   app.innerHTML = "";
@@ -471,6 +489,7 @@ function renderCheckout() {
         // Error box
         '<div class="msg" id="errMsg"></div>' +
 
+        (direct ? '<p><button type="button" class="btn-ghost" id="updates" onclick="enableUpdates()">Get WhatsApp receipts and domain updates</button><small>Optional. Send the link message from your WhatsApp before paying. Reply STOP anytime.</small></p>' : '') +
         // Pay button
         '<button class="btn-pay" id="payBtn" onclick="startPayment()">' +
           '<span class="pay-label" id="payLabel">Pay ' + fmtAmount(displayAmount, displayUnit) + ' & ' + (purpose === "renewal" ? "renew" : "publish") + ' →</span>' +
@@ -650,8 +669,8 @@ window.startPayment = async function () {
 // ── Polling screen (phone-push, or returning from Paynow's ?ref=) ──────────
 function resumePayment(payment) {
   purpose = payment.purpose === "renewal" ? "renewal" : "publish";
-  if (payment.checkout_group === "website:pro") planParam="pro";
-  if (payment.checkout_group === "website:starter") planParam="starter";
+  if (["christmas26:pro","website:pro"].includes(payment.checkout_group)) planParam="pro";
+  if (["christmas26:starter","website:starter"].includes(payment.checkout_group)) planParam="starter";
   return startPolling(payment.reference, {
     heading:"Checking your existing payment",
     sub:esc(payment.currency)+" "+esc(payment.amount)+" · "+(purpose==="renewal"?"Renewal":"Website publication")+

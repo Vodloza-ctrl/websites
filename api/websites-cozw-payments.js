@@ -419,7 +419,10 @@ async function handlePaySitePlan(body, env) {
   if (purpose === "renewal" && (site.plan === "trial" || canPublish)) return json({error:"publish_first"},409,env);
   const plan = purpose === "publish" && ["starter","pro"].includes(body.plan)
     ? body.plan : site.plan === "pro" ? "pro" : "starter";
-  const amount = currency === "USD" ? USD_PRICE[plan] : zigAmountFor(plan, env);
+  const direct=purpose==='publish' && await env.DB.prepare("SELECT * FROM direct_quote WHERE site_id=?1").bind(siteId).first();
+  if(direct && (plan!==direct.tier || (plan==='pro' && requested!==direct.hostname) ||
+      (direct.promo && (currency!=='USD'||body.expected_total==null))))return json({error:"checkout_changed"},409,env);
+  const amount = currency === "USD" ? USD_PRICE[plan]-(direct?.promo?5:0) : zigAmountFor(plan, env);
   if (amount == null) return json({ error: "zig_rate_not_configured" }, 503, env);
 
   const reference = `WCZ-${crypto.randomUUID().replace(/-/g, "")}`;
@@ -434,12 +437,14 @@ async function handlePaySitePlan(body, env) {
       domain_name,domain_type,domain_cost,checkout_group,created_at)
      SELECT ?1,?2,?3,?4,?5,?6,?7,'pending','site_plan',?8,?9,?10,?11,unixepoch()
      FROM sites WHERE id=?2 AND status=?12 AND plan IS ?13 AND owner_id=?14
+     AND (?15 IS NULL OR EXISTS(SELECT 1 FROM direct_quote WHERE site_id=?2 AND wish_id=?15 AND promo=?16 AND hostname=?17))
      AND NOT EXISTS (SELECT 1 FROM payments WHERE site_id=?2 AND kind='site_plan'
        AND (status='pending' OR (status='paid' AND purpose=?7 AND confirmed_at>=unixepoch()-600)))`
   ).bind(crypto.randomUUID(),siteId,reference,creds.kind,currency,amount,purpose,
     purpose==="publish" && plan==="pro" && /^[a-z0-9-]+[.]com$/.test(requested) ? requested : null,
     requested ? "com" : null,null,
-    purpose === "publish" ? "website:" + plan : null,site.status,site.plan,site.owner_id).run();
+    purpose === "publish" ? (direct?.promo?"christmas26:":"website:") + plan : null,site.status,site.plan,site.owner_id,
+    direct?.wish_id??null,direct?.promo??null,direct?.hostname??null).run();
   if (lock.meta.changes !== 1) {
     const existing = await env.DB.prepare(
       `SELECT reference,status,amount,currency,purpose,checkout_group FROM payments
@@ -1670,6 +1675,13 @@ async function confirmPaid(env, payment) {
     return;
   }
   if (payment.kind !== "site_plan") throw new Error("Unexpected payment type");
+  // Lock the price at initiation. A verified Paynow callback may arrive after close.
+  const christmas=payment.checkout_group?.startsWith("christmas26:");
+  const tier=christmas?payment.checkout_group.slice(12):null;
+  if(christmas && (payment.purpose!=="publish" || payment.currency!=="USD" ||
+    !["starter","pro"].includes(tier) || payment.amount!==USD_PRICE[tier]-5 ||
+    !await env.DB.prepare("SELECT 1 FROM direct_quote WHERE site_id=?1 AND tier=?2 AND (?2='starter' OR hostname=?3)")
+      .bind(payment.site_id,tier,payment.domain_name).first()))return;
   // Both writes commit together. A repeated callback sees no pending row.
   const activate = env.DB.prepare(
     `UPDATE sites SET
@@ -1684,7 +1696,7 @@ async function confirmPaid(env, payment) {
      WHERE id = ?1 AND EXISTS (SELECT 1 FROM payments
        WHERE reference=?4 AND site_id=?1 AND kind='site_plan' AND status='pending')`
   ).bind(payment.site_id, YEAR_SECONDS,
-    payment.checkout_group === "website:pro" ? "pro" :
+    christmas ? tier : payment.checkout_group === "website:pro" ? "pro" :
     payment.checkout_group === "website:starter" ? "starter" : null, payment.reference);
 
   const settle = env.DB.prepare(
@@ -1697,8 +1709,9 @@ async function confirmPaid(env, payment) {
     SELECT w.id,w.site_id,p.reference,CASE WHEN w.tld='own' THEN w.choice_1 ELSE w.choice_1||w.tld END,w.tld,
       CASE WHEN w.tld='.co.zw' THEN 'manual'
            WHEN w.tld='own' THEN 'ownership'
-           WHEN p.domain_name=w.choice_1||'.com' AND p.currency='USD' AND p.amount=50
-             AND p.checkout_group='website:pro' AND p.domain_type='com' THEN 'approved'
+           WHEN p.domain_name=w.choice_1||'.com' AND p.currency='USD' AND ((p.amount=50 AND p.checkout_group='website:pro') OR
+             (p.amount=45 AND p.checkout_group='christmas26:pro' AND EXISTS(SELECT 1 FROM direct_claim c
+               WHERE c.site_id=s.id AND c.owner_id=s.owner_id AND c.wish_id=w.id AND c.tier='pro' AND c.hostname=p.domain_name))) AND p.domain_type='com' THEN 'approved'
            ELSE 'review' END
     FROM domain_wishes w JOIN payments p ON p.site_id=w.site_id JOIN sites s ON s.id=w.site_id
     WHERE p.reference=?1 AND p.status='pending' AND p.purpose='publish' AND p.kind='site_plan'
@@ -1916,15 +1929,19 @@ async function processDomain(env,job) {
   ).bind(state,detail,job.wish_id,job.state).run();
   if(!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) ||
     /(^|\.)websites\.co\.zw$/.test(host)) return set("review","Check the requested name");
-  const site=await db.prepare(`SELECT s.id,s.plan,p.currency,p.amount,p.domain_name,p.checkout_group FROM sites s JOIN payments p ON p.site_id=s.id
+  const site=await db.prepare(`SELECT s.id,s.plan,p.currency,p.amount,p.domain_name,p.checkout_group,
+    EXISTS(SELECT 1 FROM direct_claim c WHERE c.site_id=s.id AND c.owner_id=s.owner_id AND c.tier='pro'
+      AND c.hostname=p.domain_name AND c.wish_id=?3) entitlement FROM sites s JOIN payments p ON p.site_id=s.id
     WHERE s.id=?1 AND p.reference=?2 AND p.kind='site_plan' AND p.status='paid' AND p.purpose='publish'
       AND s.status='published' AND s.plan IN ('starter','pro') AND s.expires_at>unixepoch()`
-  ).bind(job.site_id,job.payment_ref).first();
+  ).bind(job.site_id,job.payment_ref,job.wish_id).first();
   if(!site || (job.tld===".com" && site.plan!=="pro")) return set("review","Check subscription and payment");
   const registrar=account+"/registrar";
   if(job.state==="approved"){
     // Reserve a full US$12 slot even if the quote is lower. No failed attempt is retried automatically.
-    if(site.currency!=="USD" || site.amount!==50 || site.domain_name!==host || site.checkout_group!=="website:pro" || job.tld!==".com" || !/^[a-z0-9-]+\.com$/.test(host) || job.attempt_at) return set("review","Check purchase approval");
+    if(site.currency!=="USD" || site.domain_name!==host ||
+      !((site.amount===50 && site.checkout_group==="website:pro") ||
+        (site.amount===45 && site.checkout_group==="christmas26:pro" && site.entitlement===1)) || job.tld!==".com" || !/^[a-z0-9-]+\.com$/.test(host) || job.attempt_at) return set("review","Check purchase approval");
     if(!env.CF_ACCOUNT_ID || !env.CF_API_TOKEN) return set("review","Missing registrar configuration");
     const quote=(await domainCloud(env,registrar+"/domain-check","POST",{domains:[host]})).domains?.[0];
     const cost=Math.round(Number(quote?.pricing?.registration_cost)*100);
