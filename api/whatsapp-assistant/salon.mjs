@@ -109,7 +109,7 @@ export function salon(d,base,images,head,shot=false){
   gallery+'<section class="services" id="services"><div class="wrap"><span class="sec-eyebrow">Our services</span><h2>Salon menu</h2><div class="menu">'+
   '<article><h3>Hair styling</h3><p>Explore cuts, styling and finishing touches for everyday wear.</p></article><article><h3>Braids &amp; weaves</h3><p>Choose a style, length and finish for your next appointment.</p></article><article><h3>Special occasions</h3><p>Plan your look for a wedding, celebration or photo shoot.</p></article>'+
   '</div></div></section><section class="wrap fit" id="visit"><h2>Plan a visit</h2><p>This sample shows where clients can book. Add your hours, services and booking details in the editor.</p><a href="'+base+'/start" class="btn">Set up my website →</a></section></main>'+
-  (shot?'':'<footer class="trial"><span>Demo · Sample services<small> '+(d.n?'Your photos · 24h link':'Sample photos')+'</small></span><a class="btn" href="'+base+'/start">Try free for 14 days →</a></footer>')+
+  (shot?'':'<footer class="trial"><span>Demo · Sample services<small> '+(d.n?'Your photos · 24h link':'Sample photos')+'</small></span><a class="btn" href="'+base+'/start">Continue in WhatsApp →</a></footer>')+
   '</body></html>';
 }
 

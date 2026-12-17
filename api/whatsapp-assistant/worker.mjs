@@ -2,7 +2,7 @@ import {origin,path,updateTemplate,probe,candidateProbe,switchRoute} from './met
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover,billing} from './store.mjs';
 import {staff,inbox,approved} from './staff.mjs';
-import {serveDemo,transfer} from './gallery.mjs';
+import {serveDemo,transfer,studio} from './gallery.mjs';
 import {respond} from './sales.mjs';
 const plain=(s,status=200)=>new Response(s,{status,headers:{'Cache-Control':'no-store','Content-Type':'text/plain','X-Content-Type-Options':'nosniff'}});
 // Routing is restricted to the number verified by a read-only Graph lookup.
@@ -43,6 +43,7 @@ async function check(e){
 export default {
  async fetch(req,e,ctx){
   const url=new URL(req.url);
+  if(url.href==='https://studio.internal/create'&&req.method==='POST')return studio(req,e);
   if(url.href==='https://transfer.internal/billing'&&req.method==='POST')return billing(req,await routed(e));
   if(url.href==='https://transfer.internal/draft'&&req.method==='POST')return transfer(req,e);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);

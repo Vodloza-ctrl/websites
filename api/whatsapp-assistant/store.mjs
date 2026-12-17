@@ -60,6 +60,10 @@ export async function ingest(e,ctx,data){
    const input=merchant||candidate?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,candidate?"natural:"+JSON.stringify(candidate):merchant?"merchant:"+merchant:link?"account":kind));
+   if(m.referral?.source_type==='ad'&&/^[0-9]{1,32}$/.test(m.referral.source_id)){
+    writes.push(sql(e,"INSERT OR IGNORE INTO control(key,value) SELECT ?,? WHERE changes()=1",'sales:'+m.from,
+      JSON.stringify({source:m.referral.source_id,stage:'enquiry',until:time()+2592000})));
+   }
    const attach=!merchant&&mediaRow(e,m);
    if(attach)writes.push(attach);
    writes.push(sql(e,'INSERT INTO chats(phone,last_in) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET last_in=max(last_in,excluded.last_in)',m.from,+m.timestamp));
@@ -112,6 +116,7 @@ export async function drain(e,phone){
    const model=m.source==='customer'&&isStop(m.input)?'withdraw':response.model;
    if(model==='withdraw'||m.kind.startsWith('merchant:')||chat.state!=='bot'||/^(?:delete|remove|clear|forget) (?:my |all )?(?:photos?|images?|pictures?|pics?)[.! ]*$/i.test(m.input))
     await sql(e,'DELETE FROM control WHERE key=?','edit:'+phone).run();
+   if(model==='withdraw')await sql(e,'DELETE FROM control WHERE key=?','sales:'+phone).run();
    if(model==='withdraw'&&e.MERCHANT)await merchantCall(e,{phone,action:'unlink'});
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
@@ -148,6 +153,8 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped'"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'studio:%' AND CAST(value AS INTEGER)<=unixepoch()"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'edit:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),

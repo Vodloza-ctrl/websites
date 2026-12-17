@@ -12,10 +12,19 @@ export async function staff(req,e,ctx){
  const {op,phone,body,requestId}=await req.json();
  if(op==='list'){
   const {results}=await sql(e,`SELECT phone,last_in,category,brand,lang,state,step,
+   (SELECT json_extract(value,'$.demo') FROM control WHERE key='sales:'||chats.phone) saleDemo,
+   (SELECT json_extract(value,'$.stage')||' · '||coalesce(json_extract(value,'$.source'),'WhatsApp') FROM control WHERE key='sales:'||chats.phone) sales,
    (SELECT count(*) FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone AND (t.status IN ('review','failed') OR r.status='failed')) failures,
    (SELECT t.source='staff' AND t.status='accepted' AND COALESCE(r.status,'')!='failed' FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone ORDER BY t.seq DESC LIMIT 1) answered
    FROM chats ORDER BY (state='human') DESC,last_in DESC LIMIT 150`).all();
-  const rows=results.map(({step,...row})=>{
+  const ids=results.map(r=>r.saleDemo).filter(Boolean);
+  let stages={};
+  if(ids.length)try{
+   const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'sales-stages',ids}),signal:AbortSignal.timeout(1800)});
+   if(r.ok)stages=await r.json();
+  }catch{}
+  const rows=results.map(({step,saleDemo,...row})=>{
+   if(stages[saleDemo])row.sales=row.sales.replace(/^[^·]+/,stages[saleDemo]+' ');
    if(row.state!=='human')return row;
    const {brief}=loadBrief({step});
    return {...row,ref:brief.ref||'',topic:brief.topic||'Support',concept:!!brief.concept};
@@ -90,11 +99,11 @@ function renderList(){
  const filter=$('search').value.trim().toLowerCase();
  $('list').replaceChildren();
  for(const r of rows){
-  if(![r.ref,r.brand,r.topic,'+'+r.phone].some(v=>v?.toLowerCase().includes(filter)))continue;
+  if(![r.sales,r.ref,r.brand,r.topic,'+'+r.phone].some(v=>v?.toLowerCase().includes(filter)))continue;
   const b=document.createElement('button');b.className=selected===r.phone?'':'alt';
   const open=r.state==='human';
   if(open&&!r.answered)b.classList.add('waiting');
-  b.textContent=(r.brand?r.brand+' · ':'')+'+'+r.phone+'\n'+
+  b.textContent=(r.sales?r.sales+'\n':'')+(r.brand?r.brand+' · ':'')+'+'+r.phone+'\n'+
    (open?((r.answered?'Staff replied':'Needs reply')+' · '+r.topic+(r.ref?' · '+r.ref:'')):(r.state+' · '+(r.category||'Enquiry')))+(r.failures?' · Check delivery':'');
   b.onclick=async()=>{if(pending)return;if(selected!==r.phone&&$('reply').value&&!confirm('Discard the current draft?'))return;if(selected!==r.phone)$('reply').value='';selected=r.phone;try{await refresh()}catch(e){$('notice').textContent=e.message}};
   $('list').append(b);

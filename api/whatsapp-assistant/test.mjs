@@ -146,6 +146,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='domain-search')return Response.json({promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
   if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',images:1,products:1,copy:1,title:'Test Merchant'}:{});
   if(data.action==='products'&&data.command==='PRICE Red dress | 22')return Response.json({text:'Price preview',code:'123456789a'});
   if(data.action==='copy'&&data.command.includes('friendlier'))return Response.json({text:'Copy preview',code:'987654321a'});
@@ -608,6 +609,45 @@ try{
   assert.equal(merchantCalls.length,count+1);
   assert.equal(merchantCalls.at(-1).action,'unlink');
   console.log('Merchant pairing, privacy, status, unlink and STOP passed');
+ }
+ {
+  const phone='263777111987';
+  const say=async(text,extra={})=>{
+   const n=sent.length;
+   assert.equal(await post([{...msg(text,randomUUID(),phone),...extra}]),200);
+   await wait(n+1);
+   return JSON.stringify(sent.at(-1));
+  };
+  assert.match(await say('Christmas website',{referral:{source_type:'ad',source_id:'974'}}),/US\$25/);
+  await say('I have a salon in Bulawayo');
+  assert.match(await say('Demo: Bloom Studio'),/APPROVE DESIGN/);
+  assert.match(await say('APPROVE DESIGN'),/three/);
+  assert.match(await say('Check bloom.co.zw, blossoming.co.zw, spa.co.zw'),/Preliminary/);
+  assert.match(await say('OWN myshop.net'),/Ownership/);
+  assert.match(await say('Is bloomstudio.com available?'),/US\$45/);
+  assert.match(await say('CONFIRM DOMAIN'),/Secure checkout/);
+  assert.match(await say('RESUME CHECKOUT'),/Secure checkout/);
+  const record=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('sales:'+phone).first('value'));
+  assert.equal(record.direct.source,'974');
+  assert.equal(record.direct.names[0],'bloomstudio.com');
+  const f=new FormData();
+  for(const [k,v] of Object.entries({permission:'yes',template:'beauty-salon',brand:'Salon Two',phone}))f.set(k,v);
+  f.append('image',new Blob([photoBytes(1)],{type:'image/png'}),'one.png');
+  f.append('logo',new Blob([photoBytes(2)],{type:'image/png'}),'two.png');
+  const upload=async u=>{const r=new Request(u,{method:'POST',body:f});return mf.dispatchFetch(u,{method:'POST',body:await r.arrayBuffer(),headers:Object.fromEntries(r.headers)})};
+  assert.equal((await upload('https://api.websites.co.zw/create')).status,404);
+  const studio=await (await upload('https://studio.internal/create')).json();
+  assert.ok(studio.url,JSON.stringify(studio));
+  const sid=studio.url.split('/').at(-1);
+  const record2=await db.prepare('SELECT * FROM wa_demos WHERE id=?').bind(sid).first();
+  assert.equal(record2.n,2);
+  assert.ok(record2.expires<=now+86460);
+  assert.match(await (await mf.dispatchFetch(studio.url)).text(),/og:image/);
+  assert.match(await say('GO LIVE '+sid),/Salon Two/);
+  assert.match(await say('salontwo.co.zw'),/CONFIRM DOMAIN/);
+  assert.match(await say('CONFIRM DOMAIN'),/Secure checkout/);
+  console.log('Studio private route, direct upload, 24-hour preview, social tags and sender checkout passed');
+  console.log('Christmas ad, salon demo, approval, local choices, own domain, .com, checkout and resume passed');
  }
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();
