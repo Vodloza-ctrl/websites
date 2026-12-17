@@ -40,6 +40,9 @@ export async function ingest(e,ctx,data){
     const media=m.type==='image'?{media:m.image?.id,digest:m.image?.sha256}:null;
     merchant='products:'+JSON.stringify({command:productText.length>180?'HELP':productText,media});
    }
+   if(m.type==='text'&&/^(?:MY TEXT$|EDIT TEXT$|SAVE TEXT [a-f0-9]{10}$|CANCEL TEXT$|(?:edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(?:about(?: us)?|tagline|headline|introduction|services)\b)/i.test(productText)){
+    merchant='copy:'+JSON.stringify(productText.length<=600?productText:'MY TEXT');
+   }
    const input=merchant?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,merchant?"merchant:"+merchant:link?"account":kind));
@@ -189,8 +192,12 @@ async function merchantRequest(e,phone,m,state){
  const dashboard='https://www.websites.co.zw/dashboard/customer.html#merchant';
  const reply=output=>({output:state==='stopped'?'':output,model:'merchant'});
  if(state==='stopped'&&action!=='unlink')return reply('');
- if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status, MY PRODUCTS for catalogue commands or UNLINK WEBSITE to disconnect.\n'+dashboard);
+ if(action==='help')return reply('Link your WhatsApp number in your dashboard. Send MY SITE for site status, MY TEXT for writing help, MY PRODUCTS for catalogue commands or UNLINK WEBSITE to disconnect.\n'+dashboard);
  try{
+  if(key.startsWith('copy:')){
+   const result=await merchantCall(e,{phone,ts:m.ts,action:'copy',command:JSON.parse(key.slice(5))});
+   return reply(result.text||'Send MY TEXT for help.');
+  }
   if(key.startsWith('products:')){
    const data={phone,ts:m.ts,action:'products',...JSON.parse(key.slice(9))};
    let answer=await merchantCall(e,data);

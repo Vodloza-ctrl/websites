@@ -146,6 +146,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='copy')return Response.json({text:'Copy preview'});
   if(data.action==='products'){
    if(form){
     assert.equal(form.get('photo').type,'image/png');
@@ -507,6 +508,10 @@ try{
   assert.match(await send('LINK MY WEBSITE '+code),/Phone verified/);
   assert.match(merchantCalls.at(-1).proof,/^[a-f0-9]{64}$/);
   assert.match(await send('my site'),/Test Merchant/);
+  for(const t of ['MY TEXT','Edit my About to sound warmer','Set headline to Open today','SAVE TEXT 4abc55de11','CANCEL TEXT']){
+   assert.match(await send(t),/Copy preview/);
+   assert.equal(merchantCalls.at(-1).command,t);
+  }
   assert.match(await send('MY PRODUCTS'),/Product preview/);
   for(const t of ['STOCK #abcd12 | 2','PRICE #abcd12 | 15','SOLD #abcd12','REMOVE PRODUCT #abcd12','CANCEL PRODUCT']){
    assert.match(await send(t),/Product preview/);
