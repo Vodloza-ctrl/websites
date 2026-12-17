@@ -94,7 +94,12 @@ const ADDON_DISPLAY_NAME = {
 export default {
   // ── Cron trigger ─────────────────────────────────────────────────────────
   async scheduled(event, env, ctx) {
-    if (env.PAYMENTS_MAINTENANCE) {
+    // One shared minute trigger. Keep the original payment and daily schedules.
+    const minute = new Date(event.scheduledTime).getUTCMinutes();
+    if (env.CUSTOMER_UPDATES) {
+      ctx.waitUntil(Promise.resolve().then(() => env.CUSTOMER_UPDATES.processUpdates()));
+    }
+    if (env.PAYMENTS_MAINTENANCE && minute % 15 === 0) {
       ctx.waitUntil(
         Promise.resolve().then(async () => {
           const { checked } = await env.PAYMENTS_MAINTENANCE.reconcile();

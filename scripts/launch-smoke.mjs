@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { Script } from 'node:vm';
 
 import render from '../api/websites-cozw-render.js';
-import auth from '../api/websites-cozw-auth.js';
 import bookings from '../api/websites-bookings-worker.js';
 import commerce from '../api/websites-commerce-sdk-worker.js';
 import orders from '../api/websites-orders-worker.js';
@@ -61,6 +60,7 @@ const runtime = registerHooks({
   },
 });
 const { default: payments, PaymentReconciler } = await import('../api/websites-cozw-payments.js');
+const {default:auth, CustomerUpdates}=await import('../api/websites-cozw-auth.js');
 runtime.deregister();
 
 const sqlite = new DatabaseSync(':memory:');
@@ -549,7 +549,15 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     wa.push(data);
     return Response.json({status:'accepted',id:'wamid.mock'});
   }}};
-  const tick=async()=>{let work;await auth.scheduled({},env,{waitUntil(p){work=p;}});await work;};
+  const tick=async()=>{
+    const work=[];
+    await renewal.scheduled({cron:'* * * * *',scheduledTime:Date.parse('2030-01-01T01:11:00Z')},
+      {CUSTOMER_UPDATES:new CustomerUpdates({},env),PAYMENTS_MAINTENANCE:{reconcile:()=>assert.fail('unexpected payment check')}},
+      {waitUntil(p){work.push(p);}});
+    assert.equal(work.length,1);
+    await Promise.all(work);
+    assert.ok(sqlite.prepare('SELECT since FROM billing_config WHERE id=2').get().since);
+  };
   const get=(path,who=headers,body)=>auth.fetch(request('/api/billing'+path,body,who),env);
   try{
     globalThis.fetch=async(url,opts)=>{

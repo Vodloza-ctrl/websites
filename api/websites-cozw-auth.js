@@ -285,8 +285,17 @@ const PAGES_DASHBOARD = "https://www.websites.co.zw/dashboard";
 const OG_ALLOWED_HOSTS = ["facebook.com", "m.facebook.com", "web.facebook.com"];
 
 // ── Entry point ───────────────────────────────────────────────────────────────
+import { WorkerEntrypoint } from "cloudflare:workers";
+
+// Called only over the renewal Worker's private service binding.
+// billing_config row 1 = rollout cutoff, row 2 = last successful cycle.
+export class CustomerUpdates extends WorkerEntrypoint {
+  async processUpdates(){
+    await runBilling(this.env);
+    await this.env.DB.prepare("INSERT OR REPLACE INTO billing_config(id,since) VALUES(2,unixepoch())").run();
+  }
+}
 export default {
-  async scheduled(event,env,ctx){ctx.waitUntil(runBilling(env));},
   async fetch(request, env) {
     const url    = new URL(request.url);
     const path   = url.pathname;
