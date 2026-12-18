@@ -1008,6 +1008,24 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
       assert.match(path,/^\/templates\/(?:school-institution|boutique-fashion)\/(index\.html|config\.json)$/);
       return new Response(await readFile(new URL('..'+path,import.meta.url)));
     };
+    const fashion=await (await outreach.fetch(request('/api/demos',{business_name:'Streetwear Fixture',
+      template_id:'boutique-fashion',description:'Original design brief',category:'Fashion',
+      image_urls:['https://example.test/cover.jpg','https://example.test/gallery.jpg'],generate_ai_copy:false},
+      {Authorization:'Bearer test'}),{...staff,DB:db,OUTREACH_OWNER_ID:'salon-demo-owner'})).json();
+    const doc=JSON.parse(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(fashion.id).content);
+    assert.equal(doc.content._brief.description,'Original design brief');
+    assert.equal(doc.content._brief.industry,'Fashion');
+    assert.equal(doc.content.about,'Original design brief');
+    assert.equal(doc.content.images.hero,'https://example.test/cover.jpg');
+    assert.deepEqual(doc.content.images.gallery,['https://example.test/gallery.jpg']);
+    const readFashion=async gallery=>{
+      doc.content.gallery=gallery;
+      sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(doc),fashion.id);
+      return (await render.fetch(new Request(fashion.demo_url),{DB:db})).text();
+    };
+    assert.match(await readFashion([]),/class="g-item"><img src="https:\/\/example.test\/gallery.jpg"/);
+    assert.match(await readFashion([{url:'https://example.test/new.jpg',caption:'Keep caption'}]),/new.jpg" alt="Keep caption"/);
+    console.log('Outreach brief, cover, legacy empty gallery and rich captions passed');
     const demo=await (await outreach.fetch(request('/api/demos',{business_name:'School Fixture',template_id:'school-institution',
       generate_ai_copy:false},{Authorization:'Bearer test'}),{...staff,DB:db,OUTREACH_OWNER_ID:'salon-demo-owner'})).json();
     const content={theme:{sections:['hero','services','reviews','contact']},content:{business_name:'School Fixture',services:[{name:'Maths club'}]}};

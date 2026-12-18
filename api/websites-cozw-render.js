@@ -232,6 +232,20 @@ async function getTemplate(templateId, env) {
 
 // --- RENDER ENGINE ------------------------------------------------------------
 
+// These layouts use a single image or product grid and have no gallery of their own.
+function addOwnerGallery(html,c,templateId){
+  if(!['advisory-firm','elite-bespoke','grocery-fmcg','hardware-store','property-estate','fashion-retail'].includes(templateId))return html;
+  if(!Array.isArray(c.theme?.sections)||!c.theme.sections.includes('gallery'))return html;
+  const photos=c.gallery.map(item=>{
+    const url=item?.url||item?.thumbnail;
+    if(typeof url!=='string'||!/^https:\/\//i.test(url))return '';
+    return `<img src="${esc(url)}" alt="${esc(item.caption||item.alt||'')}" loading="lazy" decoding="async" style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px">`;
+  }).join('');
+  if(!photos)return html;
+  const section=`<section id="gallery" style="padding:4rem 5%;order:${c.theme.sections.indexOf('gallery')};scroll-margin-top:90px"><h2 style="margin:0 0 1.5rem">Gallery</h2><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:14px">${photos}</div></section>`;
+  return html.replace(/<section\b[^>]*\bid="contact"[^>]*>|<footer\b|<\/body>/i,tag=>section+tag);
+}
+
 function renderEngine(templateHtml, site, config, extraTokens) {
   const c = site.content || {};
 
@@ -329,8 +343,8 @@ function buildComputedTokens(site, c, config) {
     primary_color: primaryColor,
     accent_color: primaryColor,
     tagline: c.tagline || '',
-    about: about,
-    about_text: about,
+    about: esc(about),
+    about_text: esc(about),
     phone: phone,
     email: c.email || c.contact?.email || '',
     whatsapp: whatsapp,
@@ -490,7 +504,10 @@ async function handlePublic(request, env, slug, customDomain) {
   if(isPreview&&!isDemo&&previewParams.has('editor_draft')){
     const draft=await env.DB.prepare('SELECT data FROM editor_preview WHERE token=?1 AND site_id=?2 AND owner_id=?3 AND expires>unixepoch()').bind(previewToken,site.id,site.owner_id).first();
     if(!draft)return render404();
-    site={...site,content:draft.data,template_id:'school-institution'};
+    const snapshot=JSON.parse(draft.data);
+    const tpl=snapshot.editorTemplate||'school-institution'; // Old short-lived school snapshots
+    if(!/^[a-z0-9-]+$/.test(tpl))return render404();
+    site={...site,content:snapshot,template_id:tpl};
   }
   const raw = typeof site.content === 'string' ? JSON.parse(site.content) : site.content;
   const content = normalizeContent(raw, site.template_id);
@@ -627,6 +644,7 @@ async function handlePublic(request, env, slug, customDomain) {
       html = shellOut;
     }
     const override = isPreview && !isDemo ? previewParams.get('appearance') : null;
+    html = addOwnerGallery(html,content,templateId);
     html = applyAppearance(html, templateId, override || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,content,isPreview&&!isDemo);
   } catch (err) {
@@ -874,6 +892,7 @@ async function handleLivePreview(request, env) {
       html = shellOut;
     }
 
+    html = addOwnerGallery(html,renamed,templateId);
     html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,renamed,false);
     return new Response(html, {
@@ -4152,7 +4171,7 @@ async function buildTemplateExtras(c, site, config, env) {
     const bTestimonials = Array.isArray(c.testimonials) ? c.testimonials : [];
     extras.has_services = bServices.length ? 'true' : '';
     extras.has_products = bProducts.length ? 'true' : '';
-    extras.has_gallery = bGallery.length ? 'true' : '';
+    extras.has_gallery = bGallery.length && (!Array.isArray(c.theme?.sections)||c.theme.sections.includes('gallery')) ? 'true' : '';
     extras.has_testimonials = bTestimonials.length ? 'true' : '';
     extras.services_intro = c.services_intro || '';
 
@@ -8127,7 +8146,7 @@ function normalizeContent(raw, templateId) {
   const theme = raw.theme || {};
   const images = inner.images || {};
 
-  const gallery = Array.isArray(inner.gallery) ?
+  const gallery = Array.isArray(inner.gallery) && inner.gallery.length ?
     inner.gallery.map(g => (typeof g === 'string' ?
       { url: g, thumbnail: g, caption: '' } :
       { ...g, thumbnail: g.thumbnail || g.url || '' })) :

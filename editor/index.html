@@ -420,7 +420,12 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
             <div class="fld-group"><label class="fld-label" for="f_industry">Industry</label><input class="fld-input" id="f_industry" placeholder="Football academy" oninput="markDirty()"></div>
             <div class="fld-group"><label class="fld-label" for="f_city">City / Town</label><input class="fld-input" id="f_city" placeholder="Bulawayo" oninput="markDirty()"></div>
           </div>
-          <div class="fld-group"><label class="fld-label" for="f_desc">What you do <span class="fld-hint">— 1–2 sentences</span></label><textarea class="fld-textarea" id="f_desc" placeholder="A youth football academy developing young players in Bulawayo." oninput="markDirty()"></textarea></div>
+          <div class="fld-group"><label class="fld-label" for="f_desc">Client brief <span class="fld-hint">— background for writing</span></label><textarea class="fld-textarea" id="f_desc" placeholder="What does this business do, and who does it serve?" oninput="markDirty()"></textarea></div>
+          <div class="fld-group" id="publicAbout"><label class="fld-label" for="f_public_about">Public About text</label>
+            <textarea class="fld-textarea" id="f_public_about" rows="4" placeholder="Describe the business to visitors" oninput="markDirty()"></textarea>
+            <button type="button" class="btn btn-sm" id="copyBrief">Use brief as About text</button>
+            <small id="aboutHelp">Review this text before sharing.</small>
+          </div>
           <div class="fld-group"><label class="fld-label" for="f_tagline">Tagline <span class="fld-hint">optional</span></label><input class="fld-input" id="f_tagline" placeholder="Developing champions on and off the field" oninput="markDirty()"></div>
           <div class="two">
             <div class="fld-group"><label class="fld-label" for="f_customers">Who you serve <span class="fld-hint">optional</span></label><input class="fld-input" id="f_customers" placeholder="Parents of young footballers" oninput="markDirty()"></div>
@@ -501,7 +506,9 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
       </div>
       <div class="panel" id="gallery-plain-panel">
         <div class="panel-head"><h2>Gallery photos</h2><span class="fld-hint" style="font-size:12px">Up to 8 photos</span></div>
-        <div class="panel-body"><div class="img-grid" id="galleryGrid"></div></div>
+        <div class="panel-body"><div class="img-grid" id="galleryGrid"></div>
+          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><input type="url" aria-label="Gallery photo URL" id="galleryUrl" class="fld-input" style="flex:1;min-width:130px" placeholder="Direct HTTPS image link"><button type="button" id="addGalleryUrl" class="btn btn-sm">Add photo</button></div>
+          <small id="galleryFeedback" role="status"></small></div>
       </div>
       <div class="panel" id="gallery-rich-panel" style="display:none">
         <div class="panel-head"><div><h2>Portfolio Gallery</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Mix photos and videos freely — each item can be its own video with its own URL, and captions become filterable categories on your site</div></div><button class="btn btn-green btn-sm" onclick="addGalleryItemV3()">+ Add</button></div>
@@ -1156,7 +1163,7 @@ function injectThemeIntoPreview() {
 
 window.onSave = async function() {
   if(!checkSchool())return;
-  clearTimeout(draftTimer);checkpoint();
+  clearTimeout(previewTimer);clearTimeout(draftTimer);checkpoint();
   var btn = document.getElementById("saveBtn");
   if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
   try {
@@ -1314,7 +1321,9 @@ window.updateVideoPreview = function() {
   var inner=(raw.content)||{};
   state.products=Array.isArray(inner.products)?inner.products:[];
   state.images=(inner.images&&typeof inner.images==="object")?inner.images:{};
-  state.gallery=Array.isArray(inner.images&&inner.images.gallery)?inner.images.gallery:[];
+  state.gallery=galleryUrls(inner);
+  if(!state.images.hero&&inner.hero_image_url)state.images.hero=inner.hero_image_url;
+  if(!state.images.logo&&inner.logo_url)state.images.logo=inner.logo_url;
   if (raw.favicon) { window._storedFavicon = raw.favicon; }
   populateForm();renderGallery();renderImagePreviews();updateBudget(null);initDesignTab();
   if(outreachMode){
@@ -1338,17 +1347,23 @@ function populateForm(){
   set("storeDeliveryFee", fulfilment.delivery_fee_usd || 0);
   document.getElementById("storePickupEnabled").checked = fulfilment.pickup_enabled === true;
   set("storePickupInstructions", fulfilment.pickup_instructions || "");
-  var b=c._brief||state.content._brief||null;
+  var b=c._brief||state.content._brief||{};
+  set('f_public_about',c.about||'');
+  document.getElementById('copyBrief').onclick=function(){
+    if(!g('f_desc'))return toast('Enter the client brief first');
+    if(g('f_public_about')&&!confirm('Replace the public About text with your brief?'))return;
+    set('f_public_about',g('f_desc'));markDirty();
+  };
   var s=c.socials||{};var ct=c.contact||{};
-  if(b){
-    set("f_name",b.business_name||c.business_name||state.site.site_name||"");
-    set("f_industry",b.industry||"");set("f_city",b.city||c.location||"");
-    set("f_desc",b.description||"");set("f_tagline",c.tagline||"");
+  {
+    set("f_name",c.business_name||b.business_name||state.site.site_name||"");
+    set("f_industry",b.industry||c.industry||c.category||"");set("f_city",b.city||c.location||"");
+    set("f_desc",b.description??c.description??c.about??"");set("f_tagline",c.tagline||"");
     set("f_customers",b.target_customers||"");set("f_years",b.years_operating||"");
     set("f_usp",b.unique_selling_point||"");
-    var svcs=b.services||[];
-    set("f_services",Array.isArray(svcs)?svcs.map(function(s){return typeof s==="string"?s:(s.title||"");}).filter(Boolean).join("\n"):"");
-  }else{set("f_name",c.business_name||state.site.site_name||"");set("f_tagline",c.tagline||"");set("f_city",c.location||"");}
+    var svcs=b.services?.length?b.services:c.services||[];
+    set("f_services",Array.isArray(svcs)?svcs.map(function(s){return typeof s==="string"?s:(s.title||s.name||"");}).filter(Boolean).join("\n"):"");
+  }
   if(state.site.template_id){
     var templateSelect=document.getElementById("f_template");
     var currentTemplate=state.site.template_id;
@@ -1404,6 +1419,11 @@ function populateForm(){
 }
 function set(id,v){var el=document.getElementById(id);if(el)el.value=v||"";}
 function g(id){var el=document.getElementById(id);return el?el.value.trim():"";}
+function photoUrl(item){return typeof item==='string'?item:item?.url||item?.src||item?.thumbnail||item?.photo||''}
+function galleryUrls(c){
+  const rich=Array.isArray(c.gallery)?c.gallery.map(photoUrl).filter(Boolean):[];
+  return rich.length?rich:Array.isArray(c.images?.gallery)?c.images.gallery.map(photoUrl).filter(Boolean):[];
+}
 function countImages(){return(state.images.logo?1:0)+(state.images.hero?1:0)+(state.gallery||[]).length;}
 window.switchTab=function(tab,el){
   document.querySelectorAll(".tab-section").forEach(function(s){s.classList.remove("active");});
@@ -1413,7 +1433,13 @@ window.switchTab=function(tab,el){
   document.querySelectorAll("[data-tab='"+tab+"']").forEach(function(i){i.classList.add("active");});
   window.scrollTo({top:0,behavior:"smooth"});
 };
-window.markDirty=function(){state.dirty=true;clearTimeout(draftTimer);draftTimer=setTimeout(checkpoint,650);};
+let previewTimer,focusGallery=false;
+window.markDirty=function(){
+  state.dirty=true;
+  clearTimeout(draftTimer);draftTimer=setTimeout(checkpoint,450);
+  clearTimeout(previewTimer);
+  if(window.editorReady&&state.previewOpen)previewTimer=setTimeout(()=>{if(state.dirty&&state.previewOpen)loadPreview()},750);
+};
 
 
 // Template-specific owner fields. Keep text keys shared with the approved WhatsApp copy flow.
@@ -1432,6 +1458,8 @@ const schoolLong=['introduction','about','welcome','mission','facilities','activ
 let schoolInner,schoolPanel,schoolDocs=[];
 function mountSchool(tpl){
   const active=tpl==='school-institution';
+  document.getElementById('publicAbout').hidden=active;
+  document.getElementById('aboutHelp').textContent=['church','beauty-atelier','beauty-maison','beauty-salon','elite-bespoke','grill-frame','grill-noir'].includes(tpl)?'This layout uses its own introduction fields. Check the preview for placement.':'Review this text before sharing.';
   document.body.classList.toggle('school-editor',active);
   for(const [id,title] of Object.entries({f_name:'School name',f_industry:'Education sector',f_desc:'Short school description',f_tagline:'Homepage headline'})){
     const label=document.querySelector('label[for="'+id+'"]');
@@ -1577,7 +1605,7 @@ const draftKey=()=> 'wcz-draft:'+state.site.owner_id+':'+siteId;
 function snapshot(){
   window.__mergeV3IntoState?.();
   const brief=readBrief(), data=buildContent(brief);
-  data.content._brief=brief;
+
   return JSON.stringify({tpl:g('f_template'),data});
 }
 function checkpoint(){
@@ -1600,7 +1628,7 @@ function restoreSnapshot(s){
   if((data.content._copyVersion||null)!==(state.content.content?._copyVersion||null)){toast('Website changed elsewhere. Reload first.','err');return false}
   restoring=true;
   try{
-    state.content=data;state.images=data.content.images||{};state.gallery=state.images.gallery||[];state.products=data.content.products||[];
+    state.content=data;state.images=data.content.images||{};state.gallery=galleryUrls(data.content);state.products=data.content.products||[];
     populateForm();set('f_template',tpl);appearancePreview=null;
     renderGallery();renderImagePreviews();initDesignTab();window.reloadOwnerFields(tpl);
     state.dirty=true;document.getElementById('draftState').textContent='Restored · review before saving';
@@ -1712,10 +1740,18 @@ function buildContent(brief){
 
   var faviconData = window._storedFavicon || getFaviconData();
 
+  // Preserve rich item metadata, but save only one authoritative gallery per site.
+  const originalGallery=Array.isArray(existing.gallery)&&existing.gallery.length?existing.gallery:
+    Array.isArray(existing.images?.gallery)?existing.images.gallery:[];
+  const richMode=g('f_template')==='creative-studio'||originalGallery.some(item=>item&&typeof item==='object');
+  const galleryItems=g('f_template')==='creative-studio'?(existing.gallery||[]):
+    state.gallery.map(url=>originalGallery.find(item=>photoUrl(item)===url)||url);
   return{
     theme:theme,
     favicon: faviconData || null,
     content:Object.assign({},existing,{
+      _brief:Object.assign({},existing._brief||{},brief),
+      about:g('f_template')==='school-institution'?existing.about:g('f_public_about'),
       business_name:brief.business_name,
       tagline:g("f_tagline"),
       location:g("f_location")||brief.city,
@@ -1727,7 +1763,9 @@ function buildContent(brief){
         pickup_enabled:document.getElementById("storePickupEnabled").checked,
         pickup_instructions:g("storePickupInstructions").trim().slice(0,250),
       },
-      images:Object.assign({},state.images,{gallery:state.gallery}),
+      gallery:richMode?galleryItems:undefined,
+      images:Object.assign({},state.images,{gallery:richMode?[]:galleryItems.map(photoUrl).filter(Boolean)}),
+      hero_image_url:state.images.hero||'',logo_url:state.images.logo||'',
       video:videoObj,
       video_eyebrow:g("f_video_eyebrow")||null,
       video_heading:g("f_video_heading")||null,
@@ -2172,8 +2210,31 @@ window.removeImage=function(type){delete state.images[type];renderImagePreviews(
 function renderImagePreviews(){["logo","hero"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
 function updateImgCount(){document.getElementById("imgCount").textContent=countImages()+" / "+STARTER_IMAGE_LIMIT+" uploaded";}
 function renderGallery(){var grid=document.getElementById("galleryGrid");grid.innerHTML="";state.gallery.forEach(function(url,i){var wrap=document.createElement("div");wrap.className="img-thumb-wrap";wrap.innerHTML='<img src="'+esc(url)+'" loading="lazy"><button class="img-thumb-remove" onclick="removeGalleryImg('+i+')">×</button>';grid.appendChild(wrap);});if(state.gallery.length<8){var add=document.createElement("div");add.className="img-thumb-add";add.innerHTML='<input type="file" accept="image/*" onchange="handleGalleryUpload(this)"><span>+</span>';grid.appendChild(add);}}
-window.handleGalleryUpload=async function(input){var file=input.files[0];if(!file)return;if(countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}var url=await uploadToR2(file,"gallery");if(!url){toast("Upload failed","err");return;}state.gallery.push(url);renderGallery();updateImgCount();markDirty();toast("Photo added ✓","ok");};
-window.removeGalleryImg=function(i){state.gallery.splice(i,1);renderGallery();updateImgCount();markDirty();};
+window.handleGalleryUpload=async function(input){var file=input.files[0];if(!file)return;if(countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}var url=await uploadToR2(file,"gallery");if(!url){toast("Upload failed","err");return;}addGalleryPhoto(url);};
+function addGalleryPhoto(url){
+  if(state.gallery.includes(url))return toast('That photo is already in your gallery');
+  if(state.gallery.length>=8||countImages()>=STARTER_IMAGE_LIMIT)return toast('Remove a photo first to make room','err');
+  state.gallery.push(url);
+  const theme=state.content.theme;
+  if(Array.isArray(theme?.sections)&&!theme.sections.includes('gallery')){
+    theme.sections.push('gallery');buildSectionsList();
+  }
+  renderGallery();updateImgCount();focusGallery=true;markDirty();
+  document.getElementById('galleryFeedback').textContent='Photo added to this draft. Save to update the shared site.';
+}
+document.getElementById('addGalleryUrl').onclick=async function(){
+  const input=document.getElementById('galleryUrl'),value=input.value.trim();
+  this.disabled=true;
+  try{
+    const url=new URL(value);
+    if(url.protocol!=='https:'||url.username||url.password||/["'<>{}]/.test(value)||value.length>2048)throw Error();
+    const img=new Image();img.referrerPolicy='no-referrer';img.src=url.href;
+    await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(reject,12000))]);
+    addGalleryPhoto(url.href);input.value='';
+  }catch{toast('Use a public HTTPS link that opens the image directly','err')}
+  finally{this.disabled=false}
+};
+window.removeGalleryImg=function(i){focusGallery=true;state.gallery.splice(i,1);renderGallery();updateImgCount();markDirty();};
 
 async function uploadToR2(file,type){
   var allowed=["image/jpeg","image/png","image/webp","image/gif","image/svg+xml"];
@@ -2245,10 +2306,12 @@ window.refreshPreview=function(){if(state.previewOpen||window.innerWidth>=900)lo
 var _previewTokenTimer=null, previewSequence=0, previewWait=null;
 function startPreviewAutoRefresh(){if(_previewTokenTimer)clearInterval(_previewTokenTimer);_previewTokenTimer=setInterval(function(){if(state.previewOpen)loadPreview();},4*60*1000);}
 async function loadPreview(){
+  clearTimeout(previewTimer);
   var slug=state.site&&state.site.draft_subdomain;
   var loading=document.getElementById("previewLoading");var frame=document.getElementById("previewFrame");var loadingP=loading?loading.querySelector("p"):null;
   if(!siteId||!slug){if(loadingP)loadingP.textContent="Save your site first to preview it";if(loading)loading.style.display="flex";if(frame)frame.style.display="none";return;}
-  if(loading)loading.style.display="flex";if(frame)frame.style.display="none";if(loadingP)loadingP.textContent="Loading preview…";
+  if(!frame?.getAttribute('src')){if(loading)loading.style.display="flex";if(frame)frame.style.display="none"}
+  if(loadingP)loadingP.textContent="Loading preview…";
   var seq=++previewSequence;
   clearTimeout(previewWait);
   var controller=new AbortController();
@@ -2262,10 +2325,10 @@ async function loadPreview(){
     }else if(loadingP)loadingP.textContent="Preview timed out. Tap Refresh to retry.";
   },12000);
   var r;
-  try{r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token",window.editorReady&&state.dirty&&g('f_template')==='school-institution'?{method:'POST',body:snapshot(),signal:controller.signal}:{signal:controller.signal});}
+  try{r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token",window.editorReady&&state.dirty?{method:'POST',body:snapshot(),signal:controller.signal}:{signal:controller.signal});}
   catch(e){r={ok:false};}
   if(seq!==previewSequence)return;
-  if(!r.ok||!r.data||!r.data.preview_url){clearTimeout(previewWait);var msg=(r.data&&r.data.error==="no_subdomain")?"Save your site first to preview it":"Couldn't load preview — tap Refresh to try again";if(loadingP)loadingP.textContent=msg;return;}
+  if(!r.ok||!r.data||!r.data.preview_url){clearTimeout(previewWait);var msg=(r.data&&r.data.error==="no_subdomain")?"Save your site first to preview it":"Couldn't load preview — tap Refresh to try again";if(loadingP)loadingP.textContent=msg;if(loading)loading.style.display='flex';return;}
   var urlLabel=document.getElementById("previewUrlLabel");if(urlLabel)urlLabel.textContent=slug+".websites.co.zw";
   if(frame){frame.dataset.previewSeq=String(seq);frame.onload=function(){
     if(seq!==previewSequence)return;
@@ -2275,6 +2338,7 @@ async function loadPreview(){
   };
   var previewUrl=new URL(r.data.preview_url,location.href);
   if(r.data.draft)previewUrl.searchParams.set("editor_draft","1");
+  if(focusGallery){previewUrl.hash=g('f_template')==='creative-studio'?'work':'gallery';focusGallery=false}
   if(appearancePreview)previewUrl.searchParams.set("appearance",appearancePreview);
   frame.src=previewUrl.href;}
 }
@@ -2307,6 +2371,10 @@ var ALL_SECS_V3 = {
   "fashion-retail": [{key:"hero",label:"Hero banner"},{key:"shop",label:"Shop"},{key:"about",label:"About us"},{key:"reviews",label:"Reviews"},{key:"press",label:"Press"},{key:"contact",label:"Contact"}],
   "creative-studio": [{key:"hero",label:"Hero banner"},{key:"gallery",label:"Portfolio gallery"},{key:"about",label:"About"},{key:"rooms",label:"Packages"},{key:"booking-services",label:"Sessions"},{key:"testimonials",label:"Testimonials"},{key:"hours",label:"Studio hours"},{key:"reviews",label:"Reviews"},{key:"press",label:"Press"},{key:"contact",label:"Contact"}]
 };
+for(const id of ['advisory-firm','elite-bespoke','grocery-fmcg','hardware-store','property-estate','fashion-retail']){
+  const list=ALL_SECS_V3[id];
+  if(list&&!list.some(s=>s.key==='gallery'))list.splice(-1,0,{key:'gallery',label:'Gallery'});
+}
 var REQUIRED_V3=["hero","contact","about"];
 
 window.buildSectionsList=function(){var list=document.getElementById("sectionsList");if(!list)return;var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var raw=window.state&&window.state.content;var activeSecs=(raw&&raw.theme&&Array.isArray(raw.theme.sections))?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.concat(inactiveKeys);list.innerHTML=ordered.map(function(key,idx){var sec=allSecs.find(function(s){return s.key===key;});if(!sec)return"";var isActive=activeKeys.indexOf(key)>-1;var isReq=REQUIRED_V3.indexOf(key)>-1;return'<div draggable="true" data-key="'+key+'" class="sec-row'+(isActive?" active":"")+'"><label class="sec-toggle"><input type="checkbox"'+(isActive?" checked":"")+(isReq?" disabled":"")+' onchange="toggleSectionV3(\''+key+'\',this.checked)"><span class="sec-slider"></span></label><span class="sec-label">'+sec.label+'</span><div class="sec-arrows"><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',-1)" '+(idx===0?"disabled":"")+'>↑</button><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',1)" '+(idx===ordered.length-1?"disabled":"")+'>↓</button></div></div>';}).join("");};
@@ -2432,7 +2500,7 @@ window.__mergeV3IntoState = function() {
     // to images.gallery (the plain string array every other template
     // uses). Stays empty/untouched for every other template, so this is
     // safe to merge unconditionally.
-    if (Array.isArray(v3state.richGallery) && v3state.richGallery.length) {
+    if (g("f_template")==="creative-studio" && Array.isArray(v3state.richGallery)) {
       inner.gallery = v3state.richGallery;
     }
     var dn = v3state.dining || {};

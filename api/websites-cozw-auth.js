@@ -2092,15 +2092,22 @@ async function pollPayment(request, env, origin, ref) {
 async function getPreviewToken(request, env, origin, id) {
   const {ownerId} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
-  const site = await env.DB.prepare("SELECT owner_id, draft_subdomain FROM sites WHERE id=?1").bind(id).first();
+  const site = await env.DB.prepare("SELECT owner_id, draft_subdomain, template_id FROM sites WHERE id=?1").bind(id).first();
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
   if (!site.draft_subdomain) return jsonResp({ error: "no_subdomain" }, 400, origin);
   const token = await mintPreviewToken(env, ownerId, id);
   const draft=request.method==='POST';
   if(draft){
-    const body=await readJson(request),data=JSON.stringify(body?.data||{});
-    if(body?.tpl!=='school-institution'||!body.data?.content||data.length>300000)return jsonResp({error:'invalid_draft'},400,origin);
+    const body=await readJson(request);
+    const tpl=body?.tpl;
+    if(typeof tpl!=='string'||!/^[a-z0-9-]{1,40}$/.test(tpl)||!body.data?.content)return jsonResp({error:'invalid_draft'},400,origin);
+    if(tpl!==site.template_id){
+      const permission=await checkTemplateEntitlement(env,id,tpl);
+      if(!permission.owned)return jsonResp({error:'template_not_unlocked'},402,origin);
+    }
+    const data=JSON.stringify({editorTemplate:tpl,theme:body.data.theme,content:body.data.content});
+    if(data.length>500000)return jsonResp({error:'draft_too_large'},413,origin);
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS editor_preview(token TEXT PRIMARY KEY, site_id TEXT, owner_id TEXT, data TEXT, expires INTEGER)').run();
     await env.DB.prepare('DELETE FROM editor_preview WHERE expires<=unixepoch()').run();
     await env.DB.prepare('INSERT INTO editor_preview VALUES(?1,?2,?3,?4,?5)').bind(token,id,ownerId,data,nowSec()+PREVIEW_TTL).run();
@@ -3586,7 +3593,7 @@ async function merchantImages(env,identity,data,photo){
   if(!raw?.content||typeof raw.content!=='object'||Array.isArray(raw.content))return reply('Open your editor and save the website first.\n'+editor);
   const c=raw.content,images=c.images??={},theme=raw.theme??={};
   if(typeof images!=='object'||Array.isArray(images)||typeof theme!=='object'||Array.isArray(theme))return reply('Use the editor to check your images.\n'+editor);
-  const rich=Array.isArray(c.gallery)||(!images.gallery?.length&&site.template_id==='creative-studio');
+  const rich=!!(Array.isArray(c.gallery)&&c.gallery.length)||(!images.gallery?.length&&site.template_id==='creative-studio');
   const gallery=rich?(c.gallery||[]):(images.gallery||[]);
   if(!Array.isArray(gallery))return reply('Check your gallery in the editor.\n'+editor);
   const logo=images.logo||c.logo_url,hero=images.hero||c.hero_image_url||c.hero_image;

@@ -272,18 +272,17 @@ async function createDemo(request, env) {
     if (pageId) logoUrl = `https://graph.facebook.com/${pageId}/picture?type=large`;
   }
 
-  const imageUrls = Array.isArray(body.image_urls) ? body.image_urls.filter((u) => typeof u === "string").slice(0, 12) : [];
-  // Hero/logo confirmed working across templates -- kept. Gallery is
-  // deliberately NOT pre-filled here anymore: different templates expect
-  // gallery/photo data in genuinely different shapes (some want plain
-  // {url, caption} objects, "Frame"-style templates actually build their
-  // photo wall from product photos, not a gallery array at all), and
-  // guessing wrong per-template produced real bugs (confirmed against a
-  // live demo). The real editor already handles whichever shape the
-  // active template actually needs correctly -- same reasoning as the
-  // "use the real editor, don't rebuild it" decision earlier. Add photos
-  // and video there after creating the demo, not here.
-  const heroUrl = clampStr(body.hero_url, 500) || imageUrls[0] || "";
+  const imageUrls=Array.isArray(body.image_urls)?body.image_urls.filter(Boolean):[];
+  const heroUrl=body.hero_url||imageUrls[0]||'';
+  const gallery=[...new Set(imageUrls.filter(u=>u!==heroUrl))];
+  const validPhoto=u=>{
+    if(typeof u!=='string'||u.length>2048||/["'<>\s{}]/.test(u))return false;
+    try{const url=new URL(u);return url.protocol==='https:'&&!url.username&&!url.password}catch{return false}
+  };
+  if((heroUrl&&!validPhoto(heroUrl))||gallery.length>8||!gallery.every(validPhoto))
+    return json({error:'Use one direct HTTPS cover image and up to eight gallery links, one per line.'},400);
+  const description=clampStr(body.description,4000);
+  if(String(body.description||'').trim().length>4000)return json({error:'Please use up to 4,000 characters for the description.'},400);
 
   // Template: explicit choice wins; otherwise ask the AI worker to pick
   // from category/description via its real /recommend-template route.
@@ -292,7 +291,7 @@ async function createDemo(request, env) {
     const rec = await callAiWorker(env, ownerId, "/recommend-template", {
       industry: clampStr(body.category, 80),
       business_name: businessName,
-      description: clampStr(body.description, 300),
+      description,
     });
     templateId = (rec && rec.template_id) || "bold-retail";
   }
@@ -310,22 +309,25 @@ async function createDemo(request, env) {
   const wantAiCopy = body.generate_ai_copy !== false && (!about || !tagline);
 
   const content = {
-    theme: { sections: ["hero", "gallery", "testimonials", "contact"], variant: "hero-centered" },
+    theme: { sections: ["hero", "about", "gallery", "testimonials", "contact"], variant: "hero-centered" },
     content: {
+      _brief: {business_name:businessName,industry:clampStr(body.category,80),description,
+        city:clampStr(body.city,120),target_customers:clampStr(body.target_customers,200),
+        unique_selling_point:clampStr(body.unique_selling_point,200),services},
       business_name: businessName,
       tagline: tagline || "",
-      about: about || "",
+      about: about || description,
       location: clampStr(body.city, 120) || "Zimbabwe",
       contact: { phone, whatsapp: phone, email: clampStr(body.email, 120), address: clampStr(body.city, 120) },
       socials: { facebook: clampStr(body.fb_page_url, 300), whatsapp: "", instagram: "", tiktok: "", twitter: "", linkedin: "" },
       services: services,
       menu: [], listings: [], team: [], stats: [], events: [], testimonials: [], hours: {},
-      images: { gallery: [], hero: heroUrl, logo: logoUrl },
+      images: { gallery, hero: heroUrl, logo: logoUrl },
       products: [], video: null, map_embed_url: null,
       reviews: [], reviews_enabled: true, press_mentions: [], press_enabled: true,
       rooms: [], amenities: [], conference: [], experiences: [], packages: [], booking_services: [],
       articles: [], articles_enabled: true, experience: [], awards: [],
-      hero_image_url: heroUrl, gallery: [],
+      hero_image_url: heroUrl,
     },
   };
 
@@ -355,8 +357,8 @@ async function createDemo(request, env) {
         brief: {
           business_name: businessName,
           industry: clampStr(body.category, 80),
-          description: clampStr(body.description, 300),
-          city: clampStr(body.city, 80) || "Bulawayo, Zimbabwe",
+          description,
+          city: clampStr(body.city, 80) || "Zimbabwe",
           target_customers: clampStr(body.target_customers, 200),
           unique_selling_point: clampStr(body.unique_selling_point, 200),
           contact: { phone, whatsapp: phone },
@@ -490,14 +492,15 @@ async function draftCopyForDemo(request, env, siteId) {
   let content;
   try { content = JSON.parse(site.content || "{}"); } catch { content = { content: {} }; }
 
+  const saved=content.content?._brief||{};
   const gen = await callAiWorker(env, ownerId, "/generate", {
     site_id: siteId,
     template_id: site.template_id,
     brief: {
       business_name: site.site_name,
-      industry: clampStr(body.category, 80),
-      description: clampStr(body.description, 300),
-      city: clampStr(body.city, 80) || "Bulawayo, Zimbabwe",
+      industry: clampStr(body.category, 80)||saved.industry,
+      description: clampStr(body.description||saved.description, 4000),
+      city: clampStr(body.city, 80)||saved.city||content.content?.location,
       target_customers: clampStr(body.target_customers, 200),
       unique_selling_point: clampStr(body.unique_selling_point, 200),
       sections: ["about", "services"],
@@ -507,6 +510,7 @@ async function draftCopyForDemo(request, env, siteId) {
   if (!gen || !gen.content) return json({ error: "generation_failed" }, 502);
 
   content.content = content.content || {};
+  content.content._brief={...saved,description:clampStr(body.description||saved.description,4000)};
   content.content.tagline = gen.content.tagline || content.content.tagline;
   content.content.about = gen.content.about || content.content.about;
   if (Array.isArray(gen.content.services)) {
@@ -741,8 +745,8 @@ const ADMIN_PAGE_HTML = `<!doctype html>
       </div>
     </div>
 
-    <label>What they do (a sentence or two -- feeds the AI copy)</label>
-    <textarea id="f-description" placeholder="e.g. A Bulawayo food guide reviewing restaurants and running a braai competition"></textarea>
+    <label>Business description · saved in Information and used as public About text if AI copy is unavailable</label>
+    <textarea maxlength="4000" id="f-description" placeholder="e.g. A Bulawayo food guide reviewing restaurants and running a braai competition"></textarea>
 
     <div class="row2">
       <div>
@@ -771,7 +775,7 @@ const ADMIN_PAGE_HTML = `<!doctype html>
     <input id="f-fb" placeholder="https://www.facebook.com/...">
     <div class="hint" id="fb-hint"></div>
 
-    <label>Hero image URL (optional -- first line only; add the rest of the gallery + video in the editor after creating)</label>
+    <label>Photo links · first line is the cover, next eight are gallery photos (direct HTTPS links)</label>
     <textarea id="f-images" placeholder="https://...\nhttps://..."></textarea>
 
     <button class="primary" id="create-btn" onclick="createDemo()">Create demo</button>
