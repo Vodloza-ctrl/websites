@@ -528,7 +528,7 @@ try{
   assert.match(await send('LINK MY WEBSITE '+code),/Phone verified/);
   assert.match(merchantCalls.at(-1).proof,/^[a-f0-9]{64}$/);
   assert.match(await send('my site'),/Test Merchant/);
-  for(const t of ['MY TEXT','Edit my About to sound warmer','Set headline to Open today','SAVE TEXT 4abc55de11','CANCEL TEXT']){
+  for(const t of ['MY SCHOOL','Set notice to Closed Friday','Set fees to Contact us','MY TEXT','Edit my About to sound warmer','Set headline to Open today','SAVE TEXT 4abc55de11','CANCEL TEXT']){
    assert.match(await send(t),/Copy preview/);
    assert.equal(merchantCalls.at(-1).command,t);
   }

@@ -40,7 +40,7 @@ export async function ingest(e,ctx,data){
     const media=m.type==='image'?{media:m.image?.id,digest:m.image?.sha256}:null;
     merchant='products:'+JSON.stringify({command:productText.length>180?'HELP':productText,media});
    }
-   if(m.type==='text'&&/^(?:MY TEXT$|EDIT TEXT$|SAVE TEXT [a-f0-9]{10}$|CANCEL TEXT$|(?:edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(?:about(?: us)?|tagline|headline|introduction|services)\b)/i.test(productText)){
+   if(m.type==='text'&&/^(?:MY SCHOOL$|MY TEXT$|EDIT TEXT$|SAVE TEXT [a-f0-9]{10}$|CANCEL TEXT$|(?:edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(?:about(?: us)?|tagline|headline|introduction|services|motto|welcome|mission|facilities|activities|achievements|admissions|fees|steps|notice|curriculum|levels|intake|status)\b)/i.test(productText)){
     merchant='copy:'+JSON.stringify(productText.length<=600?productText:'MY TEXT');
    }
    const imageButton=m.type==='interactive'&&/^wzi:(save|cancel):([a-f0-9]{10})$/.exec(m.interactive?.button_reply?.id||'');
