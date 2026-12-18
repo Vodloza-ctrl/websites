@@ -148,9 +148,9 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   merchantCalls.push(data);
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
   if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
-  if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',images:1,products:1,copy:1,title:'Test Merchant'}:{});
+  if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',school:1,images:1,products:1,copy:1,title:'Test Merchant'}:{});
   if(data.action==='products'&&data.command==='PRICE Red dress | 22')return Response.json({text:'Price preview',code:'123456789a'});
-  if(data.action==='copy'&&data.command.includes('friendlier'))return Response.json({text:'Copy preview',code:'987654321a'});
+  if(data.action==='copy'&&(data.command.includes('friendlier')||data.command.startsWith('Set notice to Friday')))return Response.json({text:'Copy preview',code:'987654321a'});
   if(data.action==='images'){
    if(form){
     assert.equal(form.get('photo').type,'image/png');
@@ -566,6 +566,29 @@ try{
   };
   const chat=t=>next(msg(t,randomUUID(),phone));
   const tap=b=>next({...msg('',randomUUID(),phone),type:'interactive',interactive:{button_reply:b.reply}});
+  assert.match((await chat('Could you post a notice for parents?')).text.body,/What should the notice say/);
+  const note=(await chat('Friday is consultation day.')).interactive;
+  assert.equal(merchantCalls.at(-1).command,'Set notice to Friday is consultation day.');
+  await tap(note.action.buttons[1]);
+  assert.equal(merchantCalls.at(-1).command,'CANCEL TEXT 987654321a');
+  for(const [request,expected] of [
+    ['Admissions are now open!','Set status to Open'],
+    ['Admissions are open for 2027','Set status to Open for 2027'],
+    ['Admissions for 2028 are closed','Set status to Closed for 2028'],
+    ['We are now accepting applications for 2027','Set status to Open for 2027'],
+    ['Please close admissions','Set status to Closed'],
+    ['Our fees are $150 per term','Set fees to $150 per term'],
+    ['Our school motto is Learn and Grow','Set motto to Learn and Grow'],
+    ['Update our term dates','SCHOOL EDITOR'],
+    ['Can you make our welcome message warmer?','Edit welcome — make our welcome message warmer'],
+    ['Please post a notice: Sports day is on Thursday.','Set notice to Sports day is on Thursday.']
+  ]){
+    await chat(request);
+    assert.equal(merchantCalls.at(-1).command,expected);
+  }
+  await chat('Please update our fees');
+  assert.match((await chat('cancel')).text.body,/cleared/);
+  console.log('School conversation, follow-up wording, approval buttons, cancellation and editor handoff passed');
   const banner=pictured(4,phone);
   banner.image.caption='Use this picture as my website banner';
   assert.equal((await next(banner)).interactive.header.image.id,'4');

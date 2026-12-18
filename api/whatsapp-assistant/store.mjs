@@ -41,7 +41,8 @@ export async function ingest(e,ctx,data){
     merchant='products:'+JSON.stringify({command:productText.length>180?'HELP':productText,media});
    }
    if(m.type==='text'&&/^(?:MY SCHOOL$|MY TEXT$|EDIT TEXT$|SAVE TEXT [a-f0-9]{10}$|CANCEL TEXT$|(?:edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(?:about(?: us)?|tagline|headline|introduction|services|motto|welcome|mission|facilities|activities|achievements|admissions|fees|steps|notice|curriculum|levels|intake|status)\b)/i.test(productText)){
-    merchant='copy:'+JSON.stringify(productText.length<=600?productText:'MY TEXT');
+    if(!/^(?:edit|change|rewrite|improve|shorten|expand|fix|write|make|set)\s+(?:(?:my|the|our|website)\s+)*(?:motto|welcome|mission|activities|notice|fees|admissions|intake|achievements|facilities|levels|curriculum|status)\b/i.test(productText)||/^set .+ to /i.test(productText))
+      merchant='copy:'+JSON.stringify(productText.length<=600?productText:'MY TEXT');
    }
    const imageButton=m.type==='interactive'&&/^wzi:(save|cancel):([a-f0-9]{10})$/.exec(m.interactive?.button_reply?.id||'');
    const imageCmd=imageButton?imageButton[1]+' IMAGE '+imageButton[2]:productText;
@@ -60,7 +61,7 @@ export async function ingest(e,ctx,data){
    const confidential=m.type==='text'&&(/^\s*(?:\d{6}|[+\d][\d ()-]{8,18}|[^\s@]+@[^\s@]+\.[^\s@]+)\s*$/.test(productText));
    const actionId=m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||'';
    const saleAction=/^sale:[a-f0-9]{32}:\d$/.test(actionId);
-   const candidate=!confidential&&!saleAction&&!merchant&&!link&&e.MERCHANT&&naturalInput(m,productText);
+   const candidate=!confidential&&!saleAction&&!merchant&&!link&&e.MERCHANT&&await naturalInput(e,m,productText);
    const input=confidential?'[private input]':saleAction?'[choice]':merchant||candidate?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,confidential?"private:"+await privateInput(e,m.from,m.id,productText):saleAction?actionId:candidate?"natural:"+JSON.stringify(candidate):merchant?"merchant:"+merchant:link?"account":kind));
@@ -332,14 +333,55 @@ async function merchantRequest(e,phone,m,state){
 
 // Interpret an owner's words as a preview request only. This parser never emits a save command.
 const photoSlots={logo:'SITE LOGO',banner:'SITE BANNER',gallery:'ADD GALLERY'};
+// School owners can give a complete sentence or answer one follow-up.
+// All results go through the same signed-in preview and button approval.
+const schoolWords=/\b(?:school|parents|motto|fees|admissions?|applications?|enrolments?|enrollments?|intake|notice|announcement|welcome|mission|facilities|activities|achievements|curriculum|levels|term dates|timetable|prospectus)\b/i;
+function schoolRequest(raw,pending){
+ const t=tidy(raw),exact=raw.trim().replace(/,? please[.!]?$/i,'');
+ const copy=command=>({type:'copy',command});
+ const set=(field,value)=>copy('Set '+field+' to '+value.trim());
+ const ask=(field,question)=>({school:field,ask:question});
+ if(/^(?:yes|no|save|cancel|confirm|ok|approve|discard|stop|menu|start|bot|help|hi|hello|thanks|thank you)$/i.test(t))return null;
+ if(/^(?:don't|do not|never|why|if|should|is|are|when|what|where|how much)\b/i.test(t))return null;
+ if(/^(?:manage|edit|update|change|help (?:me )?(?:manage|update|edit)) (?:our |my |the )?school(?: website| site)?$/i.test(t))return copy('MY SCHOOL');
+ if(/^(?:change|update|upload|replace|add|edit|manage)\b.*\b(?:term dates|calendar|application form|pdf|timetable|prospectus|fee schedule|school colours?)\b/i.test(t))return copy('SCHOOL EDITOR');
+ if(/\b(?:not|don't|except|instead of|do not)\b/i.test(t)&&!pending)return null;
+ let m;
+ if((m=/^(?:(?:our |school )?(?:admissions?|applications?|enrolments?|enrollments?) (?:are |is )?(?:now )?(open|closed) for (20\d\d)|(?:we are |we['’]re )?(?:now )?accepting applications(?: for (20\d\d))?|(?:open|close) (?:our )?admissions for (20\d\d))$/i.exec(t))){
+   const year=m[2]||m[3]||m[4];
+   return set('status',(/closed/i.test(m[1]||'')||/^close /i.test(t)?'Closed':'Open')+(year?' for '+year:''));
+ }
+ if((m=/^(?:our |school )?(?:admissions?|applications?|enrolments?|enrollments?) for (20\d\d) (?:are |is )?(?:now )?(open|closed)$/i.exec(t)))return set('status',(/^open$/i.test(m[2])?'Open':'Closed')+' for '+m[1]);
+ if((m=/^(?:(?:our |school )?(?:admissions?|applications?|enrolments?|enrollments?) (?:are |is )?(?:now )?(?:officially )?(open|closed|on the waiting list)|(?:re)?(open|close) (?:our |school )?(?:applications?|admissions?|enrolments?|enrollments?))$/i.exec(t))){
+   const state=(m[1]||m[2]).toLowerCase();
+   return set('status',state==='open'?'Open':state.startsWith('clos')?'Closed':'Waiting list');
+ }
+ if((m=/^(?:change |update |set )?(?:our |the |next )?(?:intake|admissions?) year (?:is |to |for )?(20\d\d)$/i.exec(t)))return set('intake',m[1]);
+ if((m=/^(?:post|add|put up|publish|share|send|write|update|change|edit|replace) (?:our |a |the |this |my |new )*(?:school )?(?:notice|announcement)(?: for parents| on (?:our |the |my )?website)?(?:\s*[:–-]\s*|\s+(?:to (?:say )?|that |saying |with ))?$/i.exec(t)))
+   return ask('notice','What should the notice say? Send the wording as you’d like parents to see it. I’ll show you a preview first.');
+ const sentence=exact.replace(/^(?:(?:please|kindly|hi|hello|hey|can you|could you|would you|i want to|i need to|i’d like to|i'd like to|i would like to)[, ]+)+/i,'');
+ if((m=/^(?:(?:post|add|put up|publish|share|write|update|change|edit|replace) )?(?:our |a |the |this |my |new )*(?:school )?(?:notice|announcement)(?: for parents| on (?:our |the |my )?website)?(?:\s*[:–-]\s*|\s+(?:to (?:say )?|that |saying |with ))(.+)$/is.exec(sentence)))return set('notice',m[1]);
+ if((m=/^(?:change |update |set |replace )?(?:my |the |our )?(?:school )?(motto|fees|admissions|welcome|mission|facilities|activities|achievements|curriculum|levels|intake|status)(?: message| statement| section| details)?(?:\s*:\s*|\s+(?:are now |are |is now |is |to (?:say )?|with ))(.+)$/is.exec(sentence))){
+   if(/^(?:are|is)/i.test(m[2])||/^(?:sound|be|make it)\b/i.test(m[2]))return null;
+   return set(m[1],m[2]);
+ }
+ if((m=/^(?:change|edit|update|replace|set|add) (?:my |our |the )?(?:school )?(motto|fees|admissions|welcome|mission|facilities|activities|achievements|curriculum|levels|intake|status)(?: message| statement| section| details)?$/i.exec(t)))
+   return ask(m[1].toLowerCase(),'What would you like the '+m[1].toLowerCase()+' section to say? I’ll show you a preview before saving.');
+ if((m=/^(?:make|rewrite|improve|shorten|expand|fix) (?:our |my |the )?(?:school )?(welcome|mission|facilities|activities|achievements|admissions|fees|notice|motto)\b/i.exec(t)))return copy('Edit '+m[1]+' — '+t);
+ if(pending&&!/[?]$/.test(raw)&&!ownerIntent(raw)&&!/\b(?:payment|paynow|checkout|support|call me|help me|password|verification code)\b/i.test(raw))return set(pending,raw);
+ return null;
+}
+
+
 const naturalHint=/\b(?:logo|banner|cover|gallery|header|photo|picture|image|colour|color|stock|inventory|products?|catalogue|sold|price|tagline|slogan|headline|intro(?:duction)?|services|about|grammar|wording|homepage|website text|main text|brand|background)\b|^(?:add|sell|set|change|mark|make|upload|replace|use|rewrite|update|edit|fix|put|remove|delete|show|cancel|yes|save|no|discard|approve|confirm|ok|never mind)\b|\$\s*\d|^\d{1,6}$/i;
-function naturalInput(m,text){
+async function naturalInput(e,m,text){
  if(!['image','text','interactive'].includes(m.type))return;
  const pick=m.type==='interactive'&&/^wzpick:([a-f0-9-]{36}):(logo|banner|gallery)$/.exec(m.interactive?.button_reply?.id||'');
  if(pick)return {pick:pick[1],text:pick[2]};
  if(m.type==='interactive'||text.length>600||isStop(text)||/\b(?:demo|sample|preview|lenni|human|agent|otp|password|passcode|pin)\b|^(?:delete|clear|remove|forget) (?:my |all )?(?:photos?|images?|pictures?|pics?)[.! ]*$/i.test(text))return;
  if(m.type==='image')return {text,media:{media:m.image?.id,digest:m.image?.sha256}};
- if(naturalHint.test(text))return {text};
+ if(naturalHint.test(text)||schoolWords.test(text))return {text};
+ if(text&&await sql(e,"SELECT 1 FROM control WHERE key=? AND value LIKE '%\"school\":%' LIMIT 1",'edit:'+m.from).first())return {text};
 }
 const tidy=s=>s.trim().replace(/^(?:(?:please|kindly|hi|hello|hey|can you|could you|would you|i want to|i need to|i'd like to|i would like to)[, ]+)+/i,'').replace(/(?:,? please)?[.!? ]*$/i,'');
 export function ownerIntent(raw){
@@ -425,12 +467,22 @@ async function conversation(e,m){
    return route({type:'products',command:'ADD PRODUCT '+prior.quantity+' | '+parseInt(tidy(text),10)},prior.media);
  }
  if(media&&!scope.images&&!scope.products&&!text)return null;
- let intent=ownerIntent(text);
+ let intent;
+ if(scope.school&&!media){
+   intent=schoolRequest(text,prior?.school);
+   if(intent?.school){
+     if(!scope.copy)return route({type:'copy',command:'MY SCHOOL'});
+     await remember({school:intent.school});
+     return say(intent.ask+' You can also say cancel.');
+   }
+   if(prior?.school)await clear();
+ }
+ intent=intent||ownerIntent(text);
  if(!intent&&!media&&scope.copy)intent=await sectionHint(e,text);
  if(!intent&&prior?.quantity&&!media&&/^\d/.test(text))return say('Please reply with just the number in stock, for example 3.');
  if(!intent&&!media&&/^(?:yes|save|no|confirm|approve|ok)$/i.test(tidy(text))){
    const previous=await sql(e,'SELECT model FROM turns WHERE phone=? AND seq<? AND ts>unixepoch()-600 ORDER BY seq DESC LIMIT 1',phone,m.seq).first();
-   if(previous?.model==='merchant')return say('Use the buttons or exact code on your latest preview. Nothing has been changed by this reply.');
+   if(previous?.model==='merchant')return say('Please tap one of the buttons under your latest preview so I know which change you mean. Nothing has been saved yet.');
  }
  if(!intent&&media&&(scope.images||prior?.waiting)&&!/\b(?:demo|sample|preview)\b/i.test(text))intent={choose:true};
  if(!intent&&/^(?:use|add|put|upload|change|update|replace|make)\b.*\b(?:picture|photo|image)\b/i.test(tidy(text)))intent={choose:true};
