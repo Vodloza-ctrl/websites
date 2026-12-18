@@ -402,7 +402,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
 // Private WhatsApp transfer using local D1 and storage fixtures only.
 {
   const files = new Map();
-  let manifest = {phone:'15550000000',brand:'Test Studio',id:'sample',template:'beauty-salon',logo:0,cover:2,n:3,accent:'#123456',city:'Bulawayo',offer:'Braids and nails',hours:'9 to 5'};
+  let manifest = {phone:'15550000000',brand:'Test Studio',description:'Original brief',copyAbout:'Studio copy',copyTagline:'Studio headline',id:'sample',template:'beauty-salon',logo:0,cover:2,n:3,accent:'#123456',city:'Bulawayo',offer:'Braids and nails',hours:'9 to 5'};
   const env = {...environment,
     WA_TRANSFER:{fetch:async (_,options)=>{
       const {index,secret}=JSON.parse(options.body);
@@ -422,6 +422,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const draft=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(id);
   assert.equal(draft.status,'draft');
   const {theme,content}=JSON.parse(draft.content);
+  assert.equal(content.about,'Studio copy');
+  assert.equal(content._brief.description,'Original brief');
+  assert.equal(content.tagline,'Studio headline');
   assert.equal(theme.font_pair,'garamond-jost');
   assert.equal(theme.custom_accent,'#123456');
   assert.equal(content.domain_preference,'.com');
@@ -1008,6 +1011,33 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
       assert.match(path,/^\/templates\/(?:school-institution|boutique-fashion)\/(index\.html|config\.json)$/);
       return new Response(await readFile(new URL('..'+path,import.meta.url)));
     };
+    const {default:writer}=await import('../api/websites-cozw-ai.js');
+    const secret='test-copy';
+    const env={...environment,...staff,DB:db,OUTREACH_OWNER_ID:'salon-demo-owner',AI_SERVICE_SECRET:secret,
+      AI_WORKER:{fetch:req=>writer.fetch(req,{DB:db,AI_SERVICE_SECRET:secret,COPY_AI:{run:async(model,p)=>{
+        assert.match(p.messages[1].content,/cotton scarves/);
+        return {response:{about:'We make cotton scarves.',tagline:'Made in Harare'}};
+      }}})}};
+    const input={business_name:'Scarf Studio',template_id:'boutique-fashion',description:'we make cotton scarves',category:'Fashion'};
+    const create=async e=>(await outreach.fetch(request('/api/demos',input,{Authorization:'Bearer test'}),e)).json();
+    const read=id=>JSON.parse(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(id).content).content;
+    const success=await create(env);
+    assert.equal(success.copy_status,'generated');
+    assert.equal(read(success.id)._brief.description,input.description);
+    assert.equal(read(success.id).about,'We make cotton scarves.');
+    assert.match(await (await render.fetch(new Request(success.demo_url),{DB:db})).text(),/We make cotton scarves\./);
+    const fallback=await create({...env,AI_WORKER:{fetch:async()=>new Response('',{status:503})}});
+    assert.equal(fallback.copy_status,'fallback');
+    assert.equal(read(fallback.id).about,input.description);
+    const h={authorization:'Bearer '+ownerToken};
+    const created=await (await auth.fetch(request('/api/sites',{site_name:input.business_name,template_id:input.template_id,brief:input},h),env)).json();
+    const siteID=created.site.id;
+    assert.equal(read(siteID).about,input.description);
+    const gen=await auth.fetch(request('/api/sites/'+siteID+'/generate',input,h),env);
+    assert.equal(gen.status,200);
+    assert.equal(read(siteID).about,'We make cotton scarves.');
+    assert.equal(read(siteID)._brief.description,input.description);
+    console.log('Outreach and self-service saved original, generated and fallback copy passed');
     const fashion=await (await outreach.fetch(request('/api/demos',{business_name:'Streetwear Fixture',
       template_id:'boutique-fashion',description:'Original design brief',category:'Fashion',
       image_urls:['https://example.test/cover.jpg','https://example.test/gallery.jpg'],generate_ai_copy:false},

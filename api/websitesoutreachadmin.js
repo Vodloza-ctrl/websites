@@ -349,6 +349,7 @@ async function createDemo(request, env) {
 
   // Now that the site row exists, actually generate + merge AI copy if
   // requested -- /generate requires an existing, owned site_id.
+  let copyStatus=wantAiCopy?"fallback":"manual";
   if (wantAiCopy) {
     try {
       const gen = await callAiWorker(env, ownerId, "/generate", {
@@ -357,7 +358,7 @@ async function createDemo(request, env) {
         brief: {
           business_name: businessName,
           industry: clampStr(body.category, 80),
-          description,
+          description, services,
           city: clampStr(body.city, 80) || "Zimbabwe",
           target_customers: clampStr(body.target_customers, 200),
           unique_selling_point: clampStr(body.unique_selling_point, 200),
@@ -366,13 +367,15 @@ async function createDemo(request, env) {
           sections: ["about", "services"],
         },
       });
-      if (gen && gen.content) {
+      if (gen?.content?.about && gen.content.tagline) {
         content.content.tagline = tagline || gen.content.tagline || content.content.tagline;
         content.content.about = about || gen.content.about || content.content.about;
         if (!services.length && Array.isArray(gen.content.services)) {
           content.content.services = gen.content.services.map((s) => ({ photo: "", category: "", description: "", body: s.body, title: s.title }));
         }
+        if(content.content.services.length&&!content.theme.sections.includes("services"))content.theme.sections.splice(2,0,"services");
         await env.DB.prepare("UPDATE sites SET content=?2 WHERE id=?1").bind(siteId, JSON.stringify(content)).run();
+        copyStatus="generated";
       }
     } catch (e) {
       console.error("AI copy generation failed (non-fatal, demo created without it):", e?.message);
@@ -390,7 +393,7 @@ async function createDemo(request, env) {
   const links = buildSendLinks(businessName, demoUrl, phone, clampStr(body.email, 200));
 
   return json({
-    id: siteId,
+    id: siteId, copy_status:copyStatus,
     demo_url: demoUrl,
     template_id: templateId,
     suggested_message: links.suggestedMessage,
@@ -621,7 +624,7 @@ async function callAiWorker(env, ownerId, path, body) {
     const resp = env.AI_WORKER
       ? await env.AI_WORKER.fetch(new Request("https://internal" + path, opts))
       : await fetch(env.AI_WORKER_URL.replace(/\/+$/, "") + path, opts);
-    if (!resp.ok) return null;
+    if (!resp.ok) { console.warn("Copy service unavailable",resp.status); return null; }
     return await resp.json();
   } catch (e) {
     console.error("AI worker call failed (non-fatal):", path, e?.message);
@@ -967,6 +970,7 @@ function renderSendBox(data) {
   box.scrollIntoView({ behavior: 'smooth', block: 'center' });
   let html =
     '<strong>' + escapeHtml(data.business_name || 'Demo') + '</strong><br>' +
+    (data.copy_status==='generated'?'AI copy added. Review before sharing.<br>':data.copy_status==='fallback'?'AI unavailable. Please review the supplied wording before sharing.<br>':'') +
     '<a class="btn" href="' + editorUrl + '" target="_blank">Add photos &amp; edit content</a> ' +
     '<a class="btn" style="background:#3a3a3a" href="' + data.demo_url + '" target="_blank">Preview demo</a>' +
     '<div class="hint" style="margin-top:8px">Add real photos and adjust the copy in the editor first, then send once it looks right.</div>' +
@@ -993,12 +997,13 @@ document.getElementById('studio-create').onclick=async function(){
  try{
   f.set('permission','yes');f.set('brand',el('f-name').value);f.set('template',el('f-template').value);
   f.set('phone',el('f-phone').value);
+  f.set('description',el('f-description').value.trim());
   for(const file of el('studio-images').files)f.append('image',file);
   if(el('studio-logo').files.length)f.set('logo',el('studio-logo').files[0]);
   const r=await fetch('/api/private-demo',{method:'POST',headers:{Authorization:'Bearer '+getKey()},body:f});
   const d=await r.json();
   if(!r.ok)throw Error(d.error||'Could not create preview.');
-  out.textContent='Anyone with this link can view it for 24 hours. Copy and share manually with the intended customer. Nothing has been sent. ';
+  out.textContent=(d.copy_status==='generated'?'AI copy added. Review before sharing. ':d.copy_status==='fallback'?'Using your original description. ':'')+'Anyone with this link can view it for 24 hours. Copy and share manually with the intended customer. Nothing has been sent. ';
   const link=document.createElement('a');link.href=d.url;link.textContent=d.url;link.target='_blank';link.rel='noreferrer';out.append(link);
   el('studio-ok').checked=false;el('studio-images').value='';el('studio-logo').value='';
  }catch(e){out.textContent=e.message}

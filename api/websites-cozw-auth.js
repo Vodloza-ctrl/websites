@@ -751,10 +751,10 @@ async function importWhatsApp(request,env,origin,native=null) {
     const names=(d.offer||'').split(/,|\s+and\s+/i).map(s=>s.trim()).filter(Boolean);
     const items=d.items?.length?d.items:names.map(name=>({name,price:''}));
     const retail=d.itemType?d.itemType==='products':['bold-retail','grocery-fmcg','hardware-store','fashion-retail','boutique-fashion'].includes(template);
-    Object.assign(c,{business_name:d.brand,about:d.description||d.offer||"",location:d.city,hours:d.hours,tagline:d.offer,hero_headline:d.brand,hi_hero_headline:d.brand,
+    Object.assign(c,{business_name:d.brand,about:d.copyAbout||d.description||d.offer||"",location:d.city,hours:d.hours,tagline:d.copyTagline||d.offer,hero_headline:d.brand,hi_hero_headline:d.brand,
       contact:{},images:{gallery:[]},services:retail?[]:items.map(i=>({title:i.name,name:i.name,price:i.price?'$'+i.price:''})),
       products:[],
-      _brief:{business_name:d.brand,industry:template,city:d.city,services:names,description:d.offer,hours:d.hours,channel:d.channel}});
+      _brief:{business_name:d.brand,industry:template,city:d.city,services:names,description:d.description||d.offer,hours:d.hours,channel:d.channel}});
     if(retail)c._brief.catalogue=items.slice(0,6);
     if(template==='grill-house')c.menu=c.services;
   }
@@ -853,9 +853,16 @@ async function createSite(request, env, origin) {
   }
   const id         = "site_" + uid(8);
   const slug       = await uniqueSlug(env, slugify(siteName), null);
+  // Save the original brief in the first write, before any network call for copy.
+  const b=body.brief;
+  const phone=clamp(b?.phone,40);
+  const brief=b?{business_name:siteName,description:clamp(b.description,4000),industry:clamp(b.industry,100),
+    city:clamp(b.city,120),target_customers:clamp(b.target_customers,300),unique_selling_point:clamp(b.unique_selling_point,500),
+    services:Array.isArray(b.services)?b.services.slice(0,30).map(x=>clamp(x,150)).filter(Boolean):[]}:null;
   const content    = JSON.stringify({
     theme:   { palette: paletteFor(templateId), font_pair: fontFor(templateId) },
-    content: { business_name: siteName, tagline: "" }
+    content: { business_name: siteName, tagline: "", ...(brief?{_brief:brief,about:brief.description,location:brief.city,
+      contact:{phone,whatsapp:phone},services:brief.services.map(title=>({title,body:""}))}:{}) }
   });
   await env.DB.prepare(
     "INSERT INTO sites (id,owner_id,site_name,status,draft_subdomain,template_id,plan,content,updated_at) " +
@@ -982,7 +989,7 @@ async function generateContent(request, env, origin, id) {
   ).bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (row.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  if (!env.AI_WORKER_URL || !env.AI_SERVICE_SECRET)
+  if ((!env.AI_WORKER && !env.AI_WORKER_URL) || !env.AI_SERVICE_SECRET)
     return jsonResp({ error: "ai_not_configured" }, 503, origin);
   const genUsed = Number(row.ai_gen_used) || 0;
   if (genUsed >= GEN_CAP_STARTER)
@@ -1019,6 +1026,11 @@ async function generateContent(request, env, origin, id) {
   let currentDoc = {}; try { currentDoc = JSON.parse(row.content || "{}"); } catch {}
   if (hasWrapper) aiResult.content._brief = brief; else aiResult._brief = brief;
   const merged = mergeContent(currentDoc, aiResult);
+  if(currentDoc.content?._brief && merged.content){
+    if(!merged.content.about)merged.content.about=currentDoc.content.about||"";
+    if(!merged.content.location)merged.content.location=currentDoc.content.location||brief.city||"";
+    if(currentDoc.content.contact?.whatsapp)merged.content.contact={...merged.content.contact,whatsapp:currentDoc.content.contact.whatsapp};
+  }
   const generated=await env.DB.prepare("UPDATE sites SET content=?2, updated_at=unixepoch() WHERE id=?1 AND owner_id=?3 AND content IS ?4")
     .bind(id, JSON.stringify(merged), ownerId,row.content).run();
   if(!generated.meta.changes)return jsonResp({error:'text_changed'},409,origin);
