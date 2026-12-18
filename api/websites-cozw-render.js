@@ -448,8 +448,9 @@ async function handlePublic(request, env, slug, customDomain) {
   let isPreview = false;
   let isDemo = false;
   let demoToken = null;
-  if (!isLive) {
-    const previewToken = new URL(request.url).searchParams.get('preview_token');
+  const previewParams = new URL(request.url).searchParams;
+  const previewToken = previewParams.get('preview_token');
+  if (!isLive || (previewToken && previewParams.has('appearance'))) {
     if (previewToken) {
       const result = await checkPreviewToken(env.DB, previewToken, site.id);
       if (!result || !result.valid) return render404();
@@ -477,7 +478,7 @@ async function handlePublic(request, env, slug, customDomain) {
   // hostnames with identical content is duplicate content, splits link
   // equity, and risks the wrong (throwaway) URL getting indexed instead
   // of the client's real domain. Use a temporary redirect because the owner can change the primary.
-  if (isLive && (slug || (customDomain && customDomain!==site.custom_domain)) &&
+  if (isLive && !isPreview && (slug || (customDomain && customDomain!==site.custom_domain)) &&
       site.custom_domain && site.custom_domain_status === 'active' && ["GET","HEAD"].includes(request.method)) {
     const target = new URL(request.url);
     target.protocol = 'https:';
@@ -620,6 +621,8 @@ async function handlePublic(request, env, slug, customDomain) {
       }
       html = shellOut;
     }
+    const override = isPreview && !isDemo ? previewParams.get('appearance') : null;
+    html = applyAppearance(html, templateId, override || rawTheme.appearance, rawTheme.custom_accent);
   } catch (err) {
     console.error('Template error:', err);
     return new Response(`Template error: ${err.message}`, { status: 500 });
@@ -845,6 +848,7 @@ async function handleLivePreview(request, env) {
       html = shellOut;
     }
 
+    html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
     return new Response(html, {
       headers: {
         'Content-Type': 'text/html;charset=UTF-8',
@@ -6102,6 +6106,96 @@ function resolvePalette(paletteKey, customAccent) {
     surface: p.surface,
   };
 }
+
+// Template variables have different meanings (e.g. ink is Boutique's background).
+// Groups are page, raised surface, main text, secondary text.
+const APPEARANCE_VARS = {
+  'school-institution':['white','surface navy-mid','ink navy','muted'],
+  'boutique-fashion':['ink','ink2 ink3','paper mist','dim dim2'],
+  'fashion-retail':['white','off','text','text2 mid'],
+  'church':['navy','navy-2 navy-3','paper','paper-dim paper-faint'],
+  'creative-performer':['stage-black','stage-black-2 stage-black-3','paper','paper-dim paper-faint'],
+  'personal-portfolio':['ink','ink-2','paper','paper-dim paper-faint'],
+  'creative-studio':['bg','paper paper2','text','muted'],
+  'creative-photographer':['wall','wall-2 wall-3','ink','ink-soft ink-faint'],
+  'elite-bespoke':['black','','white','text-muted'],
+  'grill-frame':['void','panel','ink','ink-soft'],
+  'hospitality-wild':['void','char','bone','ash'],
+  'advisory-firm':['paper','bg bg2','ink','ink2'],
+  'beauty-atelier':['paper','paper2','ink','stone'],
+  'beauty-maison':['cream','cream2','espresso',''],
+  'beauty-salon':['paper','blush','ink','mink'],
+  'bold-retail':['paper','paper2','ink','ink2 ink3'],
+  'grill-house':['cream','paper','ink','ink2'],
+  'grill-market':['cream','paper','ink','ink-soft'],
+  'grill-noir':['cream','paper cream2','ink','ink-soft'],
+  'grocery-fmcg':['cream','paper','ink','muted'],
+  'hardware-store':['','','',''],
+  'hospitality-inn':['cream','cream-2','ink','ink-2 ink-3'],
+  'hospitality-sands':['paper','plaster','ink','stone'],
+  'medical-clinic':['bg','paper','','muted'],
+  'property-estate':['cream','paper','ink','ink2']
+};
+
+function applyAppearance(html, id, mode, accent) {
+  const backgrounds = {white:'#ffffff',ivory:'#faf8f4',cool:'#f5f7fa',dark:'#101010'};
+  if (typeof mode !== 'string' || !Object.hasOwn(backgrounds,mode) || !Object.hasOwn(APPEARANCE_VARS,id)) return html;
+  const dark = mode === 'dark';
+  const roles = ['page','card','fg','muted'];
+  const vars = APPEARANCE_VARS[id].map((group,i)=>group.split(' ').filter(Boolean)
+    .map(name=>`--${name}:var(--ap-${roles[i]});`).join('')).join('');
+  let css = `:root{
+    --ap-page:${backgrounds[mode]};--ap-card:${dark?'#222225':mode==='white'?'#f6f7f9':'#fff'};
+    --ap-fg:${dark?'#f7f7f7':mode==='ivory'?'#302820':'#172337'};
+    --ap-muted:${dark?'#cdcdd2':'#505762'};
+    --line:${dark?'#ffffff38':'#17233726'};${vars}
+  }
+  html,body{background-color:var(--ap-page);color:var(--ap-fg)}
+  body .wcz-prod-card{background-color:var(--ap-card);color:var(--ap-fg);border-color:var(--line)}
+  body .wcz-prod-name,body .wcz-prod-price{color:var(--ap-fg)}`;
+  if (['church','creative-performer','personal-portfolio','creative-studio','grill-frame','hospitality-wild','elite-bespoke'].includes(id)) {
+    css+=`
+    .bar,.bar.scrolled,.nav-bar,.nav,.nav.scrolled,.cs-nav,.cs-nav.scrolled,.mobile-nav{background:var(--ap-page);color:var(--ap-fg)}
+    .cs-nav-links a,.bar-links a,.nav-links a:not(.nav-cta),.hero-sub,.cs-hero-sub{color:var(--ap-fg)}
+    .hero-media::after,.hero-bg::after,.cs-hero-scrim,.hero-overlay{
+      background:linear-gradient(to top,var(--ap-page),color-mix(in srgb,var(--ap-page) 80%,transparent) 55%,transparent)}`;
+  } else if (dark) {
+    css+=`
+    .nav-bar,.bar,header,#nav,#nav.scrolled{background-color:var(--ap-page);color:var(--ap-fg)}
+    .nav-links a:not(.nav-cta),.nav-logo,.bar-links a{color:var(--ap-fg)}`;
+  }
+  if (id==='school-institution' || id==='boutique-fashion') {
+    const brand = typeof accent==='string' && /^#[0-9a-f]{6}$/i.test(accent) ? accent : 'var(--gold)';
+    css+=`
+    :root{--ap-brand:color-mix(in srgb,${brand} 38%,var(--ap-fg))}
+    .si-hero__bg,.hero-bg,#hero{background-color:var(--ap-page)}
+    .si-hero__bg img,.hero-bg img{opacity:1}
+    .si-hero__bg::after,.hero-bg::after{content:"";position:absolute;inset:0;
+      background:linear-gradient(100deg,var(--ap-page),color-mix(in srgb,var(--ap-page) 90%,transparent) 38%,transparent 98%)}
+    @media(max-width:950px){.si-hero__bg::after,.hero-bg::after{
+      background:linear-gradient(to top,var(--ap-page),color-mix(in srgb,var(--ap-page) 87%,transparent) 60%,transparent)}}
+    .si-nav,.si-mobile-menu,.si-contact,.si-footer,#nav,#nav.scrolled,#nav-mob{background:var(--ap-page);color:var(--ap-fg)}
+    .si-nav,#nav{border-bottom:1px solid var(--line)}
+    .si-stats,.si-testi,.si-about__crest,.si-event__date,.si-prog,.si-contact__map{background:var(--ap-card);color:var(--ap-fg)}
+    .si-hamburger span{background:var(--ap-fg)}
+    .si-nav__name,.si-nav__links a,.si-mobile-menu a,.si-hero__title,.si-hero__sub,.si-stat__lbl,
+    .si-testi__text,.si-testi__name,.si-about__crest-text,.si-event__month,.si-contact__head .si-h2,
+    .si-contact__sub,.si-contact__detail span,.si-footer__copy,.si-footer__social a,.hero-sub{color:var(--ap-fg);opacity:1}
+    .si-hero__title em,.si-hero__eyebrow,.si-stat__num,.si-label,.si-prog__cat,.si-member__role,.si-testi__role,
+    .cinfo-label,.contact-cta h3 span,.si-contact__detail strong,.si-event__day,.si-about__crest-text strong,.hero-h1 em,.hero-eyebrow,.sec-eyebrow,.gold,.nav-wa{
+      color:var(--ap-brand)}
+    .si-nav__links .si-nav__cta,.si-nav__cta,.si-btn--gold,.btn-primary,.nav-wa:hover{
+      background:var(--ap-brand)!important;color:var(--ap-page)!important}
+    .si-btn--outline,.btn-ghost{background:var(--ap-page);color:var(--ap-fg)!important;border-color:var(--ap-fg)!important}
+    .si-btn--wa{color:#082614}
+    .si-contact .si-btn--outline{color:var(--ap-fg)!important}`;
+  }
+  if (id==='hardware-store') css+=`
+    header,.about,.stat-item{background:var(--ap-page)}
+    .logo,.nav-links a,.about h2,.about p,.stat-item,.section-title{color:var(--ap-fg)}`;
+  return html.replace('</head>',()=>`<style id="wcz-appearance">${css}</style></head>`);
+}
+
 
 function buildPaletteOverride(templateId, paletteKey, customAccent) {
   if (!paletteKey && !customAccent) return '';

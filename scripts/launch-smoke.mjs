@@ -954,7 +954,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   try {
     globalThis.fetch=async url=>{
       const path=new URL(url).pathname;
-      assert.match(path,/^\/templates\/school-institution\/(index\.html|config\.json)$/);
+      assert.match(path,/^\/templates\/(?:school-institution|boutique-fashion)\/(index\.html|config\.json)$/);
       return new Response(await readFile(new URL('..'+path,import.meta.url)));
     };
     const demo=await (await outreach.fetch(request('/api/demos',{business_name:'School Fixture',template_id:'school-institution',
@@ -965,6 +965,20 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     assert.match(html,/si-prog__name">Maths club/);
     assert.match(html,/id="wcz-rev-submit"/);
     for(const [,script] of html.matchAll(/<script>([\s\S]*?)<\/script>/gi)) new Script(script);
+    assert.doesNotMatch(html,/id="wcz-appearance"/);
+    for (const template of ['school-institution','boutique-fashion']) {
+      for (const [mode,colour] of Object.entries({white:'#ffffff',ivory:'#faf8f4',cool:'#f5f7fa',dark:'#101010',original:null,'</style>':null})) {
+        content.theme.appearance=mode;
+        sqlite.prepare('UPDATE sites SET template_id=?, content=? WHERE id=?').run(template,JSON.stringify(content),demo.id);
+        const url=new URL(demo.demo_url);
+        url.searchParams.set('appearance','cool'); // Public demo must keep the saved design.
+        const response=await render.fetch(new Request(url),{DB:db});
+        assert.equal(response.status,200);
+        const page=await response.text();
+        assert.equal(page.includes('id="wcz-appearance"'),!!colour);
+        if(colour) assert.ok(page.includes('--ap-page:'+colour+';'));
+      }
+    }
   } finally {globalThis.fetch=previousFetch}
   console.log('Outreach authentication, private studio and school preview scripts passed');
 }

@@ -323,6 +323,15 @@ img{display:block;max-width:100%}
 .selected-domain-summary .label{font-size:12px;color:var(--ink3)}
 .selected-domain-summary .domain-name{font-size:16px;font-weight:700;color:var(--ink)}
 .selected-domain-summary .cost{font-size:14px;color:var(--green);font-weight:600}
+
+.appearance-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
+.appearance-options label{position:relative;cursor:pointer}
+.appearance-options input{position:absolute;opacity:0;width:1px;height:1px}
+.appearance-options span{display:block;border:1px solid #cad1dd;border-radius:10px;padding:5px 5px 8px;text-align:center;font-size:12px;font-weight:600}
+.appearance-options b{display:block;border:1px solid #80808036;border-radius:6px;font:24px/46px Georgia,serif;margin-bottom:6px}
+.appearance-options input:checked+span{border-color:#2463cf;box-shadow:0 0 0 1px #2463cf}
+.appearance-options input:focus-visible+span{outline:2px solid currentColor;outline-offset:3px}
+#appearanceHelp{margin:12px 0 0;font-size:13px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -730,6 +739,18 @@ img{display:block;max-width:100%}
     </div>
     <div class="tab-section" id="tab-design">
       <div class="panel" style="margin-bottom:16px"><div class="panel-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><div style="font-size:13.5px;font-weight:600;color:var(--ink)">Current template: <span id="currentTemplateLabel" style="color:var(--green)">Loading…</span></div><div style="font-size:12px;color:var(--ink3);margin-top:2px">Switching template keeps your business info and images — only the visual design changes.</div></div><a class="btn btn-ghost btn-sm" id="changeTemplateBtn" href="#" onclick="openTplModalV3();return false;">⊞ Change template</a></div></div>
+      <div class="panel"><div class="panel-head"><h2 id="appearanceTitle">Website appearance</h2></div>
+        <div class="panel-body">
+          <div class="appearance-options" role="radiogroup" aria-labelledby="appearanceTitle" aria-describedby="appearanceHelp">
+            <label><input type="radio" name="appearance" value="original" checked><span><b aria-hidden="true" style="background:linear-gradient(110deg,#fff 50%,#202631 50%);color:transparent">Aa</b>Original</span></label>
+            <label><input type="radio" name="appearance" value="white"><span><b aria-hidden="true" style="background:#ffffff;color:#202631">Aa</b>Pure White</span></label>
+            <label><input type="radio" name="appearance" value="ivory"><span><b aria-hidden="true" style="background:#faf8f4;color:#392c22">Aa</b>Soft Ivory</span></label>
+            <label><input type="radio" name="appearance" value="cool"><span><b aria-hidden="true" style="background:#f5f7fa;color:#192d41">Aa</b>Cool White</span></label>
+            <label><input type="radio" name="appearance" value="dark"><span><b aria-hidden="true" style="background:#101010;color:#fff">Aa</b>Dark</span></label>
+          </div>
+          <p id="appearanceHelp">Preview a background and matching text colours, then save to keep them. Original restores the template’s own colours with your selected palette.</p>
+        </div>
+      </div>
       <div class="panel"><div class="panel-head"><h2>Colour palette</h2></div><div class="panel-body"><div class="fld-group"><label class="fld-label">Choose a palette <span class="fld-hint">— sets the overall colour mood of your site</span></label><div class="palette-grid" id="paletteGrid"></div></div><div class="divider"></div><div class="fld-group"><label class="fld-label" for="f_custom_accent">Brand colour override <span class="fld-hint">optional</span></label><div style="display:flex;align-items:center;gap:12px;margin-top:4px"><input type="color" id="f_custom_accent_picker" style="width:44px;height:44px;border:1.5px solid var(--line);border-radius:var(--r-xs);padding:2px;cursor:pointer;background:#fff" oninput="onAccentPick(this.value)"><input class="fld-input" id="f_custom_accent" placeholder="#e91e8c" style="flex:1;font-family:monospace" oninput="onAccentInput(this.value)" maxlength="7"><button class="btn btn-ghost btn-sm" onclick="clearAccent()" id="clearAccentBtn" style="display:none">Clear</button></div></div></div></div>
       <div class="panel"><div class="panel-head"><h2>Favicon preview</h2></div><div class="panel-body"><div style="display:flex;align-items:center;gap:16px"><canvas id="faviconCanvas" width="64" height="64" style="border-radius:12px;border:1px solid var(--line);flex-shrink:0"></canvas><div><div style="font-size:13.5px;font-weight:600;color:var(--ink);margin-bottom:4px">Auto-generated from your business name</div><div style="font-size:12.5px;color:var(--ink3);line-height:1.5">Uses your initials and brand colour. Updates automatically when you change your business name or colour.</div></div></div></div></div>
       <div class="panel"><div class="panel-head"><h2>Site font</h2></div><div class="panel-body"><div class="fld-group"><label class="fld-label">Font style</label><div class="font-grid" id="fontGrid"></div></div></div></div>
@@ -1936,7 +1957,24 @@ window.updateFaviconPreview = updateFaviconPreview;
 function currentPaletteAccent(){var palette=(state.content&&state.content.theme&&state.content.theme.palette)||"";var found=PALETTES_UI.find(function(p){return p.key===palette;});return found?found.accent:"#15924B";}
 function roundRect(ctx2,x,y,w,h,r){ctx2.beginPath();ctx2.moveTo(x+r,y);ctx2.lineTo(x+w-r,y);ctx2.quadraticCurveTo(x+w,y,x+w,y+r);ctx2.lineTo(x+w,y+h-r);ctx2.quadraticCurveTo(x+w,y+h,x+w-r,y+h);ctx2.lineTo(x+r,y+h);ctx2.quadraticCurveTo(x,y+h,x,y+h-r);ctx2.lineTo(x,y+r);ctx2.quadraticCurveTo(x,y,x+r,y);ctx2.closePath();}
 function luminanceFromHex(hex){if(!hex||hex.length<7)return 0;var r=parseInt(hex.slice(1,3),16)/255,gv=parseInt(hex.slice(3,5),16)/255,b=parseInt(hex.slice(5,7),16)/255;var toL=function(c){return c<=0.04045?c/12.92:Math.pow((c+0.055)/1.055,2.4);};return 0.2126*toL(r)+0.7152*toL(gv)+0.0722*toL(b);}
-function initDesignTab(){var savedAccent=(state.content&&state.content.theme&&state.content.theme.custom_accent)||"";if(savedAccent){document.getElementById("f_custom_accent").value=savedAccent;document.getElementById("f_custom_accent_picker").value=savedAccent;document.getElementById("clearAccentBtn").style.display="";}buildSectionsList();buildPaletteGrid();buildFontGrid();updateFaviconPreview();}
+var appearancePreview = null;
+function initDesignTab(){
+  var options=document.querySelectorAll('.appearance-options input');
+  var saved=state.content?.theme?.appearance;
+  var selected=Array.from(options).find(function(input){return input.value===saved;});
+  (selected||options[0]).checked=true;
+  options.forEach(function(input){
+    input.onchange=function(){
+      if(!input.checked)return;
+      var theme=state.content.theme||(state.content.theme={});
+      if(input.value==="original")delete theme.appearance;
+      else theme.appearance=input.value;
+      appearancePreview=input.value;
+      window.markDirty();
+      window.refreshPreview();
+    };
+  });
+  var savedAccent=(state.content&&state.content.theme&&state.content.theme.custom_accent)||"";if(savedAccent){document.getElementById("f_custom_accent").value=savedAccent;document.getElementById("f_custom_accent_picker").value=savedAccent;document.getElementById("clearAccentBtn").style.display="";}buildSectionsList();buildPaletteGrid();buildFontGrid();updateFaviconPreview();}
 window.changeTemplate=function(){if(state.dirty){if(!confirm("Save your current changes first?\n\nClick OK to save now, then you can choose a new template.")){return;}onSave().then(function(){location.href="https://app.websites.co.zw/new/?switch=1&from="+encodeURIComponent(siteId);});return;}location.href="https://app.websites.co.zw/new/?switch=1&from="+encodeURIComponent(siteId);};
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
 
@@ -1972,7 +2010,10 @@ async function loadPreview(){
     clearTimeout(previewWait);
     if(loading)loading.style.display="none";frame.style.display="block";
     setTimeout(function(){ injectThemeIntoPreview(); }, 500);
-  };frame.src=r.data.preview_url;}
+  };
+  var previewUrl=new URL(r.data.preview_url,location.href);
+  if(appearancePreview)previewUrl.searchParams.set("appearance",appearancePreview);
+  frame.src=previewUrl.href;}
 }
 window.exitEditor=function(){if(state.dirty&&!confirm("You have unsaved changes. Leave without saving?"))return;location.href=DASH_URL;};
 
