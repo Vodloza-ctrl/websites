@@ -3227,7 +3227,7 @@ export class MerchantDirectory extends WorkerEntrypoint {
       return Response.json({...config,...await r.json()});
     }
     if(action==='editing'&&Number.isInteger(ts)){
-      const row=await db.prepare(`SELECT m.link_id link,substr(s.site_name,1,70) title,
+      const row=await db.prepare(`SELECT m.link_id link,substr(s.site_name,1,70) title,s.template_id='school-institution' school,
         EXISTS(SELECT 1 FROM merchant_images g WHERE g.link_id=m.link_id AND g.enabled<=?2) images,
         EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=m.link_id AND g.enabled_at<=?2) products,
         EXISTS(SELECT 1 FROM merchant_copy g WHERE g.link_id=m.link_id AND g.enabled<=?2) copy
@@ -3474,7 +3474,7 @@ async function siteCopy(request,env,origin,wa){
     .bind(wa.identity,wa.ts).first():
     await db.prepare(select+` FROM sites s JOIN owners o ON o.id=s.owner_id WHERE s.owner_id=?1 AND s.id=?2 AND ${eligible}`)
       .bind(owner,String(body?.site||'')).first();
-  if(!site)return fail(wa?'Link your number and choose Enable text editing in your dashboard.\n'+dashboard:'Choose a website you own.',403);
+  if(!site)return fail(wa?'Let’s connect your website first. Open your dashboard, link this WhatsApp number and choose Enable text editing. Then tell me what you’d like to change.\n'+dashboard:'Choose a website you own.',403);
   const editor='https://www.websites.co.zw/editor/?site='+encodeURIComponent(site.id);
   const fields=Object.entries(copyFields(site.template_id));
   if(!fields.length)return fail('Please use the full editor for this design.\n'+editor);
@@ -3492,8 +3492,11 @@ async function siteCopy(request,env,origin,wa){
     return result({message:'Preview cancelled. Your website is unchanged.'});
   }
   if(!wa&&body.action==='read')return result({title,live,version,fields:fields.map(([key,[label,max]])=>({key,label,max,value:typeof c[key]==='string'?c[key]:''}))});
-  if(wa&&/^MY SCHOOL$/i.test(command))return result({message:site.template_id==='school-institution'?
-    title+'\nTry SET NOTICE TO Friday is consultation day, SET STATUS TO Open, SET FEES TO your fee details, or MY TEXT. Review before saving. For dates, forms, design and photos open your editor.\n'+editor:'Choose the school template in your editor.\n'+editor});
+  const school=site.template_id==='school-institution';
+  if(wa&&school&&command==='SCHOOL EDITOR')return result({message:'You can do that in your school editor. Open the link and sign in. Choose Term dates for the calendar, Public PDF downloads for forms or Brand and homepage for colours.\n'+editor});
+  if(wa&&school&&/^(?:MY SCHOOL|MY TEXT|EDIT TEXT)$/i.test(command))return result({message:
+    'What would you like to change on '+title+'? Just tell me in your own words.\n\n“Post a notice”\n“Admissions are open for 2027”\n“Our fees are $150 per term”\n“Make our welcome message warmer”\n\nI’ll show you a preview first. For forms and term dates, open your school editor.\n'+editor});
+  if(wa&&/^MY SCHOOL$/i.test(command))return result({message:'You can choose the school design in your editor.\n'+editor});
   const help=()=>result({message:title+' · Choose a section\n'+fields.map(([,v])=>v[0]).join(', ')+
     '\n\nTry “Edit my '+fields[0][1][0]+' to sound more professional” or “Set '+fields[0][1][0]+' to Your own words”. You’ll see a preview before anything changes.\n'+editor});
   let action=body.action,key=body.key,value=body.value,instruction=body.instruction;
@@ -3529,8 +3532,9 @@ async function siteCopy(request,env,origin,wa){
   }
   if(!copySafe(value,max))return fail('Enter plain text up to '+max+' characters without links or code.');
   value=value.trim();
-  if(site.template_id==='school-institution'){
-    if(key==='status'&&!/^(open|closed|waiting list)$/i.test(value))return fail('Choose Open, Closed or Waiting list.');
+  const admission=school&&wa&&key==='status'&&/^(Open|Closed) for (20[0-9]{2})$/.exec(value);
+  if(school){
+    if(key==='status'&&!admission&&!/^(open|closed|waiting list)$/i.test(value))return fail('Choose Open, Closed or Waiting list.');
     if(key==='intake'&&!/^20[0-9]{2}$/.test(value))return fail('Enter a four-digit year.');
   }
   if(value===old)return fail('That text is already saved.');
@@ -3539,12 +3543,14 @@ async function siteCopy(request,env,origin,wa){
     const held=await db.prepare(`UPDATE merchant_copy SET code=?1,preview=?2,deadline=unixepoch()+600
       WHERE link_id=?3 AND enabled<=?4`).bind(code,JSON.stringify({key,value,version}),site.link_id,wa.ts).run();
     if(!held.meta.changes)return stale();
+    if(school)return result({message:title+' · '+(key==='status'?'Admissions':label)+'\n\n'+value+'\n\n'+(live?'Use this on your live site?':'Save this to your draft?')+'\nSend SAVE TEXT '+code+' within 10 minutes or CANCEL TEXT.',code});
     return result({message:title+' · '+label+'\nCurrent\n'+(old.slice(0,900)||'No custom text')+'\n\nProposed\n'+value+
       '\n\nCheck every detail. '+(live?'This updates your live site.':'This saves your site without publishing it.')+
       '\nSend SAVE TEXT '+code+' within 10 minutes or CANCEL TEXT.',code});
   }
   if(action!=='save'||(!wa&&body.approved!==true))return fail('Review and approve the text first.');
-  c[key]=value;
+  if(admission){c.status=admission[1];c.intake=admission[2]}
+  else c[key]=value;
   c._copyVersion=uid();
   const guard=wa?` AND EXISTS (SELECT 1 FROM merchant_copy g JOIN merchant_links m ON g.link_id=m.link_id AND g.owner_id=m.owner_id
     WHERE g.link_id=?8 AND g.code=?9 AND g.deadline>unixepoch() AND m.expires>unixepoch() AND m.phone_hash=?10
@@ -3559,6 +3565,7 @@ async function siteCopy(request,env,origin,wa){
     await purgePublicCache(env,site.id);
     if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
   }
+  if(wa&&school)return result({message:'Done! I’ve saved the '+label.toLowerCase()+' for '+title+'. '+(live?'It may take a few minutes to appear online.':'Your site is still a draft.')});
   return result({message:title+' · '+label+' saved. '+(live?'Your live site may take a few minutes to refresh.':'Your publishing status is unchanged.')});
 }
 

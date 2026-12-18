@@ -853,8 +853,15 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     assert.equal((await auth.fetch(request(previewPath,schoolDraft),env)).status,401);
     assert.equal((await auth.fetch(request(previewPath,schoolDraft,headers),env)).status,200);
     assert.ok(!sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content.includes('Draft only'));
-    assert.match(await chatCopy('MY SCHOOL'),/SET NOTICE/);
+    assert.match(await chatCopy('MY SCHOOL'),/Post a notice/);
+    assert.equal((await lookup('editing',{})).school,1);
+    assert.match(await chatCopy('SCHOOL EDITOR'),/school editor/);
     assert.match(await chatCopy('Set status to Tomorrow'),/Choose Open/);
+    const pair=await chatCopy('Set status to Open for 2027');
+    assert.match(pair,/Open for 2027/);
+    assert.match(await chatCopy(pair.match(/SAVE TEXT [a-f0-9]+/)[0]),/saved/);
+    const applied=JSON.parse(sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content).content;
+    assert.equal(applied.intake,'2027');assert.equal(applied.status,'Open');
     const note=await chatCopy('Set notice to School opens on Monday');
     const approval=note.match(/SAVE TEXT [a-f0-9]+/)[0];
     assert.ok(!sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content.includes('opens on Monday'));
