@@ -950,7 +950,23 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const upload=key=>outreach.fetch(new Request('https://example.test/api/private-demo',{method:'POST',body:data,headers:{Authorization:'Bearer '+key}}),staff);
   assert.equal((await upload('wrong')).status,401);
   assert.equal((await upload('test')).status,200);
-  console.log('Outreach authentication and private studio service passed');
+  const previousFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async url=>{
+      const path=new URL(url).pathname;
+      assert.match(path,/^\/templates\/school-institution\/(index\.html|config\.json)$/);
+      return new Response(await readFile(new URL('..'+path,import.meta.url)));
+    };
+    const demo=await (await outreach.fetch(request('/api/demos',{business_name:'School Fixture',template_id:'school-institution',
+      generate_ai_copy:false},{Authorization:'Bearer test'}),{...staff,DB:db,OUTREACH_OWNER_ID:'salon-demo-owner'})).json();
+    const content={theme:{sections:['hero','services','reviews','contact']},content:{business_name:'School Fixture',services:[{name:'Maths club'}]}};
+    sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(content),demo.id);
+    const html=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+    assert.match(html,/si-prog__name">Maths club/);
+    assert.match(html,/id="wcz-rev-submit"/);
+    for(const [,script] of html.matchAll(/<script>([\s\S]*?)<\/script>/gi)) new Script(script);
+  } finally {globalThis.fetch=previousFetch}
+  console.log('Outreach authentication, private studio and school preview scripts passed');
 }
 
 // A separate identity verification purpose for chat. Real Workers, no external payment or mail.

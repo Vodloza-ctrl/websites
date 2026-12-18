@@ -271,6 +271,11 @@ function renderEngine(templateHtml, site, config, extraTokens) {
     (_, flag, inner) => tokens[flag] ? inner : ''
   );
 
+  if (extraTokens?.schoolSections) {
+    html = html.replace(/id="(siProgrammes|siTeam|siEvents|siGallery|siTestimonials|siReviews|siPress)"><\/div>/g,
+      (_, id) => `id="${id}"><!--WCZ:${id}--></div>`);
+    Object.assign(tokens, extraTokens.schoolSections);
+  }
   html = html.replace(/<!--WCZ:(\w+)-->/g, (_, key) => {
     const val = tokens[key];
     return val !== undefined ? String(val) : '';
@@ -3879,18 +3884,13 @@ async function buildTemplateExtras(c, site, config, env) {
     const galleryHtml = buildSchoolGalleryHtml(c);
     const testiHtml = buildSchoolTestiHtml(c);
 
-    extras.__inject_script = `<script>
-(function(){
-  function inj(id,h){var el=document.getElementById(id);if(el&&h)el.innerHTML=h;}
-  inj('siProgrammes',${JSON.stringify(programmesHtml)});
-  inj('siTeam',${JSON.stringify(teamHtml)});
-  inj('siEvents',${JSON.stringify(eventsHtml)});
-  inj('siGallery',${JSON.stringify(galleryHtml)});
-  inj('siTestimonials',${JSON.stringify(testiHtml)});
-  inj('siReviews',${JSON.stringify(extras.reviews_section_html)});
-  inj('siPress',${JSON.stringify(extras.press_section_html)});
-})();
-<\/script>`;
+    // Render school sections directly. Reviews contain their own script tag,
+    // which previously ended the surrounding injection script mid-string.
+    extras.schoolSections = {
+      siProgrammes: programmesHtml, siTeam: teamHtml, siEvents: eventsHtml,
+      siGallery: galleryHtml, siTestimonials: testiHtml,
+      siReviews: extras.reviews_section_html, siPress: extras.press_section_html
+    };
 
     // Reorder — sections.indexOf gives each section's position directly
     // since `sections` is already the resolved theme.sections array above.

@@ -1273,7 +1273,13 @@ window.updateVideoPreview = function() {
   state.images=(inner.images&&typeof inner.images==="object")?inner.images:{};
   state.gallery=Array.isArray(inner.images&&inner.images.gallery)?inner.images.gallery:[];
   if (raw.favicon) { window._storedFavicon = raw.favicon; }
-  populateForm();renderGallery();renderImagePreviews();updateBudget(null);initDesignTab();loadMerchantStatus();loadProducts();
+  populateForm();renderGallery();renderImagePreviews();updateBudget(null);initDesignTab();
+  if(outreachMode){
+    document.querySelectorAll('[data-tab="products"]').forEach(function(el){el.style.display='none';});
+  }else{
+    loadMerchantStatus();
+    loadProducts();
+  }
   document.getElementById("topSiteName").textContent=state.site.site_name||"Your site";
   document.getElementById("pubUrl").textContent=(state.site.draft_subdomain||"yoursite")+".websites.co.zw";
   var badge=document.getElementById("statusBadge");
@@ -1936,17 +1942,35 @@ function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return
 
 window.togglePreview=function(){var d=document.getElementById("previewDrawer");state.previewOpen=!state.previewOpen;d.classList.toggle("open",state.previewOpen);if(state.previewOpen)loadPreview();};
 window.refreshPreview=function(){if(state.previewOpen||window.innerWidth>=900)loadPreview();};
-var _previewTokenTimer=null;
+var _previewTokenTimer=null, previewSequence=0, previewWait=null;
 function startPreviewAutoRefresh(){if(_previewTokenTimer)clearInterval(_previewTokenTimer);_previewTokenTimer=setInterval(function(){if(state.previewOpen)loadPreview();},4*60*1000);}
 async function loadPreview(){
   var slug=state.site&&state.site.draft_subdomain;
   var loading=document.getElementById("previewLoading");var frame=document.getElementById("previewFrame");var loadingP=loading?loading.querySelector("p"):null;
   if(!siteId||!slug){if(loadingP)loadingP.textContent="Save your site first to preview it";if(loading)loading.style.display="flex";if(frame)frame.style.display="none";return;}
   if(loading)loading.style.display="flex";if(frame)frame.style.display="none";if(loadingP)loadingP.textContent="Loading preview…";
-  var r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token");
-  if(!r.ok||!r.data||!r.data.preview_url){var msg=(r.data&&r.data.error==="no_subdomain")?"Save your site first to preview it":"Couldn't load preview — tap Refresh to try again";if(loadingP)loadingP.textContent=msg;return;}
+  var seq=++previewSequence;
+  clearTimeout(previewWait);
+  var controller=new AbortController();
+  previewWait=setTimeout(function(){
+    if(seq!==previewSequence)return;
+    controller.abort();
+    if(frame && frame.getAttribute("src") && frame.dataset.previewSeq===String(seq)){
+      // A slow third-party asset can delay iframe load after the page is visible.
+      if(loading)loading.style.display="none";
+      frame.style.display="block";
+    }else if(loadingP)loadingP.textContent="Preview timed out. Tap Refresh to retry.";
+  },12000);
+  var r;
+  try{r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token",{signal:controller.signal});}
+  catch(e){r={ok:false};}
+  if(seq!==previewSequence)return;
+  if(!r.ok||!r.data||!r.data.preview_url){clearTimeout(previewWait);var msg=(r.data&&r.data.error==="no_subdomain")?"Save your site first to preview it":"Couldn't load preview — tap Refresh to try again";if(loadingP)loadingP.textContent=msg;return;}
   var urlLabel=document.getElementById("previewUrlLabel");if(urlLabel)urlLabel.textContent=slug+".websites.co.zw";
-  if(frame){frame.onload=function(){if(loading)loading.style.display="none";frame.style.display="block";
+  if(frame){frame.dataset.previewSeq=String(seq);frame.onload=function(){
+    if(seq!==previewSequence)return;
+    clearTimeout(previewWait);
+    if(loading)loading.style.display="none";frame.style.display="block";
     setTimeout(function(){ injectThemeIntoPreview(); }, 500);
   };frame.src=r.data.preview_url;}
 }
@@ -2535,10 +2559,12 @@ var bookingsState = { list: [], filter: "all", loaded: false, tier: null, week: 
 // owned[id] is undefined until loaded -- treat undefined as NOT owned
 // (fail closed) anywhere this gates a switch, same as bookingsState.tier
 // being null blocks Pro-only fields until the real check comes back.
-var templateEntitlements = { owned: {}, loaded: false };
+// Outreach edits a single draft and has no merchant or billing session.
+var studioDraft = new URLSearchParams(location.search).get('outreach') === '1';
+var templateEntitlements = { owned: {}, loaded: studioDraft };
 
 async function fetchTemplateEntitlements() {
-  if (!siteId) { templateEntitlements.owned = {}; templateEntitlements.loaded = true; return; }
+  if (studioDraft || !siteId) { templateEntitlements.owned = {}; templateEntitlements.loaded = true; return; }
   var premiumIds = TEMPLATES_V3.filter(function(t){ return t.premium; }).map(function(t){ return t.id; });
   await Promise.all(premiumIds.map(async function(id) {
     var r = await paymentsApi("/addon-status?site_id=" + encodeURIComponent(siteId) + "&addon_type=" + encodeURIComponent("template:" + id));
@@ -3147,7 +3173,7 @@ window.renderTplCatFilters=function renderTplCatFilters(){
   var host=document.getElementById("tplCatFilters");
   if(!host)return;
   var presentCats=[];
-  TEMPLATES_V3.forEach(function(t){ if(presentCats.indexOf(t.cat)===-1) presentCats.push(t.cat); });
+  TEMPLATES_V3.forEach(function(t){ if(studioDraft && t.premium && t.id!==g("f_template"))return; if(presentCats.indexOf(t.cat)===-1) presentCats.push(t.cat); });
   var cats=["all"].concat(presentCats);
   host.innerHTML=cats.map(function(c){
     var label=TPL_CAT_LABELS[c]||c;
@@ -3158,7 +3184,9 @@ window.renderTplGrid=function renderTplGrid(){
   var curTpl=g("f_template")||"bold-retail";
   var mbody=document.getElementById("tplModalBody");
   if(!mbody)return;
-  var list=tplActiveCat==="all"?TEMPLATES_V3:TEMPLATES_V3.filter(function(t){return t.cat===tplActiveCat;});
+  var list=TEMPLATES_V3.filter(function(t){
+    return (!studioDraft || !t.premium || t.id===curTpl) && (tplActiveCat==="all" || t.cat===tplActiveCat);
+  });
   mbody.innerHTML=list.map(function(t){
     var locked = !!(t.premium && !templateEntitlements.owned[t.id]);
     var owned  = !!(t.premium && templateEntitlements.owned[t.id]);
@@ -3203,7 +3231,7 @@ function bespokeUpsellHtml(curTpl){
 window.onTplCardClick=function(tpl){
   var tmeta=TEMPLATES_V3.find(function(t){return t.id===tpl;})||{};
   var locked = !!(tmeta.premium && !templateEntitlements.owned[tpl]);
-  if (locked) { renderTplPurchaseView(tmeta); return; }
+  if (locked) { if (!studioDraft) renderTplPurchaseView(tmeta); return; }
   selectTemplateV3(tpl);
 };
 
