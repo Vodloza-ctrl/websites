@@ -332,6 +332,18 @@ img{display:block;max-width:100%}
 .appearance-options input:checked+span{border-color:#2463cf;box-shadow:0 0 0 1px #2463cf}
 .appearance-options input:focus-visible+span{outline:2px solid currentColor;outline-offset:3px}
 #appearanceHelp{margin:12px 0 0;font-size:13px;line-height:1.5}
+
+body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab="products"],.school-editor [data-tab="music"]{display:none!important}
+#schoolTools summary{font-weight:650;padding:16px 0;cursor:pointer;border-top:1px solid #8995a533}
+#schoolTools input,#schoolTools select,#schoolTools textarea{display:block;width:100%;margin:6px 0;min-width:0;max-width:100%}
+#schoolTools input[type=color]{height:44px;padding:4px}
+.school-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:10px;margin-bottom:14px}
+.school-grid label{font-size:13px;font-weight:600;min-width:0}
+.school-actions{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0 14px}
+.school-actions button,#schoolTools button,.school-actions select{border:1px solid #8995a566;border-radius:8px;padding:8px 10px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+.school-actions button:hover,#schoolTools button:hover{background:#15924b18}
+#ownerTools{padding:6px 12px}
+#draftState{font-size:12px}
 </style>
 </head>
 <body>
@@ -382,7 +394,12 @@ img{display:block;max-width:100%}
     </div>
   </nav>
   <main class="main" id="mainArea">
+    <div id="ownerTools" class="school-actions">
+      <button data-op="undo">Undo</button><button data-op="redo">Redo</button><button data-op="recover">Restore draft</button>
+      <button data-op="preview">Preview</button><button data-op="width">Phone / full</button>
+      <small id="draftState" role="status">Drafts stay in this tab. Save updates a live website.</small></div>
     <div class="tab-section active" id="tab-basics">
+      <section id="schoolPanel" class="panel"></section>
       <div class="ai-box">
         <div class="ai-box-eyebrow">✦ AI Site Builder</div>
         <h3>Generate your full website in seconds</h3>
@@ -1138,6 +1155,8 @@ function injectThemeIntoPreview() {
 }
 
 window.onSave = async function() {
+  if(!checkSchool())return;
+  clearTimeout(draftTimer);checkpoint();
   var btn = document.getElementById("saveBtn");
   if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
   try {
@@ -1173,7 +1192,10 @@ window.onSave = async function() {
       return;
     }
     state.dirty = false;
+    try{sessionStorage.removeItem(draftKey())}catch{}
+    document.getElementById('draftState').textContent="Saved";
     if (r.data.site) state.site = r.data.site;
+    if(g('f_template')==='school-institution'&&!outreachMode&&!schoolPanel.querySelector('[data-versions]')){schoolInner=null;mountSchool('school-institution')}
     var savedSlug = state.site && state.site.draft_subdomain;
     document.getElementById("topSiteName").textContent = (state.site && state.site.site_name) || brief.business_name || "Your site";
     if (savedSlug) document.getElementById("pubUrl").textContent = savedSlug + ".websites.co.zw";
@@ -1391,7 +1413,241 @@ window.switchTab=function(tab,el){
   document.querySelectorAll("[data-tab='"+tab+"']").forEach(function(i){i.classList.add("active");});
   window.scrollTo({top:0,behavior:"smooth"});
 };
-window.markDirty=function(){state.dirty=true;};
+window.markDirty=function(){state.dirty=true;clearTimeout(draftTimer);draftTimer=setTimeout(checkpoint,650);};
+
+
+// Template-specific owner fields. Keep text keys shared with the approved WhatsApp copy flow.
+const schoolGroups={
+ "School identity":{
+ layout:["Layout","Traditional education","School & Academy"],motto:"School motto",schoolType:["School type","","ECD","Primary","Secondary","Combined","International","College"],levels:"Levels offered (ECD, primary, secondary, sixth form)",curriculum:"Curriculum",boarding:["Attendance","","Day","Boarding","Day and boarding"],gender:["Intake","","Mixed","Girls","Boys"],established:"Year established",portal:"Parent portal HTTPS link"},
+ "Brand and homepage":{
+ primary:"Primary colour",secondary:"Secondary colour",header:["Header","White","School colour"],crest:["Logo size","Medium","Small","Large"],position:["Campus photo focus","Center","Top","Bottom","Left","Right"],brightness:["Photo brightness","100","85","115"],shape:["Buttons","Rounded","Square","Pill"],introduction:"Homepage introduction",action:"Primary button label",destination:"Primary destination",tour:"Second button label",tourLink:"Second destination"},
+ "School story":{
+ about:"About the school",welcome:"Head’s welcome",mission:"Vision, mission and values",facilities:"Facilities & boarding",activities:"Sports and clubs",achievements:"Achievements"},
+ "Admissions and fees":{
+ intake:"Admissions year",status:["Applications","","Open","Closed","Waiting list"],admissions:"Admissions requirements",fees:"Fees",steps:"Enrolment steps · one per line",notice:"Current notice"},
+ "Section headings":{aboutTitle:"Welcome",servicesTitle:"Academics",teamTitle:"Leadership",eventsTitle:"Term dates",galleryTitle:"Campus life",testimonialsTitle:"Testimonials",contactTitle:"Contact",admissionsTitle:"Admissions",documentsTitle:"Downloads"}
+};
+const schoolLong=['introduction','about','welcome','mission','facilities','activities','achievements','admissions','fees','steps','notice'];
+let schoolInner,schoolPanel,schoolDocs=[];
+function mountSchool(tpl){
+  const active=tpl==='school-institution';
+  document.body.classList.toggle('school-editor',active);
+  for(const [id,title] of Object.entries({f_name:'School name',f_industry:'Education sector',f_desc:'Short school description',f_tagline:'Homepage headline'})){
+    const label=document.querySelector('label[for="'+id+'"]');
+    if(label){label.dataset.original=label.dataset.original||label.firstChild.nodeValue;label.firstChild.nodeValue=active?title:label.dataset.original}
+  }
+  if(!active||!state.content)return;
+  const c=state.content.content||(state.content.content={});
+  const theme=state.content.theme||(state.content.theme={});
+  if(!Array.isArray(theme.sections))theme.sections=['hero','stats','about','services','team','events','gallery','testimonials','contact'];
+  if(Array.isArray(theme.sections))theme.sections=[...new Set(theme.sections.map(k=>k==='programmes'?'services':k))];
+  if(!Array.isArray(c.stats))c.stats=[1,2,3,4].flatMap(i=>{
+    const n=c['stat_'+i+'_number'],label=c['stat_'+i+'_label'];
+    if(!label||!String(n??'').trim())return [];
+    const parts=String(n).replace(/\s/g,'').match(/^(\d+(?:\.\d+)?)(.*)$/);
+    return [{value:parts?parts[1]:n,suffix:parts?parts[2]:'',label}];
+  });
+  document.body.classList.toggle('school-shop',!!theme.sections?.includes('shop'));
+  if(schoolInner===c)return;
+  if(!c.services&&Array.isArray(c.programmes))c.services=c.programmes;
+  schoolInner=c;
+  schoolPanel=document.getElementById('schoolPanel');
+  schoolPanel.innerHTML='<div class="panel-head"><h2>My school</h2></div><div class="panel-body"><p>Use School & Academy for a split homepage. Choose a light or dark background in Design. Leave optional details blank to hide them.</p><div id="schoolTools"></div></div>';
+  const tools=schoolPanel.querySelector('#schoolTools');
+  for(const [group,fields] of Object.entries(schoolGroups)){
+    const box=document.createElement('details');
+    box.innerHTML='<summary>'+group+'</summary><div class="school-grid"></div>';
+    tools.append(box);
+    for(const [key,spec] of Object.entries(fields)){
+      const long=schoolLong.includes(key);
+      const label=document.createElement('label');
+      label.textContent=Array.isArray(spec)?spec[0]:spec;
+      const input=document.createElement(Array.isArray(spec)?'select':long?'textarea':'input');
+      if(Array.isArray(spec))for(const v of spec.slice(1))input.add(new Option(v||'Choose…',v));
+      input.className=long?'fld-textarea':'fld-input';
+      if(long){label.style.gridColumn='1/-1';input.rows=3}
+      input.id='sch-'+key;
+      if(key==='primary'||key==='secondary')input.type='color';
+      if(['destination','tourLink'].includes(key))input.placeholder='#contact, whatsapp or https://…';
+      if(key==='intake'||key==='established'){input.inputMode='numeric';input.maxLength=4}
+      input.value=c[key]??(key==='primary'?'#1E3A8A':key==='secondary'?'#D97706':input.value);
+      input.oninput=()=>{
+        c[key]=input.value.trim();
+        if(key==='layout'&&c.layout==='School & Academy'){
+          theme.appearance=theme.appearance||'white';
+          if(!theme.font_pair||theme.font_pair==='grotesk-serif')theme.font_pair='school-classic';
+          buildFontGrid();
+          theme.sections=theme.sections||['hero','stats','about','services','team','events','gallery','contact'];
+          initDesignTab();buildSectionsList();
+        }
+        markDirty();
+      };
+      label.append(input);
+      box.lastChild.append(label);
+      if(long&&!outreachMode){
+        const actions=document.createElement('div');
+        actions.className='school-actions';
+        actions.innerHTML='<select aria-label="Writing style"><option>Improve grammar</option><option>Make professional</option><option>Shorten</option><option>Expand</option></select><button type="button">Suggest with AI</button><button type="button">Restore original</button><output></output>';
+        const original=input.value;
+        actions.children[2].onclick=()=>{input.value=original;input.oninput()};
+        actions.children[1].onclick=async function(){
+          const old=input.value,output=actions.lastChild;
+          if(!old.trim()){output.textContent='Enter your facts first.';return}
+          this.disabled=true;
+          try{
+            const r=await api('/api/sites/'+encodeURIComponent(siteId)+'/school-copy',{method:'POST',body:JSON.stringify({key,source:old,instruction:actions.firstChild.value})});
+            if(!r.ok)output.textContent=r.data.error||'Try again later.';
+            else if(input.value===old&&confirm('Check all facts before accepting.\n\n'+r.data.text+'\n\nUse this suggestion?')){input.value=r.data.text;input.oninput();output.textContent='Accepted in draft'}
+          }catch{output.textContent='Connection failed. Try again.'}finally{this.disabled=false}
+        };
+        box.lastChild.append(actions);
+      }
+    }
+  }
+  const docs=document.createElement('details');
+  docs.innerHTML='<summary>Public PDF downloads</summary><p>Only upload public forms and circulars. Never upload student records. Up to 8 PDFs, 3 MB each. Save changes to update public access.</p><div></div>';
+  tools.append(docs);
+  schoolDocs=Array.isArray(c.schoolDocs)?c.schoolDocs:[];
+  function draw(){
+    const list=docs.lastChild;
+    list.replaceChildren();
+    schoolDocs.forEach((doc,i)=>{
+      const label=document.createElement('input');label.className='fld-input';label.value=doc.title;label.setAttribute('aria-label','Document title');
+      label.oninput=()=>{doc.title=label.value;markDirty()};
+      const remove=document.createElement('button');remove.textContent='Remove';remove.type='button';
+      remove.onclick=()=>{schoolDocs.splice(i,1);c.schoolDocs=schoolDocs;markDirty();draw()};
+      list.append(label,remove);
+    });
+    if(outreachMode||schoolDocs.length>=8)return;
+    const upload=document.createElement('input');upload.type='file';upload.accept='application/pdf';upload.setAttribute('aria-label','Public PDF');
+    upload.onchange=async()=>{
+      const file=upload.files[0];if(!file)return;
+      if(file.size>3145728||!confirm('Make this PDF public when saved?')){upload.value='';return toast('Use a public PDF up to 3 MB','err')}
+      upload.disabled=true;
+      try{
+        const r=await fetch(API_BASE+'/api/sites/'+encodeURIComponent(siteId)+'/school-pdf',{method:'POST',headers:{Authorization:'Bearer '+getToken(),'Content-Type':'application/pdf'},body:file});
+        const data=await r.json();if(!r.ok||!data.key)throw Error();
+        schoolDocs.push({key:data.key,title:file.name.replace(/\.pdf$/i,'')});c.schoolDocs=schoolDocs;markDirty();draw();
+      }catch{toast('PDF could not be uploaded','err');upload.disabled=false}
+    };
+    list.append(upload);
+  }
+  draw();
+  const links=document.createElement('div');links.className='school-actions';
+  for(const [tab,title] of Object.entries({services:'Academic pathways',stats:'Figures',team:'Staff',events:'Term dates',images:'Photos',design:'Design & sections',articles:'News'})){
+    const b=document.createElement('button');b.type='button';b.textContent=title;b.onclick=()=>switchTab(tab);links.append(b);
+  }
+  if(!outreachMode&&state.site.template_id==='school-institution'){
+    const b=document.createElement('button');b.type='button';b.textContent='Previous versions';b.dataset.versions='1';
+    b.onclick=async()=>{
+      const path='/api/sites/'+encodeURIComponent(siteId)+'/school-history';
+      const r=await api(path);
+      if(!r.ok||!r.data.versions?.length)return toast('No previous school versions available');
+      const i=Number(prompt('Enter the number of a version to preview. This restores the school content in this tab only. Check for newer WhatsApp changes before saving.\\n'+r.data.versions.map((v,i)=>(i+1)+'. '+new Date(v.saved*1000).toLocaleString()).join('\\n')))-1;
+      const chosen=r.data.versions[i];if(!chosen)return;
+      const result=await api(path+'?id='+chosen.id);
+      const data=result.data?.versions?.find(v=>v.id===chosen.id)?.data;
+      if(!data)return toast('This version is no longer available');
+      checkpoint();
+      const prior=JSON.parse(data);
+      if(!prior?.content)return toast('Unsupported older version');
+      prior.content._copyVersion=state.content.content._copyVersion;
+      if(restoreSnapshot(JSON.stringify({tpl:'school-institution',data:prior})))checkpoint();
+    };
+    links.append(b);
+  }
+  tools.prepend(links);
+}
+window.mountSchool=mountSchool;
+function checkSchool(){
+  if(g('f_template')!=='school-institution')return true;
+  for(const key of ['destination','tourLink','portal']){
+    const v=schoolInner?.[key];
+    if(v&&!/^https:\/\/[^\s]+$/i.test(v)&&!(key!=='portal'&&/^(whatsapp|#(contact|admissions|events|gallery|programmes|about|downloads|shop))$/.test(v))){
+      switchTab('basics');const el=document.getElementById('sch-'+key);el.closest('details').open=true;el.focus();toast('Use an HTTPS link or a valid section','err');return false;
+    }
+  }
+  return true;
+}
+
+
+let snapshots=[],cursor=-1,draftTimer,restoring=false;
+const draftKey=()=> 'wcz-draft:'+state.site.owner_id+':'+siteId;
+function snapshot(){
+  window.__mergeV3IntoState?.();
+  const brief=readBrief(), data=buildContent(brief);
+  data.content._brief=brief;
+  return JSON.stringify({tpl:g('f_template'),data});
+}
+function checkpoint(){
+  if(restoring||!state.site||!window.editorReady)return;
+  const s=snapshot();
+  if(s===snapshots[cursor])return;
+  snapshots.splice(cursor+1);snapshots.push(s);
+  if(snapshots.length>20)snapshots.shift();
+  cursor=snapshots.length-1;
+  if(!state.dirty)return;
+  const status=document.getElementById('draftState');
+  try{
+    sessionStorage.setItem(draftKey(),JSON.stringify({base:state.site.updated_at,s}));
+    status.textContent='Draft saved in this tab';
+  }catch{status.textContent='Unsaved · storage full'}
+}
+function restoreSnapshot(s){
+  const {tpl,data}=JSON.parse(s);
+  if(tpl!==g('f_template')){toast('Switch back to the matching template first','err');return false}
+  if((data.content._copyVersion||null)!==(state.content.content?._copyVersion||null)){toast('Website changed elsewhere. Reload first.','err');return false}
+  restoring=true;
+  try{
+    state.content=data;state.images=data.content.images||{};state.gallery=state.images.gallery||[];state.products=data.content.products||[];
+    populateForm();set('f_template',tpl);appearancePreview=null;
+    renderGallery();renderImagePreviews();initDesignTab();window.reloadOwnerFields(tpl);
+    state.dirty=true;document.getElementById('draftState').textContent='Restored · review before saving';
+    window.refreshPreview();return true;
+  }finally{restoring=false}
+}
+window.startOwnerTools=function(){
+  window.editorReady=true;
+  const tools=document.getElementById('ownerTools');
+  tools.onclick=e=>{
+    const action=e.target.dataset.op;
+    if(!action)return;
+    if(action==='preview'){if(!state.previewOpen&&innerWidth<900)window.togglePreview();else window.refreshPreview();return}
+    if(action==='width'){const frame=document.getElementById('previewFrame');frame.style.maxWidth=frame.style.maxWidth?'':'390px';frame.style.margin='auto';return}
+    if(action==='recover'){
+      try{const d=JSON.parse(sessionStorage.getItem(draftKey()));
+        if(d&&d.base===state.site.updated_at&&confirm('Restore the draft from this tab?')){if(restoreSnapshot(d.s))checkpoint()}
+        else if(!d||d.base!==state.site.updated_at)toast('No matching draft in this tab');
+      }catch{toast('Draft unavailable')}
+      return;
+    }
+    checkpoint();
+    const next=cursor+(action==='undo'?-1:1);
+    if(snapshots[next]&&restoreSnapshot(snapshots[next])){cursor=next;try{sessionStorage.setItem(draftKey(),JSON.stringify({base:state.site.updated_at,s:snapshots[next]}))}catch{}}
+    else if(!snapshots[next])toast('No more changes in this tab');
+  };
+  checkpoint();
+  document.addEventListener('input',e=>{if(e.target.closest('.tab-section')&&!restoring)markDirty()});
+  document.addEventListener('dragstart',e=>{const row=e.target.closest('#sectionsList .sec-row.active');if(row)e.dataTransfer.setData('text/plain',row.dataset.key)});
+  document.addEventListener('dragover',e=>{if(e.target.closest('#sectionsList .sec-row.active'))e.preventDefault()});
+  document.addEventListener('drop',e=>{
+    const row=e.target.closest('#sectionsList .sec-row.active');if(!row)return;e.preventDefault();
+    const key=e.dataTransfer.getData('text/plain'),rows=Array.from(document.querySelectorAll('#sectionsList .sec-row.active'));
+    const i=rows.findIndex(r=>r.dataset.key===key);if(i<0)return;
+    const delta=rows.indexOf(row)-i;
+    for(let j=0;j<Math.abs(delta);j++)window.moveSectionV3(key,Math.sign(delta));
+  });
+  window.addEventListener('message',e=>{
+    const frame=document.getElementById('previewFrame');
+    if(!frame.src||e.source!==frame.contentWindow||e.origin!==new URL(frame.src).origin)return;
+    const tab=e.data?.schoolTab;
+    if(!['basics','services','team','stats','images','events','testimonials'].includes(tab))return;
+    if(state.previewOpen&&innerWidth<900)window.togglePreview();
+    window.switchTab(tab);if(tab==='basics')document.querySelector('#schoolTools details')?.setAttribute('open','');
+  });
+};
+
 
 function readBrief(){
   return{
@@ -1408,6 +1664,7 @@ function readBrief(){
 function buildContent(brief){
   var existing=(state.content&&state.content.content)||{};
   var existingTheme=(state.content&&state.content.theme)||{};
+  if(g("f_template")==="school-institution"&&!Array.isArray(existingTheme.sections))existingTheme.sections=ALL_SECS_V3["school-institution"].map(s=>s.key).filter(k=>k!=="shop");
   var theme=Object.assign({palette:paletteFor(g("f_template")),font_pair:fontFor(g("f_template")),sections:["hero","about","services","products","gallery","contact"]},existingTheme);
   (function sanitizeSections(){
     var tpl=g("f_template")||"bold-retail";
@@ -1500,12 +1757,17 @@ window.onGenerate=async function(){
     var aiContent=r.data.content||{};var aiTheme=r.data.theme||{};
     if(!state.content)state.content={};
     var existingContentBeforeGen=state.content.content||{};
+    if(g('f_template')==='school-institution'){
+      for(const k of [...Object.keys(schoolGroups).flatMap(group=>Object.keys(schoolGroups[group])),'stats','events','team','schoolDocs'])delete aiContent[k];
+      for(const k of Object.keys(aiContent))if(/^stat_/.test(k))delete aiContent[k];
+      aiTheme=Object.assign({},aiTheme,state.content.theme);
+    }
     state.content.theme=Object.assign({},state.content.theme||{},aiTheme);
     state.content.content=Object.assign({},existingContentBeforeGen,aiContent,{products:state.products.length?state.products:(aiContent.products||existingContentBeforeGen.products||[]),images:Object.keys(state.images).length?Object.assign({},state.images,{gallery:state.gallery}):(aiContent.images||existingContentBeforeGen.images||{})});
     state.content.content._brief=brief;
     state.dirty=true;
     updateBudget({used:r.data.gen_count,limit:r.data.cap,remaining:r.data.cap-r.data.gen_count});
-    populateForm();renderProducts();renderGallery();renderImagePreviews();window.showUndoBar();
+    populateForm();mountSchool(g('f_template'));renderProducts();renderGallery();renderImagePreviews();window.showUndoBar();
     toast("Generated! Review below, then Save ✓","ok");refreshPreview();
   }catch(e){toast("Network error — try again","err");_preGenerateSnapshot=null;}
   finally{btn.classList.remove("loading");btn.disabled=false;}
@@ -1935,7 +2197,7 @@ function fontFor(t){var m={"elite-bespoke":"grotesk-serif","creative-performer":
 window.paletteFor = paletteFor;
 window.fontFor = fontFor;
 var PALETTES_UI=[{key:"black-white-gold",name:"Dark Gold",bg:"#0c0c0c",surface:"#161616",accent:"#c8a24a",dark:"#0c0c0c"},{key:"midnight-purple",name:"Midnight Purple",bg:"#0d0a14",surface:"#17121f",accent:"#a855f7",dark:"#0d0a14"},{key:"deep-teal",name:"Deep Teal",bg:"#061a1a",surface:"#0d2828",accent:"#14b8a6",dark:"#061a1a"},{key:"sky-blue",name:"Sky Blue",bg:"#0f1b2d",surface:"#16263d",accent:"#3da5e0",dark:"#0f1b2d"},{key:"elite-sports",name:"Sports Green",bg:"#0a0a0a",surface:"#151515",accent:"#16a34a",dark:"#0a0a0a"},{key:"rose-noir",name:"Rose Noir",bg:"#0e0b0d",surface:"#1a1318",accent:"#e8a0b0",dark:"#0e0b0d"},{key:"clean-white",name:"Clean White",bg:"#ffffff",surface:"#f6f6f4",accent:"#1a1a1a",dark:"#141414"},{key:"warm-terracotta",name:"Terracotta",bg:"#fdf6f0",surface:"#fff",accent:"#c0440e",dark:"#3a1606"},{key:"ember-cream",name:"Ember Cream",bg:"#FBF4E9",surface:"#fff",accent:"#D2541F",dark:"#3a1708"},{key:"blush-plum",name:"Blush Plum",bg:"#ffffff",surface:"#F7ECEC",accent:"#B08D57",dark:"#2d1620"},{key:"soft-pink",name:"Soft Pink",bg:"#fff9fb",surface:"#fdeef3",accent:"#e91e8c",dark:"#3a0f24"},{key:"navy-gold",name:"Navy Gold",bg:"#ffffff",surface:"#EAF1F9",accent:"#C99A2E",dark:"#0a2540"},{key:"slate-gold",name:"Slate Gold",bg:"#ffffff",surface:"#F4F6FA",accent:"#C08A2D",dark:"#20262f"},{key:"medical-teal",name:"Medical Teal",bg:"#f4fbfb",surface:"#e8f6f6",accent:"#0891b2",dark:"#063a3f"},{key:"forest-cream",name:"Forest Cream",bg:"#F6F1E7",surface:"#fff",accent:"#B0852F",dark:"#1f3320"},{key:"market-fresh",name:"Market Fresh",bg:"#ffffff",surface:"#f4faf5",accent:"#1e8c3a",dark:"#0f3d1a"},{key:"bright-orange",name:"Bright Orange",bg:"#ffffff",surface:"#fff8f3",accent:"#ea580c",dark:"#2b1400"},{key:"utility-slate",name:"Utility Slate",bg:"#f7f8fa",surface:"#ffffff",accent:"#1a56db",dark:"#0f1729"},{key:"onyx-gold",name:"Onyx Gold",bg:"#0a0908",surface:"#141210",accent:"#c9a961",dark:"#0a0908"},{key:"warm-cream",name:"Warm Cream",bg:"#FAF5EE",surface:"#ffffff",accent:"#C07A2B",dark:"#2C1A0E"}];
-var FONTS_UI=[{key:"clean-sans",name:"Clean Sans",preview:"Modern & Clear",style:"font-family:'Space Grotesk',sans-serif"},{key:"grotesk-serif",name:"Grotesk Serif",preview:"Editorial Mix",style:"font-family:'Fraunces',serif"},{key:"playfair-jakarta",name:"Playfair",preview:"Classic & Elegant",style:"font-family:'Playfair Display',serif"},{key:"garamond-jost",name:"Garamond Jost",preview:"Refined & Light",style:"font-family:'Cormorant Garamond',serif"},{key:"sports-sans",name:"Sports Sans",preview:"Bold & Condensed",style:"font-family:'Barlow Condensed',sans-serif;font-weight:700"},{key:"display-mono",name:"Display Mono",preview:"Technical & Clean",style:"font-family:'DM Mono',monospace"}];
+var FONTS_UI=[{key:"school-classic",name:"Academic",preview:"Merriweather + Jakarta",style:"font-family:Merriweather,serif"},{key:"clean-sans",name:"Clean Sans",preview:"Modern & Clear",style:"font-family:'Space Grotesk',sans-serif"},{key:"grotesk-serif",name:"Grotesk Serif",preview:"Editorial Mix",style:"font-family:'Fraunces',serif"},{key:"playfair-jakarta",name:"Playfair",preview:"Classic & Elegant",style:"font-family:'Playfair Display',serif"},{key:"garamond-jost",name:"Garamond Jost",preview:"Refined & Light",style:"font-family:'Cormorant Garamond',serif"},{key:"sports-sans",name:"Sports Sans",preview:"Bold & Condensed",style:"font-family:'Barlow Condensed',sans-serif;font-weight:700"},{key:"display-mono",name:"Display Mono",preview:"Technical & Clean",style:"font-family:'DM Mono',monospace"}];
 
 function resolvePaletteColors(paletteKey,customAccent){var p=PALETTES_UI.find(function(x){return x.key===paletteKey;})||PALETTES_UI.find(function(x){return x.key==="clean-white";})||PALETTES_UI[0];return{accent:customAccent||p.accent,bg:p.bg,dark:p.dark||p.bg,gold:customAccent||p.accent};}
 function buildPaletteGrid(){var grid=document.getElementById("paletteGrid");if(!grid)return;var current=(state.content&&state.content.theme&&state.content.theme.palette)||"";grid.innerHTML=PALETTES_UI.map(function(p){var active=p.key===current?" active":"";var isDark=luminanceFromHex(p.bg)<0.18;var dotBorder=isDark?"rgba(255,255,255,.15)":"rgba(0,0,0,.08)";return'<div class="palette-swatch'+active+'" onclick="selectPalette(\''+p.key+'\')" style="background:'+p.bg+'"><div class="sw-dots"><div class="sw-dot" style="background:'+p.bg+';border-color:'+dotBorder+'"></div><div class="sw-dot" style="background:'+p.surface+';border-color:'+dotBorder+'"></div><div class="sw-dot" style="background:'+p.accent+';border-color:'+dotBorder+'"></div></div><div class="sw-name" style="color:'+(isDark?"rgba(255,255,255,.85)":"var(--ink2)")+'">'+p.name+'</div><span class="sw-check">✓</span></div>';}).join("");}
@@ -2000,7 +2262,7 @@ async function loadPreview(){
     }else if(loadingP)loadingP.textContent="Preview timed out. Tap Refresh to retry.";
   },12000);
   var r;
-  try{r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token",{signal:controller.signal});}
+  try{r=await api("/api/sites/"+encodeURIComponent(siteId)+"/preview-token",window.editorReady&&state.dirty&&g('f_template')==='school-institution'?{method:'POST',body:snapshot(),signal:controller.signal}:{signal:controller.signal});}
   catch(e){r={ok:false};}
   if(seq!==previewSequence)return;
   if(!r.ok||!r.data||!r.data.preview_url){clearTimeout(previewWait);var msg=(r.data&&r.data.error==="no_subdomain")?"Save your site first to preview it":"Couldn't load preview — tap Refresh to try again";if(loadingP)loadingP.textContent=msg;return;}
@@ -2012,6 +2274,7 @@ async function loadPreview(){
     setTimeout(function(){ injectThemeIntoPreview(); }, 500);
   };
   var previewUrl=new URL(r.data.preview_url,location.href);
+  if(r.data.draft)previewUrl.searchParams.set("editor_draft","1");
   if(appearancePreview)previewUrl.searchParams.set("appearance",appearancePreview);
   frame.src=previewUrl.href;}
 }
@@ -2046,9 +2309,9 @@ var ALL_SECS_V3 = {
 };
 var REQUIRED_V3=["hero","contact","about"];
 
-window.buildSectionsList=function(){var list=document.getElementById("sectionsList");if(!list)return;var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var raw=window.state&&window.state.content;var activeSecs=(raw&&raw.theme&&Array.isArray(raw.theme.sections))?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.concat(inactiveKeys);list.innerHTML=ordered.map(function(key,idx){var sec=allSecs.find(function(s){return s.key===key;});if(!sec)return"";var isActive=activeKeys.indexOf(key)>-1;var isReq=REQUIRED_V3.indexOf(key)>-1;return'<div class="sec-row'+(isActive?" active":"")+'"><label class="sec-toggle"><input type="checkbox"'+(isActive?" checked":"")+(isReq?" disabled":"")+' onchange="toggleSectionV3(\''+key+'\',this.checked)"><span class="sec-slider"></span></label><span class="sec-label">'+sec.label+'</span><div class="sec-arrows"><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',-1)" '+(idx===0?"disabled":"")+'>↑</button><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',1)" '+(idx===ordered.length-1?"disabled":"")+'>↓</button></div></div>';}).join("");};
-window.toggleSectionV3=function(key,on){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});if(on){if(activeKeys.indexOf(key)<0)activeKeys.push(key);inactiveKeys=inactiveKeys.filter(function(k){return k!==key;});}else{activeKeys=activeKeys.filter(function(k){return k!==key;});}raw.theme.sections=activeKeys;window.markDirty();buildSectionsList();};
-window.moveSectionV3=function(key,dir){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.concat(inactiveKeys);var idx=ordered.indexOf(key);if(idx<0)return;var ni=idx+dir;if(ni<0||ni>=ordered.length)return;var tmp=ordered[idx];ordered[idx]=ordered[ni];ordered[ni]=tmp;raw.theme.sections=ordered;window.markDirty();buildSectionsList();};
+window.buildSectionsList=function(){var list=document.getElementById("sectionsList");if(!list)return;var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var raw=window.state&&window.state.content;var activeSecs=(raw&&raw.theme&&Array.isArray(raw.theme.sections))?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.concat(inactiveKeys);list.innerHTML=ordered.map(function(key,idx){var sec=allSecs.find(function(s){return s.key===key;});if(!sec)return"";var isActive=activeKeys.indexOf(key)>-1;var isReq=REQUIRED_V3.indexOf(key)>-1;return'<div draggable="true" data-key="'+key+'" class="sec-row'+(isActive?" active":"")+'"><label class="sec-toggle"><input type="checkbox"'+(isActive?" checked":"")+(isReq?" disabled":"")+' onchange="toggleSectionV3(\''+key+'\',this.checked)"><span class="sec-slider"></span></label><span class="sec-label">'+sec.label+'</span><div class="sec-arrows"><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',-1)" '+(idx===0?"disabled":"")+'>↑</button><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',1)" '+(idx===ordered.length-1?"disabled":"")+'>↓</button></div></div>';}).join("");};
+window.toggleSectionV3=function(key,on){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});if(on){if(activeKeys.indexOf(key)<0)activeKeys.push(key);inactiveKeys=inactiveKeys.filter(function(k){return k!==key;});}else{activeKeys=activeKeys.filter(function(k){return k!==key;});}raw.theme.sections=activeKeys;if(tpl==='school-institution')document.body.classList.toggle('school-shop',activeKeys.includes('shop'));window.markDirty();buildSectionsList();};
+window.moveSectionV3=function(key,dir){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.slice();var idx=ordered.indexOf(key);if(idx<0)return;var ni=idx+dir;if(ni<0||ni>=ordered.length)return;var tmp=ordered[idx];ordered[idx]=ordered[ni];ordered[ni]=tmp;raw.theme.sections=ordered;window.markDirty();buildSectionsList();};
 
 function updateBudget(b){var el=document.getElementById("aiBudget");if(!b){var used=Number((state.site&&state.site.ai_generations_used)||0);el.innerHTML="Generations used: <b>"+used+" / 10</b> on this site.";if(used>=10){document.getElementById("generateBtn").disabled=true;}return;}var limit=b.limit||10;el.innerHTML="Generations: <b>"+b.used+" / "+limit+"</b>. "+Math.max(0,limit-b.used)+" remaining.";if(b.remaining===0||b.used>=limit){document.getElementById("generateBtn").disabled=true;document.getElementById("generateBtn").querySelector(".ai-ico").textContent="✦ No generations left";}}
 
@@ -3139,7 +3402,9 @@ function switchTabV3(tab,clickEl){document.querySelectorAll(".tab-section").forE
   if(tab==="booking-services")renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty");
 }
 window.switchTab=function(tab,el){var v3Tabs=["services","menu","listings","team","hours","stats","events","testimonials","rooms","bookings","amenities","conference","dining","experiences","packages","booking-services"];if(v3Tabs.indexOf(tab)>-1){switchTabV3(tab,el);return;}if(_origSwitchTab)_origSwitchTab(tab,el);if(tab==="products"){window.loadStoreOrders();loadMerchantStatus();}if(tab==="email"&&typeof loadEmailRoutesTab==="function")loadEmailRoutesTab();};
+window.reloadOwnerFields=function(tpl){applyTemplateConfigV3(tpl);loadV3DataFromSite()};
 function applyTemplateConfigV3(tpl){
+  window.mountSchool(tpl);
   var cfg=TPL_CFG[tpl]||TPL_CFG["bold-retail"];var tmeta=TEMPLATES_V3.find(function(t){return t.id===tpl;})||{};
   var iconEl=document.getElementById("v3-tpl-icon");var nameEl=document.getElementById("v3-tpl-name");
   if(iconEl)iconEl.innerHTML=tmeta.icon||TPL_ICO.general;if(nameEl)nameEl.textContent=tmeta.name||tpl;
@@ -3686,7 +3951,7 @@ window.handleListingPhotoUpload=async function(idx,input){var file=input.files[0
 window.removeListingPhoto=function(idx,pi){var listing=v3state.listings[idx];if(!listing)return;if(!Array.isArray(listing.photos))listing.photos=[];listing.photos.splice(pi,1);listing.photo=listing.photos[0]||"";window.markDirty();renderRepListV3("listings-rep-list",v3state.listings,renderListingRowV3,"listings-rep-empty");};
 window.onTuneListing=async function(idx,field){var taId='ldesc-'+idx;var btnId='ldesc-tune-'+idx;var ta=document.getElementById(taId);var btn=document.getElementById(btnId);if(!ta||!ta.value.trim()){toast("Add a description first","err");return;}if(btn){btn.disabled=true;btn.textContent="Tuning…";}var improved=await tuneText("listing_description",ta.value);if(btn){btn.disabled=false;btn.textContent="✦ Tune";}if(!improved)return;ta.value=improved;updateListingV3(idx,field,improved);toast("Description tuned ✓","ok");};
 
-function renderStatRowV3(s,idx){var body='<div style="display:grid;grid-template-columns:80px 55px 1fr;gap:8px"><div class="fld-group"><label class="fld-label">Number</label><input class="fld-input" type="number" value="'+escV3(String(s.value||s.number||0))+'" oninput="updateStatV3('+idx+',\'value\',parseInt(this.value)||0)"></div><div class="fld-group"><label class="fld-label">Suffix</label><input class="fld-input" value="'+escV3(s.suffix||'')+'" placeholder="+" maxlength="5" oninput="updateStatV3('+idx+',\'suffix\',this.value)"></div><div class="fld-group"><label class="fld-label">Label</label><input class="fld-input" value="'+escV3(s.label||'')+'" placeholder="Years experience" oninput="updateStatLabelV3('+idx+',this)"></div></div>';return makeRepItemV3(s.label||(s.value+"+")||"Stat",body,"removeStatV3("+idx+")");}
+function renderStatRowV3(s,idx){var body='<div style="display:grid;grid-template-columns:80px 55px 1fr;gap:8px"><div class="fld-group"><label class="fld-label">Number</label><input class="fld-input" type="number" value="'+escV3(String(s.value||s.number||0))+'" oninput="updateStatV3('+idx+',\'value\',parseFloat(this.value)||0)"></div><div class="fld-group"><label class="fld-label">Suffix</label><input class="fld-input" value="'+escV3(s.suffix||'')+'" placeholder="+" maxlength="5" oninput="updateStatV3('+idx+',\'suffix\',this.value)"></div><div class="fld-group"><label class="fld-label">Label</label><input class="fld-input" value="'+escV3(s.label||'')+'" placeholder="Years experience" oninput="updateStatLabelV3('+idx+',this)"></div></div>';return makeRepItemV3(s.label||(s.value+"+")||"Stat",body,"removeStatV3("+idx+")");}
 window.addStat=function(){v3state.stats.push({value:0,suffix:"",label:""});renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty");window.markDirty();};
 window.removeStatV3=function(idx){v3state.stats.splice(idx,1);renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty");window.markDirty();};
 window.updateStatV3=function(idx,key,val){if(v3state.stats[idx]){v3state.stats[idx][key]=val;window.markDirty();}};
@@ -3733,7 +3998,7 @@ window.newsletterEnabledV3 = inner.newsletter_enabled !== false;
 var __nlToggle = document.getElementById("newsletterEnabledToggle"); if (__nlToggle) __nlToggle.checked = window.newsletterEnabledV3;
 if(new URLSearchParams(location.search).get('outreach')!=='1')loadNewsletterSubCount(); function ensureArticleLocalId(a){if(!a.id)a.id="art_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);if(!a.status)a.status="draft";if(!Array.isArray(a.images))a.images=[];return a;} if(Array.isArray(inner.articles))v3state.articles=inner.articles.map(ensureArticleLocalId); window.articlesEnabledV3 = inner.articles_enabled !== false; var __artToggle = document.getElementById("articlesEnabledToggle"); if (__artToggle) __artToggle.checked = window.articlesEnabledV3; function ensureWorkExpId(e){if(!e.id)e.id="exp_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return e;} if(Array.isArray(inner.experience))v3state.workExperience=inner.experience.map(ensureWorkExpId); function ensureAwardId(a){if(!a.id)a.id="awd_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return a;} if(Array.isArray(inner.awards))v3state.awards=inner.awards.map(ensureAwardId); if(inner.hours&&typeof inner.hours==="object")v3state.hours=inner.hours; function ensureRoomId(r) { if (!r.id) r.id = 'rm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); if (!Array.isArray(r.photos)) r.photos = r.photo ? [r.photo] : []; return r; } if(Array.isArray(inner.rooms)&&inner.rooms.length){ v3state.rooms=inner.rooms.map(ensureRoomId); }else if(tplId==="hospitality-inn"&&Array.isArray(inner.services)&&inner.services.length){ v3state.rooms=inner.services.map(function(s){return ensureRoomId(Object.assign({},s));}); } if(Array.isArray(inner.amenities))v3state.amenities=inner.amenities; function ensureGalleryItemId(it){if(typeof it==="string")it={thumbnail:it,url:it,caption:"",category:"",type:"",video_url:""};if(!it.id)it.id="gal_"+Date.now()+"_"+Math.random().toString(36).slice(2,6);if(!it.thumbnail)it.thumbnail=it.url||it.photo||"";return it;} if(Array.isArray(inner.gallery)&&inner.gallery.length){v3state.richGallery=inner.gallery.map(ensureGalleryItemId);}else if(tplId==="creative-studio"&&inner.images&&Array.isArray(inner.images.gallery)&&inner.images.gallery.length){v3state.richGallery=inner.images.gallery.map(ensureGalleryItemId);}else{v3state.richGallery=[];} if(Array.isArray(inner.conference))v3state.conference=inner.conference.map(function(v){if(!Array.isArray(v.photos))v.photos=v.photo?[v.photo]:[];return v;}); if(Array.isArray(inner.experiences))v3state.experiences=inner.experiences; if(Array.isArray(inner.packages))v3state.packages=inner.packages; if(inner.dining&&typeof inner.dining==="object")v3state.dining=inner.dining; function ensureServiceLocalId(s) { if (!s.id) s.id = 'svc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); return s; } if (Array.isArray(inner.booking_services)) { v3state.bookingServices = inner.booking_services.map(ensureServiceLocalId); } renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty"); renderRepListV3("menu-rep-list",v3state.menu,renderMenuRowV3,"menu-rep-empty"); renderRepListV3("listings-rep-list",v3state.listings,renderListingRowV3,"listings-rep-empty"); renderRepListV3("team-rep-list",v3state.team,renderTeamRowV3,"team-rep-empty"); renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty"); renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty"); renderRepListV3("testimonials-rep-list",v3state.testimonials,renderTestiRowV3,"testimonials-rep-empty"); renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty"); renderRepListV3("conference-rep-list",v3state.conference,renderVenueRowV3,"conference-rep-empty"); renderRepListV3("experiences-rep-list",v3state.experiences,renderExperienceRowV3,"experiences-rep-empty"); renderRepListV3("packages-rep-list",v3state.packages,renderPackageRowV3,"packages-rep-empty"); renderRepListV3("amenities-rep-list",v3state.amenities,renderAmenityRowV3,"amenities-rep-empty"); renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty"); renderRepListV3("gallery-rich-rep-list",v3state.richGallery,renderGalleryItemV3,"gallery-rich-rep-empty"); renderAmenityPresetChips(); renderDiningPanel(); renderHoursGrid(); renderReviewsPanelV3(); renderPressPanelV3(); renderMusicPanelV3(); renderArticlesPanelV3(); renderWorkExperiencePanelV3(); renderAwardsPanelV3(); }
 
-function bootV3(){ injectV3Nav();upgradePreviewDrawer(); var attempts=0; var poll=setInterval(function(){attempts++;if(window.state&&window.state.site){clearInterval(poll);var tpl=(window.state.site&&window.state.site.template_id)||g("f_template")||"bold-retail";applyTemplateConfigV3(tpl);loadV3DataFromSite();var sel=document.getElementById("f_template");if(sel){sel.addEventListener("change",function(){applyTemplateConfigV3(this.value);});}}if(attempts>50)clearInterval(poll);},100); }
+function bootV3(){ injectV3Nav();upgradePreviewDrawer(); var attempts=0; var poll=setInterval(function(){attempts++;if(window.state&&window.state.site){clearInterval(poll);var tpl=(window.state.site&&window.state.site.template_id)||g("f_template")||"bold-retail";applyTemplateConfigV3(tpl);loadV3DataFromSite();window.startOwnerTools();var sel=document.getElementById("f_template");if(sel){sel.addEventListener("change",function(){applyTemplateConfigV3(this.value);});}}if(attempts>50)clearInterval(poll);},100); }
 if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",bootV3);}else{bootV3();}
 
 async function tuneText(fieldType,currentText,opts){opts=opts||{};if(!currentText||!currentText.trim()){toast("Add some text first","err");return null;}try{var r=await window.__api("/api/ai/tune",{method:"POST",body:JSON.stringify({field_type:fieldType,current_text:currentText,business_name:(window.state&&window.state.content&&window.state.content.content&&window.state.content.content.business_name)||"",industry:(document.getElementById("f_industry")||{}).value||"",site_id:new URLSearchParams(location.search).get("site"),})});if(!r.ok||!r.data.text){toast(r.data&&r.data.error==="tune_limit_reached"?"AI tune-up limit reached for this site":"Couldn't improve that text — try again","err");return null;}return r.data.text;}catch(e){toast("Network error — try again","err");return null;}}

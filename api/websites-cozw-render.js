@@ -450,7 +450,7 @@ async function handlePublic(request, env, slug, customDomain) {
   let demoToken = null;
   const previewParams = new URL(request.url).searchParams;
   const previewToken = previewParams.get('preview_token');
-  if (!isLive || (previewToken && previewParams.has('appearance'))) {
+  if (!isLive || (previewToken && (previewParams.has('appearance') || previewParams.has('editor_draft')))) {
     if (previewToken) {
       const result = await checkPreviewToken(env.DB, previewToken, site.id);
       if (!result || !result.valid) return render404();
@@ -487,6 +487,11 @@ async function handlePublic(request, env, slug, customDomain) {
     return Response.redirect(target.toString(), 302);
   }
 
+  if(isPreview&&!isDemo&&previewParams.has('editor_draft')){
+    const draft=await env.DB.prepare('SELECT data FROM editor_preview WHERE token=?1 AND site_id=?2 AND owner_id=?3 AND expires>unixepoch()').bind(previewToken,site.id,site.owner_id).first();
+    if(!draft)return render404();
+    site={...site,content:draft.data,template_id:'school-institution'};
+  }
   const raw = typeof site.content === 'string' ? JSON.parse(site.content) : site.content;
   const content = normalizeContent(raw, site.template_id);
 
@@ -623,6 +628,7 @@ async function handlePublic(request, env, slug, customDomain) {
     }
     const override = isPreview && !isDemo ? previewParams.get('appearance') : null;
     html = applyAppearance(html, templateId, override || rawTheme.appearance, rawTheme.custom_accent);
+    if(templateId==='school-institution')html=schoolStyle(html,content,isPreview&&!isDemo);
   } catch (err) {
     console.error('Template error:', err);
     return new Response(`Template error: ${err.message}`, { status: 500 });
@@ -849,6 +855,7 @@ async function handleLivePreview(request, env) {
     }
 
     html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
+    if(templateId==='school-institution')html=schoolStyle(html,renamed,false);
     return new Response(html, {
       headers: {
         'Content-Type': 'text/html;charset=UTF-8',
@@ -3803,19 +3810,9 @@ async function buildTemplateExtras(c, site, config, env) {
     const sections = Array.isArray(theme.sections) ? theme.sections :
       ['hero', 'about', 'programmes', 'team', 'events', 'gallery', 'testimonials', 'reviews', 'press', 'contact'];
 
-    extras.stat_1_number = c.stat_1_number || c.students_count || '1 000';
-    extras.stat_1_label = c.stat_1_label || 'Students Enrolled';
-    extras.stat_2_number = c.stat_2_number || c.pass_rate || '98%';
-    extras.stat_2_label = c.stat_2_label || 'Pass Rate';
-    extras.stat_3_number = c.stat_3_number || c.years_open || '20';
-    extras.stat_3_label = c.stat_3_label || 'Years of Excellence';
-    extras.stat_4_number = c.stat_4_number || c.staff_count || '80';
-    extras.stat_4_label = c.stat_4_label || 'Teaching Staff';
-
-    extras.show_stats = 'true';
     extras.show_programmes = (sections.includes('services') || sections.includes('programmes') || sections.includes('menu')) ? 'true' : '';
     extras.show_team = sections.includes('team') ? 'true' : '';
-    extras.show_events = (sections.includes('events') || sections.includes('products')) ? 'true' : '';
+    extras.show_events = sections.includes('events') ? 'true' : '';
     extras.show_gallery = sections.includes('gallery') ? 'true' : '';
     extras.show_testimonials = sections.includes('testimonials') ? 'true' : '';
     extras.show_reviews = sections.includes('reviews') ? 'true' : '';
@@ -3900,7 +3897,7 @@ async function buildTemplateExtras(c, site, config, env) {
     // since `sections` is already the resolved theme.sections array above.
     const siOrderOf = (key) => { const i = sections.indexOf(key); return i === -1 ? 999 : i; };
     extras.order_about = String(siOrderOf('about'));
-    extras.order_programmes = String(siOrderOf('programmes'));
+    extras.order_programmes = String(siOrderOf(sections.includes('services')?'services':'programmes'));
     extras.order_team = String(siOrderOf('team'));
     extras.order_events = String(siOrderOf('events'));
     extras.order_gallery = String(siOrderOf('gallery'));
@@ -3912,6 +3909,11 @@ async function buildTemplateExtras(c, site, config, env) {
 
     // Dynamic nav — Programmes/Team/Events/Shop were already conditional;
     // Gallery, Testimonials, Reviews, and Press were never linked at all.
+    if(!programmesHtml)extras.show_programmes='';
+    if(!teamHtml)extras.show_team='';
+    if(!eventsHtml)extras.show_events='';
+    if(!galleryHtml)extras.show_gallery='';
+    if(!testiHtml)extras.show_testimonials='';
     const siNavItems = [
       { on: extras.show_programmes === 'true', href: '#programmes', label: 'Programmes' },
       { on: extras.show_team === 'true', href: '#team', label: 'Our Team' },
@@ -3927,6 +3929,10 @@ async function buildTemplateExtras(c, site, config, env) {
       .map(i => `<a href="${esc(i.href)}">${esc(i.label)}</a>`).join('\n    ');
     extras.mobile_nav_links_html = siNavItems.filter(i => i.on)
       .map(i => `<a href="${esc(i.href)}" onclick="closeMobileMenu()">${esc(i.label)}</a>`).join('\n  ');
+    schoolExtras(c,site,extras,sections);
+    for(const key of ['business_name','about_text','tagline','email','address','phone','logo_url','hero_image_url']){
+      extras[key]=esc(({business_name:c.business_name,about_text:c.about,tagline:c.tagline})[key]??extras[key]);
+    }
   }
 
   // -- CREATIVE-PERFORMER ------------------------------------------------------
@@ -5673,6 +5679,117 @@ async function buildTemplateExtras(c, site, config, env) {
 
 // --- SCHOOL HTML BUILDERS -----------------------------------------------------
 
+
+// Only render owner-supplied facts. Older schools stored four numbered pairs.
+function schoolExtras(c, site, extras, sections){
+  const s=c.schoolFields||{};
+  const text=k=>typeof s[k]==='string'?esc(s[k].trim()):'';
+  const modern=s.layout==='School & Academy';
+  const heading=(k,fallback)=>text(k+'Title')||fallback;
+  const rows=c.schoolStats??[1,2,3,4].map(i=>({value:c['stat_'+i+'_number'],label:c['stat_'+i+'_label']}));
+  const figures=rows.filter(v=>v&&String(v.value??v.number??'').trim()&&String(v.label||'').trim());
+  extras.show_stats=figures.length&&(!Array.isArray(c.theme?.sections)||sections.includes('stats'))?'true':'';
+  extras.school_stats_html=extras.show_stats?figures.map(v=>`<div class="si-stat"><div class="si-stat__num">${esc(String(v.value??v.number))}${esc(v.suffix)}</div><div class="si-stat__lbl">${esc(v.label)}</div></div>`).join(''):'';
+  const safeUrl=v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password?esc(u.href):''}catch{return ''}};
+  const wa=extras.whatsapp?'https://wa.me/'+extras.whatsapp:'';
+  const meta=[text('schoolType'),text('levels'),text('curriculum'),text('boarding'),text('gender'),/^\d{4}$/.test(s.established)?'Est. '+text('established'):''].filter(Boolean);
+  const intro=text('introduction')||meta.join(' · ')||esc(c.about);
+  const docs=Array.isArray(s.schoolDocs)?s.schoolDocs.filter(d=>d&&/^[a-f0-9]{32}$/.test(d.key)&&d.title).slice(0,8):[];
+  const details=[/^(open|closed|waiting list)$/i.test(s.status)?text('status'):'',text('intake')].filter(Boolean).join(' · ');
+  const parts=(keys)=>keys.filter(k=>text(k)).map(k=>`<article><h3>${({welcome:'Welcome',mission:'Our values',activities:'Sports & clubs',achievements:'Achievements',facilities:'Facilities & boarding',fees:'Fees',notice:'Notice',admissions:'How to apply'})[k]}</h3><p>${text(k)}</p></article>`).join('');
+  const info=parts(['welcome','mission','facilities','activities','achievements']);
+  const admissions=parts(['admissions','fees']);
+  const steps=text('steps').split('\n').filter(x=>x.trim()).map(x=>'<li>'+x+'</li>').join('');
+  const hasAdmissions=details||admissions||steps;
+  const action=(key,label,href,style)=>{
+    const dest=s[key];
+    if(dest==='whatsapp')href=wa;
+    else if(/^#(contact|admissions|events|gallery|programmes|about|downloads|shop)$/.test(dest))href=dest;
+    else if(dest)href=safeUrl(dest);
+    if(!href||!label)return '';
+    if(href.startsWith('#')&&!({contact:true,about:true,downloads:docs.length,admissions:hasAdmissions,events:extras.show_events,gallery:extras.show_gallery,programmes:extras.show_programmes,shop:extras.show_shop})[href.slice(1)])href='#contact';
+    return `<a class="si-btn si-btn--${style}" href="${href}">${label}</a>`;
+  };
+  const open=/^open$/i.test(s.status||'');
+  const primary=open?'Apply'+(text('intake')?' for '+text('intake'):' now'):hasAdmissions?'Admissions':modern?'Enquire now':extras.show_programmes?'View Programmes':'Contact us';
+  extras.school_actions_html=action('destination',text('action')||primary,hasAdmissions?'#admissions':!modern&&extras.show_programmes?'#programmes':'#contact','gold')+
+    action('tourLink',text('tour')||(modern?'Book a campus tour':extras.show_shop?'Shop Merch':''),modern?(wa?wa+'?text=Please%20arrange%20a%20campus%20tour':'#contact'):'#shop','outline');
+  extras.school_intro=intro;
+  extras.school_motto=text('motto')?'<small style="display:block;margin-top:5px">'+text('motto')+'</small>':'';
+  extras.school_profile_html=(meta.length?'<p>'+meta.join(' · ')+'</p>':'')+(info?'<div class="school-cards">'+info+'</div>':'');
+  extras.school_admissions_html=hasAdmissions?`<section class="si-section" id="admissions" style="order:${extras.order_programmes}"><h2 class="si-h2">${heading('admissions','Admissions & fees')}</h2><p>${details}</p><div class="school-cards">${admissions}</div>${steps?'<ol class="school-cards">'+steps+'</ol>':''}${wa?'<a class="si-btn si-btn--gold" href="'+wa+'?text=Admissions%20enquiry">Chat with admissions</a>':''}</section>`:'';
+  extras.school_docs_html=docs.length?`<section class="si-section" id="downloads" style="order:${extras.order_events}"><h2 class="si-h2">${heading('documents','Downloads')}</h2><div class="school-cards">${docs.map(d=>'<a href="https://app.websites.co.zw/api/sites/'+encodeURIComponent(site.id)+'/school-pdf/'+d.key+'">'+esc(d.title)+' ↓ PDF</a>').join('')}</div></section>`:'';
+  extras.school_note=text('notice')?'<aside class="school-note"><strong>Notice</strong> '+text('notice')+'</aside>':'';
+  for(const [k,label] of Object.entries({about:'Welcome to '+esc(c.business_name),services:modern?'Academics':'Our Programmes',team:'Leadership & staff',events:'Term dates & notices',gallery:'Campus life',testimonials:'What people say',contact:'Contact us'}))extras['school_'+k+'_title']=heading(k,label);
+  const portal=safeUrl(s.portal);
+  const utility=[extras.phone?esc(extras.phone):'',esc(extras.email),extras.show_events?'<a href="#events">Term calendar</a>':'',portal?'<a href="'+portal+'">Parent portal</a>':''].filter(Boolean);
+  extras.school_strip=modern&&utility.length?'<div class="school-strip">'+utility.join('')+'</div>':portal?'<div class="school-strip"><a href="'+portal+'">Parent portal</a></div>':'';
+  const links=[hasAdmissions?'<a href="#admissions">Admissions</a>':'',docs.length?'<a href="#downloads">Downloads</a>':''].join('');
+  extras.nav_links_html+=links;
+  extras.mobile_nav_links_html+=links.replaceAll('<a ','<a onclick="closeMobileMenu()" ');
+  if(modern){
+    extras.nav_links_html=extras.nav_links_html.replace('>Programmes<','>Academics<').replace('>Events<','>Term dates<');
+    extras.mobile_nav_links_html=extras.mobile_nav_links_html.replace('>Programmes<','>Academics<').replace('>Events<','>Term dates<');
+    const events=(Array.isArray(c.events)?c.events:[]).filter(e=>e?.title||e?.name).sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')));
+    extras.schoolSections.siEvents=events.length?'<table class="school-calendar"><thead><tr><th>Date</th><th>Event</th></tr></thead><tbody>'+events.map(e=>'<tr><td>'+esc(e.date||e.event_date)+'</td><td><strong>'+esc(e.title||e.name)+'</strong><br>'+esc(e.description)+'</td></tr>').join('')+'</tbody></table>':'';
+  }
+}
+function schoolStyle(html,c,editor){
+  const s=c.schoolFields;
+  if(!s)return html;
+  const modern=s.layout==='School & Academy';
+  const hex=(x,f)=>/^#[0-9a-f]{6}$/i.test(String(x))?String(x):f;
+  const primary=hex(s.primary,hex(c.theme?.custom_accent,'#1E3A8A')),accent=hex(s.secondary,'#D97706');
+  const rgb=[1,3,5].map(i=>parseInt(primary.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
+  const contrast=rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>.179?'#000':'#fff';
+  const photo=['Top','Bottom','Left','Right'].includes(s.position)?s.position:'center';
+  const header=s.header==='School colour';
+  const css=`
+  .si-mobile-menu{overflow-y:auto}
+  .si-nav__name{overflow-wrap:anywhere}.si-nav__logo{min-width:0}
+  .si-nav__links{flex-wrap:wrap}
+  .si-stats{grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr))}
+  .school-cards,.school-strip{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:18px 0;padding:0}
+  .school-cards>*{flex:1 1 200px;padding:22px;border:1px solid #8591a54d;border-radius:15px;list-style-position:inside;overflow-wrap:anywhere;white-space:pre-line}
+  .school-strip{margin:0;min-height:36px;padding:6px 5%;font-size:.83rem;justify-content:center;background:${primary};color:${contrast};overflow-wrap:anywhere}
+  .school-note{padding:16px 5%;white-space:pre-line;overflow-wrap:anywhere;border-inline-start:5px solid ${accent}}
+  .school-calendar{width:100%;border-collapse:collapse;table-layout:fixed}
+  .school-calendar td,.school-calendar th{padding:16px 8px;border-bottom:1px solid #8995a566;text-align:left;overflow-wrap:anywhere}
+  .si-nav__logo img{max-width:clamp(64px,18vw,190px);height:${s.crest==='Large'?56:s.crest==='Small'?32:44}px;object-fit:contain}
+  .si-hero__bg img{object-position:${photo};filter:brightness(${s.brightness==='85'?'.85':s.brightness==='115'?'1.15':'1'})}
+  .si-btn{border-radius:${s.shape==='Pill'?40:s.shape==='Square'?0:10}px}
+  @media(max-width:1200px){.si-nav__links{display:none}.si-hamburger{display:flex}}
+  ${modern||s.primary||s.secondary?`
+  :root{--primary-color:${primary};--accent-color:${accent};--gold:var(--accent-color);--ap-brand:color-mix(in srgb,var(--primary-color) 45%,var(--ap-fg,#16243a))}
+  .si-nav__links .si-nav__cta,.si-btn.si-btn--gold,.si-nav__links .si-nav__cta:hover{background:var(--primary-color)!important;color:${contrast}!important}
+  .si-nav{background:${header?primary:'#fff'};height:auto;min-height:76px;padding-block:10px;border-bottom:2px solid var(--accent-color)}
+  .si-nav__name,.si-nav__links a{color:${header?contrast:'#1e293b'}}
+  .si-hamburger span{background:${header?contrast:'#1e293b'}}
+  .si-nav__logo img{background:white;border-radius:5px}
+  .si-nav__links{gap:14px}.si-nav__links a{font-size:.74rem}
+  `:''}
+  ${modern?`
+  .si-hero#hero{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:5%;min-height:0;padding:6% 5%;background:var(--ap-page,#fff)}
+  .si-hero__bg{position:relative;order:2;border-radius:24px;overflow:hidden;aspect-ratio:5/4;background:transparent}
+  .si-hero__bg img{opacity:1}.si-hero__bg::after,.si-hero__stripe{display:none}
+  .si-hero__bg:not(:has(img)){display:none}.si-hero:not(:has(.si-hero__bg img)) .si-hero__content{grid-column:1/-1}
+  .si-hero__content{padding:0;min-width:0;overflow-wrap:anywhere}
+  .si-hero__title{font-size:clamp(2rem,4vw,4.5rem);color:var(--ap-fg,#172337)}
+  .si-hero__sub{color:var(--ap-muted,#505762)}
+  .si-stats{gap:14px;padding:18px 5%;background:var(--ap-page,#fff)}
+  .si-stat{border:1px solid #8995a53d;border-radius:15px;box-shadow:0 6px 18px #17233708;background:var(--ap-card,#fff)}
+  .si-footer{background:var(--ap-card,#f8fafc)}
+  @media(max-width:760px){.si-hero#hero{grid-template-columns:1fr;gap:24px;padding-block:36px}.si-hero__bg{width:100%}}
+  `:''}`;
+  html=html.replace('</head>',()=>'<style id="school-design">'+css+'</style></head>');
+  if(editor)html=html.replace('</body>',()=>`<script>
+  for(const [selector,schoolTab] of Object.entries({'.si-hero':'basics','.si-stats':'stats','#about':'basics','#programmes':'services','#team':'team','#events':'events','#gallery':'images','#admissions':'basics','#testimonials':'testimonials'})){
+    document.querySelector(selector)?.addEventListener('click',e=>{if(!e.target.closest('a,button,input'))parent.postMessage({schoolTab},'https://www.websites.co.zw')});
+  }</script></body>`);
+  return html;
+}
+
+
 function buildSchoolProgrammesHtml(c) {
   const items = c.services || c.programmes || c.menu || [];
   if (!Array.isArray(items) || !items.length) return '';
@@ -6220,6 +6337,7 @@ function buildPaletteOverride(templateId, paletteKey, customAccent) {
 // --- FONT MAP -----------------------------------------------------------------
 
 const FONT_MAP = {
+  'school-classic':{url:'https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap',head:"'Merriweather',serif",body:"'Plus Jakarta Sans',sans-serif"},
   'clean-sans': { url: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700;800&display=swap', body: '"Space Grotesk",system-ui,sans-serif', head: '"Space Grotesk",system-ui,sans-serif' },
   'grotesk-serif': { url: 'https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,700;0,800;1,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap', body: '"Hanken Grotesk",system-ui,sans-serif', head: '"Fraunces",Georgia,serif' },
   'playfair-jakarta': { url: 'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap', body: '"Plus Jakarta Sans",system-ui,sans-serif', head: '"Playfair Display",Georgia,serif' },
@@ -6243,6 +6361,7 @@ const FONT_MAP = {
 // below silently loses to the template's own CSS. Add an entry here for
 // any template where the font selector doesn't visibly take effect.
 const FONT_VAR_MAP = {
+  'school-institution':{body:'--ff-body',head:'--ff-display'},
   'bold-retail': { body: '--sans', head: '--display' },
   'retail': { body: '--sans', head: '--display' },
   'general': { body: '--sans', head: '--display' },
@@ -8014,7 +8133,7 @@ function normalizeContent(raw, templateId) {
     primary_color: inner.primary_color || theme.accent || '',
     images,
     gallery,
-    services: normalizeServices(normalizeItemImages(inner.services)),
+    services: normalizeServices(normalizeItemImages(inner.services||(templateId==='school-institution'?inner.programmes:null))),
     services_intro: inner.services_intro || '',
     booking_services: Array.isArray(inner.booking_services) ? inner.booking_services : [],
     menu: normalizeItemImages(inner.menu),
@@ -8032,6 +8151,8 @@ function normalizeContent(raw, templateId) {
     reviews: Array.isArray(inner.reviews) ? inner.reviews : [],
     press_mentions: Array.isArray(inner.press_mentions) ? inner.press_mentions : [],
     articles: Array.isArray(inner.articles) ? inner.articles : [],
+    schoolFields: templateId==='school-institution'?inner:null,
+    schoolStats: Array.isArray(inner.stats)?inner.stats:null,
     stats: inner.stats || [],
     events: inner.events || inner.schedule || [],
     hours: normalizeHours(inner.hours) || null,

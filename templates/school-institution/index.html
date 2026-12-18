@@ -225,12 +225,13 @@ ul{list-style:none}
 </style>
 </head>
 <body>
+<!--WCZ:school_strip-->
 
 <!-- NAV -->
 <nav class="si-nav">
   <div class="si-nav__logo">
     <!--WCZ:has_logo--><img src="<!--WCZ:logo_url-->" alt="<!--WCZ:business_name--> logo"><!--WCZ:/has_logo-->
-    <span class="si-nav__name"><!--WCZ:business_name--></span>
+    <span class="si-nav__name"><!--WCZ:business_name--><!--WCZ:school_motto--></span>
   </div>
   <div class="si-nav__links" id="siNavLinks">
     <a href="#about">About</a>
@@ -258,23 +259,14 @@ ul{list-style:none}
   <div class="si-hero__content">
     <div class="si-hero__eyebrow"><!--WCZ:business_name--></div>
     <h1 class="si-hero__title"><!--WCZ:tagline--></h1>
-    <p class="si-hero__sub"><!--WCZ:about_text--></p>
-    <div class="si-hero__actions">
-      <a href="#programmes" class="si-btn si-btn--gold">View Programmes</a>
-      <a href="#shop" class="si-btn si-btn--outline">Shop Merch</a>
-    </div>
+    <p class="si-hero__sub"><!--WCZ:school_intro--></p>
+    <div class="si-hero__actions"><!--WCZ:school_actions_html--></div>
   </div>
 </section>
 
 <!-- STATS -->
-<!--WCZ:show_stats-->
-<div class="si-stats">
-  <div class="si-stat"><div class="si-stat__num"><!--WCZ:stat_1_number--></div><div class="si-stat__lbl"><!--WCZ:stat_1_label--></div></div>
-  <div class="si-stat"><div class="si-stat__num"><!--WCZ:stat_2_number--></div><div class="si-stat__lbl"><!--WCZ:stat_2_label--></div></div>
-  <div class="si-stat"><div class="si-stat__num"><!--WCZ:stat_3_number--></div><div class="si-stat__lbl"><!--WCZ:stat_3_label--></div></div>
-  <div class="si-stat"><div class="si-stat__num"><!--WCZ:stat_4_number--></div><div class="si-stat__lbl"><!--WCZ:stat_4_label--></div></div>
-</div>
-<!--WCZ:/show_stats-->
+<!--WCZ:school_note-->
+<!--WCZ:show_stats--><div class="si-stats"><!--WCZ:school_stats_html--></div><!--WCZ:/show_stats-->
 
 <!-- ABOUT -->
 <div class="si-sections" style="display:flex;flex-direction:column">
@@ -289,9 +281,9 @@ ul{list-style:none}
     <div class="si-about__text">
       <div class="si-section__head">
         <div class="si-label">Our Story</div>
-        <h2 class="si-h2">Welcome to <em><!--WCZ:business_name--></em></h2>
+        <h2 class="si-h2"><!--WCZ:school_about_title--></h2>
       </div>
-      <p><!--WCZ:about_text--></p>
+      <p><!--WCZ:about_text--></p><!--WCZ:school_profile_html-->
       <div class="si-about__crest">
         <div class="si-about__crest-icon">&#127963;</div>
         <div class="si-about__crest-text">
@@ -313,19 +305,20 @@ ul{list-style:none}
 <section class="si-section si-section--alt" id="programmes" style="order:{{order_programmes}}">
   <div class="si-section__head">
     <div class="si-label">What We Offer</div>
-    <h2 class="si-h2">Our <em>Programmes</em></h2>
+    <h2 class="si-h2"><!--WCZ:school_services_title--></h2>
     <p class="si-lead">Explore our range of programmes designed to develop the full potential of every student.</p>
   </div>
   <div class="si-programmes" id="siProgrammes"></div>
 </section>
 <!--WCZ:/show_programmes-->
 
+<!--WCZ:school_admissions_html-->
 <!-- TEAM -->
 <!--WCZ:show_team-->
 <section class="si-section" id="team" style="order:{{order_team}}">
   <div class="si-section__head">
     <div class="si-label">The People Behind the Mission</div>
-    <h2 class="si-h2">Meet Our <em>Team</em></h2>
+    <h2 class="si-h2"><!--WCZ:school_team_title--></h2>
   </div>
   <div class="si-team" id="siTeam"></div>
 </section>
@@ -336,18 +329,19 @@ ul{list-style:none}
 <section class="si-section si-section--alt" id="events" style="order:{{order_events}}">
   <div class="si-section__head">
     <div class="si-label">Stay in the Loop</div>
-    <h2 class="si-h2">Upcoming <em>Events</em></h2>
+    <h2 class="si-h2"><!--WCZ:school_events_title--></h2>
   </div>
   <div class="si-events" id="siEvents"></div>
 </section>
 <!--WCZ:/show_events-->
 
+<!--WCZ:school_docs_html-->
 <!-- GALLERY -->
 <!--WCZ:show_gallery-->
 <section class="si-section" id="gallery" style="order:{{order_gallery}}">
   <div class="si-section__head">
     <div class="si-label">Campus Life</div>
-    <h2 class="si-h2">Life at <em><!--WCZ:business_name--></em></h2>
+    <h2 class="si-h2"><!--WCZ:school_gallery_title--></h2>
   </div>
   <div class="si-gallery" id="siGallery"></div>
 </section>
@@ -375,7 +369,7 @@ ul{list-style:none}
 <section class="si-section si-section--alt" id="testimonials" style="order:{{order_testimonials}}">
   <div class="si-section__head">
     <div class="si-label">Voices from Our Community</div>
-    <h2 class="si-h2">What <em>People Say</em></h2>
+    <h2 class="si-h2"><!--WCZ:school_testimonials_title--></h2>
   </div>
   <div class="si-testimonials" id="siTestimonials"></div>
 </section>
@@ -400,8 +394,8 @@ ul{list-style:none}
   <div>
     <div class="si-contact__head">
       <div class="si-label">Get In Touch</div>
-      <h2 class="si-h2">Start Your Journey <em>Today</em></h2>
-      <p class="si-contact__sub">Our admissions team is ready to guide you. Reach out — we respond within one business day.</p>
+      <h2 class="si-h2"><!--WCZ:school_contact_title--></h2>
+      <p class="si-contact__sub">Contact our team for more information.</p>
     </div>
     <div class="si-contact__info">
       <!--WCZ:has_phone-->

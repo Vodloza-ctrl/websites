@@ -835,6 +835,50 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal(after.theme.color,'green');
   assert.equal((await auth.fetch(request('/api/sites/site',{content:{content:{}}},headers,'PUT'),env)).status,409);
   assert.equal((await auth.fetch(request('/api/sites/site',{content:after},headers,'PUT'),env)).status,200);
+
+  {
+    const prev=sqlite.prepare("SELECT * FROM sites WHERE id='site'").get();
+    sqlite.exec("UPDATE sites SET template_id='school-institution',draft_subdomain='school-test',status='draft' WHERE id='site'");
+    const historyPath='/api/sites/site/school-history';
+    assert.equal((await auth.fetch(request(historyPath),env)).status,401);
+    const previousContent=JSON.parse(prev.content);
+    previousContent.content.motto='New motto';
+    assert.equal((await auth.fetch(request('/api/sites/site',{content:previousContent},headers,'PUT'),env)).status,200);
+    const versions=await (await auth.fetch(request(historyPath,undefined,headers),env)).json();
+    assert.equal(versions.versions.length,1);
+    const prior=await (await auth.fetch(request(historyPath+'?id='+versions.versions[0].id,undefined,headers),env)).json();
+    assert.deepEqual(JSON.parse(prior.versions[0].data),JSON.parse(prev.content));
+    const previewPath='/api/sites/site/preview-token';
+    const schoolDraft={tpl:'school-institution',data:{content:{motto:'Draft only'}}};
+    assert.equal((await auth.fetch(request(previewPath,schoolDraft),env)).status,401);
+    assert.equal((await auth.fetch(request(previewPath,schoolDraft,headers),env)).status,200);
+    assert.ok(!sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content.includes('Draft only'));
+    assert.match(await chatCopy('MY SCHOOL'),/SET NOTICE/);
+    assert.match(await chatCopy('Set status to Tomorrow'),/Choose Open/);
+    const note=await chatCopy('Set notice to School opens on Monday');
+    const approval=note.match(/SAVE TEXT [a-f0-9]+/)[0];
+    assert.ok(!sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content.includes('opens on Monday'));
+    assert.match(await chatCopy(approval),/saved/);
+    assert.match(await chatCopy(approval),/changed/);
+    assert.match(sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content,/opens on Monday/);
+    const files=new Map();
+    const pdfEnv={...env,TRIAL_FILES:{list:async()=>({objects:[]}),put:async(k,v)=>files.set(k,v),get:async k=>({body:files.get(k)})}};
+    const path='https://stage.example.test/api/sites/site/school-pdf';
+    const upload=(body,who=headers)=>auth.fetch(new Request(path,{method:'POST',headers:{...who,'content-type':'application/pdf','content-length':String(body.length)},body}),pdfEnv);
+    assert.equal((await upload('invalid',{})).status,403);
+    assert.equal((await upload('invalid')).status,400);
+    assert.equal((await upload('%PDF-1.4\n/JavaScript\n%%EOF')).status,400);
+    const file=await (await upload('%PDF-1.4\n%%EOF')).json();
+    assert.ok(file.key);
+    const download=()=>auth.fetch(new Request(path+'/'+file.key),pdfEnv);
+    assert.equal((await download()).status,404);
+    sqlite.prepare("UPDATE sites SET status='published',content=? WHERE id='site'").run(JSON.stringify({content:{schoolDocs:[file]}}));
+    assert.equal((await download()).status,200);
+    sqlite.prepare("UPDATE sites SET template_id=?,content=?,status=?,draft_subdomain=? WHERE id='site'").run(prev.template_id,prev.content,prev.status,prev.draft_subdomain);
+    assert.equal((await download()).status,404);
+    console.log('School permissions, WhatsApp approval/replay, public PDF upload and revocation passed');
+  }
+
   sqlite.exec('UPDATE copy_usage SET used=20');
   const fresh=await (await copy('read')).json();
   assert.match((await (await copy('suggest',{...edit,version:fresh.version,instruction:'Shorten'})).json()).error,/20 AI/);
@@ -965,6 +1009,23 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     assert.match(html,/si-prog__name">Maths club/);
     assert.match(html,/id="wcz-rev-submit"/);
     for(const [,script] of html.matchAll(/<script>([\s\S]*?)<\/script>/gi)) new Script(script);
+    assert.doesNotMatch(html,/98%|Students Enrolled|Shop Merch/);
+    content.content.stats=[{value:83,suffix:'%',label:'Results'}];
+    content.content.layout='School & Academy';
+    content.content.motto='Learning & <growing>';
+    content.content.status='Open';content.content.intake='2027';
+    content.content.portal='javascript:invalid';
+    content.content.events=[{title:'Opening day',date:'2027-01-11'}];
+    content.theme.sections.push('stats','events');
+    sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(content),demo.id);
+    const preview=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+    assert.match(preview,/Apply for 2027/);assert.match(preview,/83%/);assert.match(preview,/Opening day/);
+    assert.match(preview,/Learning &amp; &lt;growing&gt;/);
+    assert.doesNotMatch(preview,/javascript:invalid/);
+    content.theme.sections.pop();content.theme.sections.pop();
+    sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(content),demo.id);
+    const hidden=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+    assert.doesNotMatch(hidden,/83%|Opening day/);
     assert.doesNotMatch(html,/id="wcz-appearance"/);
     for (const template of ['school-institution','boutique-fashion']) {
       for (const [mode,colour] of Object.entries({white:'#ffffff',ivory:'#faf8f4',cool:'#f5f7fa',dark:'#101010',original:null,'</style>':null})) {
