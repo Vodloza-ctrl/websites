@@ -1243,17 +1243,25 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  assert.equal(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(demo.id).content,original);
  const raw=JSON.parse(original);
  raw.content.newsletter_url='https://example.test/letters';raw.content.reviews_enabled=false;
- raw.content.video_url='https://example.test/film.mp4';raw.theme.sections.push('products','reviews');
+ raw.content.video_url='https://example.test/film.mp4';raw.theme.sections.push('products','reviews','services');
+ raw.content.services=[{name:'Winter',photo:'https://example.test/winter.jpg'}];
+ raw.theme.productCollections={[created.product.id]:'Winter'};
  sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(raw),demo.id);
  const old=globalThis.fetch;
  let page;
  try{
    globalThis.fetch=async u=>new Response(await readFile(new URL('..'+new URL(u).pathname,import.meta.url)));
+   for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','boutique-fashion']){
+     sqlite.prepare('UPDATE sites SET template_id=? WHERE id=?').run(tpl,demo.id);
+     const testPage=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+     assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
+   }
    page=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
  }finally{globalThis.fetch=old}
  assert.ok(page.includes('WCZ_SIMULATION = true'),page.slice(0,170));
  assert.ok(page.includes('Cotton tee')&&page.includes('film.mp4')&&page.includes('example.test/letters'));
  assert.ok(!page.includes('id="reviews"'));
+ assert.ok(page.includes('data-shop-collection="Winter"')&&page.includes('winter.jpg')&&page.includes('data-cat="Winter"'));
  for(const m of page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi))new Script(m[1]);
  const ref=page.match(/WCZ_PROMPT_REF = "([a-p-]+)"/)?.[1];
  assert.ok(ref);

@@ -580,7 +580,7 @@ async function handlePublic(request, env, slug, customDomain) {
   let html;
   try {
     const { html: templateHtml, config } = await getTemplate(templateId, env);
-    const simulation=!!(isPreview&&site.status==='draft'&&site.is_prospect_demo&&!site.demo_claimed_at&&STORE_TEMPLATE_IDS.has(templateId));
+    const simulation=!!(isPreview&&site.status==='draft'&&site.is_prospect_demo&&!site.demo_claimed_at&&(STORE_TEMPLATE_IDS.has(templateId)||templateId==='bold-retail'));
     const allowTest=simulation&&isDemo&&content.phone&&await env.DB.prepare('SELECT 1 FROM demo_prompt_access WHERE site_id=? AND expires>unixepoch()').bind(site.id).first().catch(()=>null);
     const extraTokens = await buildTemplateExtras(content,site,config,simulation?
       {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{promptRef:allowTest?demoToken:null,simulation:true}}:env);
@@ -1362,6 +1362,12 @@ function retailSections(html,c,tpl,simulation,preview){
   const blocks=[];
   const add=(label,body)=>{if(body)blocks.push(`<section class="wz-extra"><h2>${label}</h2>${body}</section>`)};
   if(tpl==='boutique-fashion'){
+    if(html.includes('data-shop-collection='))html=html.replace('</body>',`<script>
+    document.querySelectorAll('[data-shop-collection]').forEach(link=>{
+      if(!document.getElementById('drops')){link.removeAttribute('href');return}
+      link.addEventListener('click',()=>Array.from(document.querySelectorAll('#wcz-cat-filters .fr-cat'))
+        .find(b=>b.dataset.cat===link.dataset.shopCollection.trim())?.click());
+    });</script></body>`);
     if(!html.includes('id="drops"'))html=html.replace(/<a href="#drops">Drops<\/a>/g,'').replace(/href="#drops"/g,'href="#contact"').replace('Shop the drops','Get in touch');
     if(!html.includes('id="collections"'))html=html.replace(/<a href="#collections">Collections<\/a>/g,'');
   }
@@ -2852,7 +2858,7 @@ async function buildTemplateExtras(c, site, config, env) {
   // Store Payments — "Pay online" only ever appears on store templates,
   // same scope as whatsappStoreActive above. Checked once per render, not
   // per template block, same reasoning as the comment above.
-  const storePaymentsEnabled = STORE_TEMPLATE_IDS.has(templateId) ?
+  const storePaymentsEnabled = (STORE_TEMPLATE_IDS.has(templateId)||templateId==='bold-retail') ?
     await checkStorePaymentsEnabled(env, site.id) :
     false;
   const checkoutApiBase = env.CHECKOUT_API_BASE || 'https://api.websites.co.zw';
@@ -4219,9 +4225,12 @@ async function buildTemplateExtras(c, site, config, env) {
       const num = String(i + 1).padStart(2, '0');
       const name = esc(s.name || s.title || '');
       const body = esc(s.body || s.description || '');
+      const cover=String(s.photo||s.image_url||'');
+      const linked=bProducts.some(p=>c.theme?.productCollections?.[p.id]===String(s.name||s.title||'').trim());
       return `<div class="col-card reveal">
+  ${/^https:\/\//i.test(cover)?`<img alt="" src="${esc(cover)}" loading="lazy" style="width:100%;aspect-ratio:4/5;object-fit:cover;margin-bottom:18px">`:''}
   <div class="col-num">${num}</div>
-  <div class="col-name">${name}</div>
+  <div class="col-name">${linked?`<a href="#drops" data-shop-collection="${name}" style="color:inherit;text-decoration:underline">${name} →</a>`:name}</div>
   ${body ? `<div class="col-body">${body}</div>` : ''}
 </div>`;
     }).join('');

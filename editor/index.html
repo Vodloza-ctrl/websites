@@ -1821,13 +1821,7 @@ window.onGenerate=async function(){
     }
     if(outreachMode){
       const copy=r.data.content;
-      if(confirm('Suggested tagline\
-'+copy.tagline+'\
-\
-About\
-'+copy.about+'\
-\
-Use this copy in your draft?')){
+      if(confirm('Suggested tagline\n'+copy.tagline+'\n\nAbout\n'+copy.about+'\n\nUse this copy in your draft?')){
         set('f_tagline',copy.tagline);set('f_public_about',copy.about);markDirty();
         toast('Review your draft and save when ready','ok');
       }
@@ -1984,6 +1978,15 @@ function renderProducts() {
         const theme=state.content.theme??={};theme.productCollections??={};
         theme.productCollections[p.id]=field.value.trim().slice(0,80);markDirty();
       };
+      if(g('f_template')==='boutique-fashion'){
+        const choices=document.createElement('datalist');choices.id='collection-'+p.id;
+        field.setAttribute('list',choices.id);
+        field.addEventListener('focus',()=>{
+          const names=window.collectionNames?.()||[];
+          choices.replaceChildren(...names.map(n=>new Option(n,n)));
+        });
+        label.append(choices);
+      }
       label.append(field);card.querySelector('.product-card-body').prepend(label);
     }
     list.insertBefore(card, empty);
@@ -3536,6 +3539,12 @@ window.reloadOwnerFields=function(tpl){applyTemplateConfigV3(tpl);loadV3DataFrom
 function applyTemplateConfigV3(tpl){
   window.mountSchool(tpl);
   const fashion=tpl==='boutique-fashion';
+  for(const tab of document.querySelectorAll('[data-tab="products"],[data-tab="images"]')){
+    const text=Array.from(tab.childNodes).find(n=>n.nodeType===3&&n.textContent.trim())||tab.querySelector('span');
+    if(!text)continue;
+    tab.dataset.originalLabel??=text.textContent;
+    text.textContent=fashion?(tab.dataset.tab==='products'?'Products & Drops':'Images & Lookbook'):tab.dataset.originalLabel;
+  }
   for(const [selector,caption] of [['#tab-products .panel-head h2', 'Products & Drops'],['#tab-images .panel-head h2','Lookbook']]){
     for(const heading of document.querySelectorAll(selector)){
       if(!heading.dataset.original&&/^(Products & Catalogue|Portfolio Gallery|Gallery)$/.test(heading.textContent.trim()))heading.dataset.original=heading.textContent;
@@ -3585,6 +3594,7 @@ function applyTemplateConfigV3(tpl){
   if(bookingEmptyText) bookingEmptyText.textContent=bookingsEmptyText(tpl);
   var pcPanel=document.getElementById("pageCopyPanel");
   if(pcPanel)pcPanel.style.display=cfg.pageCopy?"":"none";
+  document.getElementById('services-tab-sub').textContent=fashion?'Add a collection here, then assign items under Products & Drops.':'Each service becomes a card on your site';
   if(cfg.services){var st=document.getElementById("services-tab-title");var nl=document.getElementById("nav-v3-services");if(st)st.textContent=cfg.servicesLbl||"Services";if(nl){var sp=nl.querySelector("span");if(sp)sp.textContent=cfg.servicesLbl||"Services";}}
   if(cfg.team){var tt=document.getElementById("team-tab-title");var nl2=document.getElementById("nav-v3-team");if(tt)tt.textContent=cfg.teamLbl||"Team";if(nl2){var sp2=nl2.querySelector("span");if(sp2)sp2.textContent=cfg.teamLbl||"Team";}}
 }
@@ -3803,12 +3813,33 @@ function refreshRepPhotos(section, idx, item) {
   if (outer) outer.outerHTML = repPhotosHtml(section, idx, item);
 }
 
-function renderServiceItemV3(s,idx){ var zoneId='svc-photo-zone-'+idx; var photoFld='<div class="fld-group"><label class="fld-label">Photo <span class="fld-hint">optional</span></label>'+repUploadZoneHtml(zoneId,s.photo||'','handleServicePhotoUpload('+idx+',this)')+'</div>'; var body=row2V3(fldV3("Service name","",s.name||s.title,"e.g. Gel manicure","updateServiceV3("+idx+",'name',this.value)"),fldV3("Category <span class='fld-hint'>optional</span>","",s.category||"","e.g. Hair, Nails, Skin","updateServiceV3("+idx+",'category',this.value)"))+row2V3(fldV3("Price","",s.price,"e.g. $20","updateServiceV3("+idx+",'price',this.value)"),fldV3("Description","",s.description||s.body,"e.g. Shape, gel & art","updateServiceV3("+idx+",'description',this.value)"))+photoFld; return makeRepItemV3(s.name||s.title||"Service",body,"removeServiceV3("+idx+")"); }
+function renderServiceItemV3(s,idx){ var zoneId='svc-photo-zone-'+idx; var photoFld='<div class="fld-group"><label class="fld-label">Photo <span class="fld-hint">optional</span></label>'+repUploadZoneHtml(zoneId,s.photo||'','handleServicePhotoUpload('+idx+',this)')+'</div>'; if(g('f_template')==='boutique-fashion'){
+  const name=fldV3("Collection name","",s.name||s.title,"e.g. Winter essentials","updateServiceV3("+idx+",'name',this.value)");
+  const desc=fldV3("Description","",s.description||s.body,"e.g. Heavyweight cotton layers","updateServiceV3("+idx+",'description',this.value)");
+  return makeRepItemV3(s.name||s.title||"Collection",name+desc+photoFld,"removeServiceV3("+idx+")");
+ }
+ var body=row2V3(fldV3("Service name","",s.name||s.title,"e.g. Gel manicure","updateServiceV3("+idx+",'name',this.value)"),fldV3("Category <span class='fld-hint'>optional</span>","",s.category||"","e.g. Hair, Nails, Skin","updateServiceV3("+idx+",'category',this.value)"))+row2V3(fldV3("Price","",s.price,"e.g. $20","updateServiceV3("+idx+",'price',this.value)"),fldV3("Description","",s.description||s.body,"e.g. Shape, gel & art","updateServiceV3("+idx+",'description',this.value)"))+photoFld; return makeRepItemV3(s.name||s.title||"Service",body,"removeServiceV3("+idx+")"); }
+window.collectionNames=()=>v3state.services.map(x=>x.name||x.title).filter(Boolean);
 window.addService=function(){
  if(g('f_template')==='boutique-fashion'&&state.content.theme?.sections&&!state.content.theme.sections.includes('services'))window.toggleSectionV3('services',true);
- v3state.services.push({name:"",category:"",price:"",description:"",body:"",photo:""});renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");window.markDirty();};
+ v3state.services.push({name:"",category:"",price:"",description:"",body:"",photo:""});renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");if(g('f_template')==='boutique-fashion'){
+   const card=Array.from(document.querySelectorAll('#services-rep-list .rep-item')).at(-1);
+   card?.classList.add('open');card?.querySelector('input')?.focus();
+ }
+ window.markDirty();};
 window.removeServiceV3=function(idx){v3state.services.splice(idx,1);renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");window.markDirty();};
-window.updateServiceV3=function(idx,key,val){if(v3state.services[idx]){v3state.services[idx][key]=val;if(key==="description")v3state.services[idx].body=val;if(key==="body")v3state.services[idx].description=val;window.markDirty();}if(key==="name"){var items=document.querySelectorAll("#services-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=val||"Service";}}};
+window.updateServiceV3=function(idx,key,val){if(v3state.services[idx]){
+ if(key==='name'&&g('f_template')==='boutique-fashion'){
+   const old=v3state.services[idx].name||v3state.services[idx].title;
+   const map=window.state.content?.theme?.productCollections||{};
+   for(const id of Object.keys(map))if(old&&map[id]===old){
+     map[id]=val;
+     const input=document.getElementById('collection-'+id)?.parentElement.querySelector('input');
+     if(input)input.value=val;
+   }
+   v3state.services[idx].title=val;
+ }
+ v3state.services[idx][key]=val;if(key==="description")v3state.services[idx].body=val;if(key==="body")v3state.services[idx].description=val;window.markDirty();}if(key==="name"){var items=document.querySelectorAll("#services-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=val||"Service";}}};
 window.handleServicePhotoUpload=async function(idx,input){var file=input.files[0];if(!file)return;var zoneId="svc-photo-zone-"+idx;var zone=document.getElementById(zoneId);if(zone)zone.innerHTML='<div class="rep-upload-action" style="justify-content:center;color:var(--ink3);padding:10px">Uploading…</div>';var url=await window.uploadToR2(file,"services");if(!url){toast("Upload failed — try again","err");var z=document.getElementById(zoneId);if(z)z.outerHTML=repUploadZoneHtml(zoneId,"","handleServicePhotoUpload("+idx+",this)");return;}v3state.services[idx].photo=url;window.markDirty();var freshZone=document.getElementById(zoneId);if(freshZone)freshZone.outerHTML=repUploadZoneHtml(zoneId,url,"handleServicePhotoUpload("+idx+",this)");toast("Photo uploaded ✓","ok");};
 
 var ROOM_STATUS_OPTS=[{v:"available",l:"Available"},{v:"limited",l:"Limited availability"},{v:"booked",l:"Booked / Unavailable"}];
