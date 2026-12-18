@@ -760,6 +760,12 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.match((await product(old)).text,/changed/);
   assert.equal(read().base_price,25.5);
   const apply=async cmd=>product(await approve(await product(cmd)));
+  sqlite.exec(`INSERT INTO products(id,site_id,name,base_price,has_variants) VALUES('tee','site','Tee',10,1);
+    INSERT INTO product_variants(id,product_id,stock,option_values) VALUES('red','tee',2,'{"Size":"M","Color":"Red"}')`);
+  const approveStock=await approve(await product('Set stock for Tee in Red size M to 5'));
+  assert.match((await product(approveStock)).text,/Saved/);
+  assert.match((await product(approveStock)).text,/expired/);
+  assert.equal(sqlite.prepare("SELECT stock FROM product_variants WHERE id='red'").get().stock,5);
   await apply('PRICE '+ref+' | 20');
   assert.equal(read().base_price,20);
   await apply('SOLD '+ref);
@@ -1208,4 +1214,69 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   console.log('Verified Outreach transfer, identity, same-name isolation, content and replay passed');
   console.log('Native order OTP scope, wrong code, expiry, replay, sender isolation, masked alternate payer, duplicate pay, both tiers, paid links, receipts and revocation passed');
  }finally{globalThis.fetch=before}
+}
+// Never use network Paynow or customer data in these tests.
+{
+ const {default:outreach}=await import('../api/websitesoutreachadmin.js');
+ const {default:products}=await import('../api/websites-products-worker.js');
+ sqlite.exec(await readFile(new URL('../api/migrations/012_demo_prompt.sql',import.meta.url),'utf8'));
+ const staff={...environment,ADMIN_SECRET:'fixture',OUTREACH_OWNER_ID:'owner',SESSION_SECRET:'fixture'};
+ const admin=(path,data={})=>outreach.fetch(request(path,data,{authorization:'Bearer fixture'}),staff);
+ const demo=await (await admin('/api/demos',{business_name:'Cotton Test',template_id:'boutique-fashion',phone:'0772111222',generate_ai_copy:false})).json();
+ const grant=await (await admin('/api/demos/'+demo.id+'/editor')).json();
+ assert.ok(grant.token,JSON.stringify(grant));
+ assert.equal((await admin('/api/demos/'+demo.id+'/prompt-access',{enable:true})).status,200);
+ const header={authorization:'Bearer '+grant.token};
+ const item={site_id:demo.id,name:'Cotton tee',base_price:15};
+ const product=(path,data,method)=>products.fetch(request(path,data,header,method),staff);
+ assert.equal((await product('/products',{...item,site_id:'site'})).status,403);
+ assert.equal((await product('/products',{...item,product_type:'digital'})).status,403);
+ const created=await (await product('/products',item)).json();
+ assert.ok(created.product?.id,JSON.stringify(created));
+ const variants=[{option_values:{Size:'M',Color:'Red'},price_delta:2,stock:3},{option_values:{Size:'S',Color:'Red'},stock:0}];
+ const set=await product('/products/'+created.product.id+'/variants',{option_names:['Size','Color'],variants},'PUT');
+ assert.equal(set.ok,true,await set.text());
+ const original=sqlite.prepare('SELECT content FROM sites WHERE id=?').get(demo.id).content;
+ const ai=await auth.fetch(request('/api/sites/'+demo.id+'/generate',{business_name:'Test'},header),
+   {...staff,AI_SERVICE_SECRET:'secret',AI_WORKER:{fetch:()=>Response.json({content:{about:'Demo',tagline:'Hi'}})}});
+ assert.equal(ai.status,200);
+ assert.equal(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(demo.id).content,original);
+ const raw=JSON.parse(original);
+ raw.content.newsletter_url='https://example.test/letters';raw.content.reviews_enabled=false;
+ raw.content.video_url='https://example.test/film.mp4';raw.theme.sections.push('products','reviews');
+ sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(raw),demo.id);
+ const old=globalThis.fetch;
+ let page;
+ try{
+   globalThis.fetch=async u=>new Response(await readFile(new URL('..'+new URL(u).pathname,import.meta.url)));
+   page=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+ }finally{globalThis.fetch=old}
+ assert.ok(page.includes('WCZ_SIMULATION = true'),page.slice(0,170));
+ assert.ok(page.includes('Cotton tee')&&page.includes('film.mp4')&&page.includes('example.test/letters'));
+ assert.ok(!page.includes('id="reviews"'));
+ for(const m of page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi))new Script(m[1]);
+ const ref=page.match(/WCZ_PROMPT_REF = "([a-p-]+)"/)?.[1];
+ assert.ok(ref);
+ if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE,page);
+ let pushes=0;
+ const direct=new MerchantDirectory({}, {...staff,PAYMENTS_WORKER:{fetch:req=>{pushes++;return payments.fetch(req,staff)}}});
+ const check=async(phone,confirm=false)=>(await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone,ts:Math.floor(Date.now()/1000),action:'checkout',op:'prompt-demo',ref,confirm})}))).json();
+ assert.equal((await check('263772111223',true)).error,'review');
+ assert.equal((await check('263772111222')).brand,'Cotton Test');assert.equal(pushes,0);
+ const result=await check('263772111222',true);
+ assert.equal(result.status,'requested',JSON.stringify(result));
+ assert.equal((await check('263772111222',true)).error,'limited');assert.equal(pushes,1);
+ const txn=provider.get(result.reference);
+ assert.equal(txn.amount,'1.00');txn.status='Paid';
+ const form=new URLSearchParams({reference:result.reference,status:'Paid'});
+ const callback=()=>payments.fetch(new Request('https://example.test/paynow/result',{method:'POST',body:form}),staff);
+ assert.equal((await callback()).status,403);
+ form.set('hash',createHash('sha512').update([...form.values()].join('')+providerKey).digest('hex').toUpperCase());
+ assert.equal((await callback()).status,200);
+ assert.equal(sqlite.prepare('SELECT status FROM demo_prompt WHERE reference=?').get(result.reference).status,'refund review');
+ assert.equal(sqlite.prepare('SELECT status FROM sites WHERE id=?').get(demo.id).status,'draft');
+ assert.equal(sqlite.prepare('SELECT count(*) n FROM orders WHERE site_id=?').get(demo.id).n,0);
+ sqlite.prepare('UPDATE sites SET demo_claimed_at=unixepoch() WHERE id=?').run(demo.id);
+ assert.equal((await product('/products',item)).status,401);
+ console.log('Scoped demo stock, AI suggestion, simulation, one-use test and verified refund review passed');
 }

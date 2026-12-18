@@ -345,7 +345,10 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
 #ownerTools{padding:6px 12px}
 #draftState{font-size:12px}
 </style>
-</head>
+<style>
+.studio-editor #storeOrdersPanel,.studio-editor #storePaymentsPanel,.studio-editor #whatsappStoreUpsell,.studio-editor #tab-products option[value=digital],.studio-editor .ai-steps{display:none!important}
+.studio-editor .ai-box{display:block!important}
+</style></head>
 <body>
 <header class="topbar">
   <div class="topbar-logo">websites<span class="tld">.co.zw</span><span class="flag"><i></i><i></i><i></i></span></div>
@@ -519,6 +522,9 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
         <div class="panel-head"><h2><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="m2.7 10 18.6 0"/><path d="M6 3 3 10"/><path d="M11 3 8 10"/><path d="M16 3l-3 7"/><path d="M21 3l-3 7"/><rect x="2" y="10" width="20" height="10" rx="1.5"/></svg> Video section</h2><span class="tag" id="videoStatus">Not added</span></div>
         <div class="panel-body">
           <div class="fld-group">
+            <label class="fld-label" for="campaignUpload">Campaign video · MP4 or WebM up to 25 MB</label>
+            <input id="campaignUpload" type="file" accept="video/mp4,video/webm" onchange="uploadCampaign(this)">
+            <span id="campaignStatus" role="status"></span>
             <label class="fld-label" for="f_video">Video URL <span class="fld-hint">— YouTube, Vimeo, or direct MP4/WebM</span></label>
             <input class="fld-input" id="f_video" placeholder="https://www.youtube.com/embed/… or https://youtu.be/…" oninput="markDirty();updateVideoPreview()">
             <div style="font-size:11.5px;color:var(--ink3);margin-top:4px">Supports YouTube, Vimeo, and direct video files (MP4, WebM, OGG).</div>
@@ -833,10 +839,10 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
     <div class="tab-section" id="tab-packages"><div class="panel"><div class="panel-head"><div><h2>Packages &amp; Deals</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Bundled offers — e.g. honeymoon package, weekend getaway, all-inclusive stay</div></div><button class="btn btn-green btn-sm" onclick="addPackage()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="packages-rep-list"><div class="empty-state" id="packages-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C9.5 3 12 8 12 8s2.5-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg></span><p>No packages yet.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-team"><div class="panel"><div class="panel-head"><div><h2 id="team-tab-title">Team</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px" id="team-tab-sub">Hover cards flip to show bio on desktop</div></div><button class="btn btn-green btn-sm" onclick="addTeamMember()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="team-rep-list"><div class="empty-state" id="team-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></span><p>No team members yet.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-booking-services"><div class="panel"><div class="panel-head"><div><h2>Bookable Services</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">What clients can actually book online — separate from the price list shown on your site</div></div><button class="btn btn-green btn-sm" onclick="addBookingService()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="booking-services-rep-list"><div class="empty-state" id="booking-services-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span><p>No bookable services yet. Add one so clients can book real appointments online.</p></div></div></div></div></div>
-    <div class="tab-section" id="tab-reviews"><div class="panel"><div class="panel-head"><div><h2>Reviews</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Visitors submit these directly on your site — approve the ones you want to show, hide or delete the rest</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="reviewsEnabledToggle" checked onchange="window.reviewsEnabledV3=this.checked;window.markDirty()"> Show reviews section on my site</label><div class="rep-list" id="reviews-rep-list"><div class="empty-state" id="reviews-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></span><p>No reviews yet. They'll show up here as visitors submit them on your live site.</p></div></div></div></div></div>
-    <div class="tab-section" id="tab-press"><div class="panel"><div class="panel-head"><div><h2>Press</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Add links to articles, blog posts, or other places you've been featured</div></div><button class="btn btn-green btn-sm" onclick="addPressMention()">+ Add</button></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="pressEnabledToggle" checked onchange="window.pressEnabledV3=this.checked;window.markDirty()"> Show "As Featured In" section on my site</label><div class="rep-list" id="press-rep-list"><div class="empty-state" id="press-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h10M7 12h6"/></svg></span><p>No press mentions yet. Add articles or write-ups you've been featured in.</p></div></div></div></div></div>
+    <div class="tab-section" id="tab-reviews"><div class="panel"><div class="panel-head"><div><h2>Reviews</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Visitors submit these directly on your site — approve the ones you want to show, hide or delete the rest</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="reviewsEnabledToggle" checked onchange="window.reviewsEnabledV3=this.checked;if(g('f_template')==='boutique-fashion')window.toggleSectionV3('reviews',this.checked);window.markDirty()"> Show reviews section on my site</label><div class="rep-list" id="reviews-rep-list"><div class="empty-state" id="reviews-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></span><p>No reviews yet. They'll show up here as visitors submit them on your live site.</p></div></div></div></div></div>
+    <div class="tab-section" id="tab-press"><div class="panel"><div class="panel-head"><div><h2>Press</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Add links to articles, blog posts, or other places you've been featured</div></div><button class="btn btn-green btn-sm" onclick="addPressMention()">+ Add</button></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="pressEnabledToggle" checked onchange="window.pressEnabledV3=this.checked;if(g('f_template')==='boutique-fashion')window.toggleSectionV3('press',this.checked);window.markDirty()"> Show "As Featured In" section on my site</label><div class="rep-list" id="press-rep-list"><div class="empty-state" id="press-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h10M7 12h6"/></svg></span><p>No press mentions yet. Add articles or write-ups you've been featured in.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-music"><div class="panel"><div class="panel-head"><div><h2>Music</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Add Spotify, Apple Music, or SoundCloud links — shown as real playable embeds on your site</div></div><button class="btn btn-green btn-sm" onclick="addTrack()">+ Add track</button></div><div class="panel-body"><div class="rep-list" id="music-rep-list"><div class="empty-state" id="music-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><circle cx="8" cy="18" r="3"/><path d="M11 18V4l9-2v14"/><circle cx="17" cy="16" r="3"/></svg></span><p>No tracks yet. Add a link to your music and it'll show as a real player on your site.</p></div></div></div></div></div>
-    <div class="tab-section" id="tab-newsletter"><div class="panel"><div class="panel-head"><div><h2>Newsletter</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Collect email signups from visitors — export the list any time</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="newsletterEnabledToggle" checked onchange="window.newsletterEnabledV3=this.checked;window.markDirty()"> Show "Join the list" signup on my site</label><div style="display:flex;align-items:center;justify-content:space-between;padding:14px 0"><div><div style="font-size:24px;font-weight:800" id="newsletterSubCount">—</div><div style="font-size:12px;color:var(--ink3)">subscribers so far</div></div><button class="btn btn-ghost btn-sm" onclick="exportNewsletterSubscribers()">⬇ Export CSV</button></div></div></div></div>
+    <div class="tab-section" id="tab-newsletter"><div class="panel" style="padding:18px"><label class="fld-label" for="newsletterLink">Newsletter signup link</label><input type="url" class="fld-input" id="newsletterLink" placeholder="https://…" oninput="markDirty()"><small>Use your hosted signup page. Only HTTPS links appear.</small></div><div class="panel"><div class="panel-head"><div><h2>Newsletter</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Collect email signups from visitors — export the list any time</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="newsletterEnabledToggle" checked onchange="window.newsletterEnabledV3=this.checked;window.markDirty()"> Show "Join the list" signup on my site</label><div style="display:flex;align-items:center;justify-content:space-between;padding:14px 0"><div><div style="font-size:24px;font-weight:800" id="newsletterSubCount">—</div><div style="font-size:12px;color:var(--ink3)">subscribers so far</div></div><button class="btn btn-ghost btn-sm" onclick="exportNewsletterSubscribers()">⬇ Export CSV</button></div></div></div></div>
     <div class="tab-section" id="tab-articles"><div class="panel"><div class="panel-head"><div><h2>Articles</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Write and publish blog posts — live at yoursite.websites.co.zw/blog</div></div><button class="btn btn-green btn-sm" onclick="addArticle()">+ Add</button></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="articlesEnabledToggle" checked onchange="window.articlesEnabledV3=this.checked;window.markDirty()"> Show blog on my site</label><div class="rep-list" id="articles-rep-list"><div class="empty-state" id="articles-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><p>No articles yet. Write your first post to start driving organic traffic.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-workexp"><div class="panel"><div class="panel-head"><div><h2>Experience</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Your work history — roles, companies, and what you did</div></div><button class="btn btn-green btn-sm" onclick="addWorkExperience()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="workexp-rep-list"><div class="empty-state" id="workexp-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span><p>No experience added yet. Add your roles to build out your work history.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-awards"><div class="panel"><div class="panel-head"><div><h2>Awards</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Recognitions, honors, and accolades</div></div><button class="btn btn-green btn-sm" onclick="addAward()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="awards-rep-list"><div class="empty-state" id="awards-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><circle cx="12" cy="8" r="6"/><path d="M15.5 13.5 17 22l-5-3-5 3 1.5-8.5"/></svg></span><p>No awards added yet.</p></div></div></div></div></div>
@@ -1045,11 +1051,29 @@ window.videoData = {};
 window._storedFavicon = null;
 
 function getToken(){return outreachMode ? "" : localStorage.getItem("wcz_token")||"";}
+var PRODUCTS_API_BASE = "https://products.websites.co.zw";
+
+async function productsApi(path, opts) {
+  var token = outreachMode ? outreachGrant : getToken();
+  var headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  try {
+    var r = await fetch(PRODUCTS_API_BASE + path, Object.assign({ headers: headers }, opts || {}));
+    if(r.ok && opts?.method && opts.method!=='GET'){
+      clearTimeout(window.productRefresh);
+      window.productRefresh=setTimeout(()=>window.refreshPreview(),350);
+    }
+    var data = {}; try { data = await r.json(); } catch (e) {}
+    return { ok: r.ok, status: r.status, data: data };
+  } catch (e) {
+    return { ok: false, status: 0, data: {} };
+  }
+}
 async function api(path,opts){
   var token=getToken();
   if(outreachMode){
     var root='/api/sites/'+encodeURIComponent(siteId);
-    if(!outreachGrant || [root,root+'/upload-url',root+'/preview-token'].indexOf(path)<0)return {ok:false,status:403,data:{}};
+    if(!outreachGrant || [root,root+'/upload-url',root+'/preview-token',root+'/generate'].indexOf(path)<0)return {ok:false,status:403,data:{}};
     token=outreachGrant;
   }
   var headers={"Content-Type":"application/json"};
@@ -1327,11 +1351,14 @@ window.updateVideoPreview = function() {
   if (raw.favicon) { window._storedFavicon = raw.favicon; }
   populateForm();renderGallery();renderImagePreviews();updateBudget(null);initDesignTab();
   if(outreachMode){
-    document.querySelectorAll('[data-tab="products"]').forEach(function(el){el.style.display='none';});
-  }else{
-    loadMerchantStatus();
-    loadProducts();
-  }
+    document.body.classList.add('studio-editor');
+    document.getElementById('storePaymentsPanel').hidden=true;
+    document.getElementById('tab-products').insertAdjacentHTML('afterbegin','<p class="panel" style="padding:16px">Demo shop · Product edits save immediately. Use the preview to try checkout. No money moves.</p>');
+    document.querySelector('.ai-box h3').textContent='Draft your headline and About section';
+    document.querySelector('.ai-box p').textContent='Describe the business below. Review the suggested text before saving.';
+    document.querySelector('.ai-steps').hidden=true;
+  }else loadMerchantStatus();
+  loadProducts();
   document.getElementById("topSiteName").textContent=state.site.site_name||"Your site";
   document.getElementById("pubUrl").textContent=(state.site.draft_subdomain||"yoursite")+".websites.co.zw";
   var badge=document.getElementById("statusBadge");
@@ -1792,6 +1819,21 @@ window.onGenerate=async function(){
       else{toast(r.data.error||r.data.message||"Couldn't generate, try again","err");}
       _preGenerateSnapshot=null;return;
     }
+    if(outreachMode){
+      const copy=r.data.content;
+      if(confirm('Suggested tagline\
+'+copy.tagline+'\
+\
+About\
+'+copy.about+'\
+\
+Use this copy in your draft?')){
+        set('f_tagline',copy.tagline);set('f_public_about',copy.about);markDirty();
+        toast('Review your draft and save when ready','ok');
+      }
+      updateBudget({used:r.data.gen_count,limit:r.data.cap,remaining:r.data.cap-r.data.gen_count});
+      return;
+    }
     var aiContent=r.data.content||{};var aiTheme=r.data.theme||{};
     if(!state.content)state.content={};
     var existingContentBeforeGen=state.content.content||{};
@@ -1934,6 +1976,16 @@ function renderProducts() {
       };
       card.appendChild(activate);
     }
+    if(['boutique-fashion','fashion-retail','grocery-fmcg','bold-retail','hardware-store'].includes(g('f_template'))){
+      const label=document.createElement('label');label.className='fld-label';label.textContent='Collection / category';
+      const field=document.createElement('input');field.className='fld-input';field.placeholder='e.g. Summer essentials';
+      field.value=state.content.theme?.productCollections?.[p.id]||'';
+      field.oninput=()=>{
+        const theme=state.content.theme??={};theme.productCollections??={};
+        theme.productCollections[p.id]=field.value.trim().slice(0,80);markDirty();
+      };
+      label.append(field);card.querySelector('.product-card-body').prepend(label);
+    }
     list.insertBefore(card, empty);
   });
 }
@@ -1971,10 +2023,17 @@ window.addProduct = async function() {
     var sid = (typeof siteId !== 'undefined' && siteId) || new URLSearchParams(location.search).get('site');
     if (!sid) { toast('No site selected — reload the editor from your dashboard', 'err'); return; }
 
+    var productName=prompt('Product name');
+    if(!productName?.trim())return;
     var r = await productsApi('/products', {
       method: 'POST',
-      body: JSON.stringify({ site_id: sid, name: '', description: '', base_price: 0, product_type: 'physical' }),
+      body: JSON.stringify({ site_id: sid, name: productName.trim(), description: '', base_price: 0, product_type: 'physical' }),
     });
+    const shopKey=['school-institution','fashion-retail'].includes(g('f_template'))?'shop':'products';
+    if(r.ok&&Array.isArray(state.content?.theme?.sections)&&!state.content.theme.sections.includes(shopKey)){
+      state.content.theme.sections.push(shopKey);buildSectionsList();markDirty();
+      toast('Shop enabled. Save your layout to update the shared link.');
+    }
     if (!r.ok) {
       var msg = 'HTTP ' + r.status + (r.data && (r.data.detail || r.data.message || r.data.error) ? ' — ' + (r.data.detail || r.data.message || r.data.error) : '');
       console.error('addProduct failed:', msg, r.data);
@@ -2236,7 +2295,23 @@ document.getElementById('addGalleryUrl').onclick=async function(){
 };
 window.removeGalleryImg=function(i){focusGallery=true;state.gallery.splice(i,1);renderGallery();updateImgCount();markDirty();};
 
+window.uploadCampaign=async function(input){
+  if(!input.files[0])return;
+  const status=document.getElementById('campaignStatus');
+  input.disabled=true;status.textContent='Uploading…';
+  try{
+    const url=await uploadToR2(input.files[0],'campaign-video');
+    set('f_video',url);updateVideoPreview();markDirty();status.textContent='Uploaded. Save to keep this video.';
+  }catch(error){status.textContent=error.message}
+  finally{input.disabled=false;input.value=''}
+};
 async function uploadToR2(file,type){
+  if(type==="campaign-video"){
+    if(!["video/mp4","video/webm"].includes(file.type)||!file.size||file.size>25*1024*1024)throw Error("Use MP4 or WebM up to 25 MB");
+    var video=await api("/api/sites/"+encodeURIComponent(siteId)+"/upload-url",{method:"POST",body:JSON.stringify({filename:file.type==="video/mp4"?"campaign.mp4":"campaign.webm",content_type:file.type,size:file.size,type})});
+    if(!video.ok||!(await fetch(video.data.upload_url,{method:"PUT",body:file,headers:{"Content-Type":file.type}})).ok)throw Error("Video upload failed");
+    return video.data.public_url;
+  }
   var allowed=["image/jpeg","image/png","image/webp","image/gif","image/svg+xml"];
   if(allowed.indexOf(file.type)<0){toast("Only JPG, PNG, WebP or SVG allowed","err");return null;}
   if(file.size>8*1024*1024){toast("Image must be under 8MB","err");return null;}
@@ -2455,7 +2530,7 @@ var TPL_CFG={
   "church":{services:"Ministries",menu:0,listings:0,hours:1,stats:0,events:1,team:1,teamLbl:"Leadership",servicesLbl:"Ministries",pageCopy:0},
   "advisory-firm":{services:"Practice Areas",menu:0,listings:0,hours:1,stats:1,events:0,team:1,teamLbl:"Our People",servicesLbl:"Practice Areas",bookingServices:1,pageCopy:1},
   "property-estate":{services:0,menu:0,listings:1,hours:1,stats:0,events:0,team:1,teamLbl:"Agents",servicesLbl:"Services"},
-  "boutique-fashion":{services:0,menu:0,listings:0,hours:1,stats:0,events:0,team:0,teamLbl:"Team",servicesLbl:"Services"},
+  "boutique-fashion":{services:1,menu:0,listings:0,hours:1,stats:0,events:0,team:0,teamLbl:"Team",servicesLbl:"Collections"},
   "fashion-retail":{services:0,menu:0,listings:0,hours:1,stats:0,events:0,team:0,teamLbl:"Team",servicesLbl:"Services"},
   "grocery-fmcg":{services:0,menu:0,listings:0,hours:1,stats:0,events:0,team:0,teamLbl:"Team",servicesLbl:"Services"},
   "hardware-store":{services:"Our Services",menu:0,listings:0,hours:1,stats:0,events:0,team:0,teamLbl:"Team",servicesLbl:"Our Services"},
@@ -2483,6 +2558,7 @@ window.__mergeV3IntoState = function() {
     inner.press_mentions = v3state.pressMentions;
     inner.press_enabled = (window.pressEnabledV3 !== false);
     inner.tracks = v3state.tracks;
+    inner.newsletter_url = g("newsletterLink");
     inner.newsletter_enabled = (window.newsletterEnabledV3 !== false);
     inner.articles = v3state.articles;
     inner.articles_enabled = (window.articlesEnabledV3 !== false);
@@ -2618,21 +2694,7 @@ function orderAction(label, action, status) {
   return button;
 }
 
-var PRODUCTS_API_BASE = "https://products.websites.co.zw";
 
-async function productsApi(path, opts) {
-  var token = (typeof getToken === "function") ? getToken() : (localStorage.getItem("wcz_token") || "");
-  var headers = { "Content-Type": "application/json" };
-  if (token) headers["Authorization"] = "Bearer " + token;
-  try {
-    var r = await fetch(PRODUCTS_API_BASE + path, Object.assign({ headers: headers }, opts || {}));
-    var data = {}; try { data = await r.json(); } catch (e) {}
-    return { ok: r.ok, status: r.status, data: data };
-  } catch (e) {
-    return { ok: false, status: 0, data: {} };
-  }
-}
-window.productsApi = productsApi;
 
 /* ── Store Payments (merchant Paynow connection) ─────────────────────── */
 function spShow(step) {
@@ -3469,10 +3531,17 @@ function switchTabV3(tab,clickEl){document.querySelectorAll(".tab-section").forE
   if(tab==="bookings"&&typeof window.loadBookings==="function")window.loadBookings();
   if(tab==="booking-services")renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty");
 }
-window.switchTab=function(tab,el){var v3Tabs=["services","menu","listings","team","hours","stats","events","testimonials","rooms","bookings","amenities","conference","dining","experiences","packages","booking-services"];if(v3Tabs.indexOf(tab)>-1){switchTabV3(tab,el);return;}if(_origSwitchTab)_origSwitchTab(tab,el);if(tab==="products"){window.loadStoreOrders();loadMerchantStatus();}if(tab==="email"&&typeof loadEmailRoutesTab==="function")loadEmailRoutesTab();};
+window.switchTab=function(tab,el){var v3Tabs=["services","menu","listings","team","hours","stats","events","testimonials","rooms","bookings","amenities","conference","dining","experiences","packages","booking-services"];if(v3Tabs.indexOf(tab)>-1){switchTabV3(tab,el);return;}if(_origSwitchTab)_origSwitchTab(tab,el);if(tab==="products"&&!studioDraft){window.loadStoreOrders();loadMerchantStatus();}if(tab==="email"&&typeof loadEmailRoutesTab==="function")loadEmailRoutesTab();};
 window.reloadOwnerFields=function(tpl){applyTemplateConfigV3(tpl);loadV3DataFromSite()};
 function applyTemplateConfigV3(tpl){
   window.mountSchool(tpl);
+  const fashion=tpl==='boutique-fashion';
+  for(const [selector,caption] of [['#tab-products .panel-head h2', 'Products & Drops'],['#tab-images .panel-head h2','Lookbook']]){
+    for(const heading of document.querySelectorAll(selector)){
+      if(!heading.dataset.original&&/^(Products & Catalogue|Portfolio Gallery|Gallery)$/.test(heading.textContent.trim()))heading.dataset.original=heading.textContent;
+      if(heading.dataset.original)heading.textContent=fashion?caption:heading.dataset.original;
+    }
+  }
   var cfg=TPL_CFG[tpl]||TPL_CFG["bold-retail"];var tmeta=TEMPLATES_V3.find(function(t){return t.id===tpl;})||{};
   var iconEl=document.getElementById("v3-tpl-icon");var nameEl=document.getElementById("v3-tpl-name");
   if(iconEl)iconEl.innerHTML=tmeta.icon||TPL_ICO.general;if(nameEl)nameEl.textContent=tmeta.name||tpl;
@@ -3482,7 +3551,7 @@ function applyTemplateConfigV3(tpl){
   showNavItem("nav-v3-booking-services",!!cfg.bookingServices);
   showNavItem("nav-v3-reviews",true);
   showNavItem("nav-v3-press",true);
-  showNavItem("nav-v3-music",true);
+  showNavItem("nav-v3-music",!["boutique-fashion","fashion-retail","hardware-store","grocery-fmcg","bold-retail"].includes(tpl));
   showNavItem("nav-v3-newsletter",true);
   showNavItem("nav-v3-articles",true);
   showNavItem("nav-v3-workexp",tpl==="personal-portfolio");
@@ -3735,7 +3804,9 @@ function refreshRepPhotos(section, idx, item) {
 }
 
 function renderServiceItemV3(s,idx){ var zoneId='svc-photo-zone-'+idx; var photoFld='<div class="fld-group"><label class="fld-label">Photo <span class="fld-hint">optional</span></label>'+repUploadZoneHtml(zoneId,s.photo||'','handleServicePhotoUpload('+idx+',this)')+'</div>'; var body=row2V3(fldV3("Service name","",s.name||s.title,"e.g. Gel manicure","updateServiceV3("+idx+",'name',this.value)"),fldV3("Category <span class='fld-hint'>optional</span>","",s.category||"","e.g. Hair, Nails, Skin","updateServiceV3("+idx+",'category',this.value)"))+row2V3(fldV3("Price","",s.price,"e.g. $20","updateServiceV3("+idx+",'price',this.value)"),fldV3("Description","",s.description||s.body,"e.g. Shape, gel & art","updateServiceV3("+idx+",'description',this.value)"))+photoFld; return makeRepItemV3(s.name||s.title||"Service",body,"removeServiceV3("+idx+")"); }
-window.addService=function(){v3state.services.push({name:"",category:"",price:"",description:"",body:"",photo:""});renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");window.markDirty();};
+window.addService=function(){
+ if(g('f_template')==='boutique-fashion'&&state.content.theme?.sections&&!state.content.theme.sections.includes('services'))window.toggleSectionV3('services',true);
+ v3state.services.push({name:"",category:"",price:"",description:"",body:"",photo:""});renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");window.markDirty();};
 window.removeServiceV3=function(idx){v3state.services.splice(idx,1);renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty");window.markDirty();};
 window.updateServiceV3=function(idx,key,val){if(v3state.services[idx]){v3state.services[idx][key]=val;if(key==="description")v3state.services[idx].body=val;if(key==="body")v3state.services[idx].description=val;window.markDirty();}if(key==="name"){var items=document.querySelectorAll("#services-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=val||"Service";}}};
 window.handleServicePhotoUpload=async function(idx,input){var file=input.files[0];if(!file)return;var zoneId="svc-photo-zone-"+idx;var zone=document.getElementById(zoneId);if(zone)zone.innerHTML='<div class="rep-upload-action" style="justify-content:center;color:var(--ink3);padding:10px">Uploading…</div>';var url=await window.uploadToR2(file,"services");if(!url){toast("Upload failed — try again","err");var z=document.getElementById(zoneId);if(z)z.outerHTML=repUploadZoneHtml(zoneId,"","handleServicePhotoUpload("+idx+",this)");return;}v3state.services[idx].photo=url;window.markDirty();var freshZone=document.getElementById(zoneId);if(freshZone)freshZone.outerHTML=repUploadZoneHtml(zoneId,url,"handleServicePhotoUpload("+idx+",this)");toast("Photo uploaded ✓","ok");};
@@ -4062,6 +4133,7 @@ if(Array.isArray(inner.press_mentions))v3state.pressMentions=inner.press_mention
 if(Array.isArray(inner.tracks))v3state.tracks=inner.tracks.map(ensureTrackLocalId);
 window.pressEnabledV3 = inner.press_enabled !== false;
 var __pressToggle = document.getElementById("pressEnabledToggle"); if (__pressToggle) __pressToggle.checked = window.pressEnabledV3;
+document.getElementById('newsletterLink').value=inner.newsletter_url||'';
 window.newsletterEnabledV3 = inner.newsletter_enabled !== false;
 var __nlToggle = document.getElementById("newsletterEnabledToggle"); if (__nlToggle) __nlToggle.checked = window.newsletterEnabledV3;
 if(new URLSearchParams(location.search).get('outreach')!=='1')loadNewsletterSubCount(); function ensureArticleLocalId(a){if(!a.id)a.id="art_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);if(!a.status)a.status="draft";if(!Array.isArray(a.images))a.images=[];return a;} if(Array.isArray(inner.articles))v3state.articles=inner.articles.map(ensureArticleLocalId); window.articlesEnabledV3 = inner.articles_enabled !== false; var __artToggle = document.getElementById("articlesEnabledToggle"); if (__artToggle) __artToggle.checked = window.articlesEnabledV3; function ensureWorkExpId(e){if(!e.id)e.id="exp_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return e;} if(Array.isArray(inner.experience))v3state.workExperience=inner.experience.map(ensureWorkExpId); function ensureAwardId(a){if(!a.id)a.id="awd_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return a;} if(Array.isArray(inner.awards))v3state.awards=inner.awards.map(ensureAwardId); if(inner.hours&&typeof inner.hours==="object")v3state.hours=inner.hours; function ensureRoomId(r) { if (!r.id) r.id = 'rm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); if (!Array.isArray(r.photos)) r.photos = r.photo ? [r.photo] : []; return r; } if(Array.isArray(inner.rooms)&&inner.rooms.length){ v3state.rooms=inner.rooms.map(ensureRoomId); }else if(tplId==="hospitality-inn"&&Array.isArray(inner.services)&&inner.services.length){ v3state.rooms=inner.services.map(function(s){return ensureRoomId(Object.assign({},s));}); } if(Array.isArray(inner.amenities))v3state.amenities=inner.amenities; function ensureGalleryItemId(it){if(typeof it==="string")it={thumbnail:it,url:it,caption:"",category:"",type:"",video_url:""};if(!it.id)it.id="gal_"+Date.now()+"_"+Math.random().toString(36).slice(2,6);if(!it.thumbnail)it.thumbnail=it.url||it.photo||"";return it;} if(Array.isArray(inner.gallery)&&inner.gallery.length){v3state.richGallery=inner.gallery.map(ensureGalleryItemId);}else if(tplId==="creative-studio"&&inner.images&&Array.isArray(inner.images.gallery)&&inner.images.gallery.length){v3state.richGallery=inner.images.gallery.map(ensureGalleryItemId);}else{v3state.richGallery=[];} if(Array.isArray(inner.conference))v3state.conference=inner.conference.map(function(v){if(!Array.isArray(v.photos))v.photos=v.photo?[v.photo]:[];return v;}); if(Array.isArray(inner.experiences))v3state.experiences=inner.experiences; if(Array.isArray(inner.packages))v3state.packages=inner.packages; if(inner.dining&&typeof inner.dining==="object")v3state.dining=inner.dining; function ensureServiceLocalId(s) { if (!s.id) s.id = 'svc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); return s; } if (Array.isArray(inner.booking_services)) { v3state.bookingServices = inner.booking_services.map(ensureServiceLocalId); } renderRepListV3("services-rep-list",v3state.services,renderServiceItemV3,"services-rep-empty"); renderRepListV3("menu-rep-list",v3state.menu,renderMenuRowV3,"menu-rep-empty"); renderRepListV3("listings-rep-list",v3state.listings,renderListingRowV3,"listings-rep-empty"); renderRepListV3("team-rep-list",v3state.team,renderTeamRowV3,"team-rep-empty"); renderRepListV3("stats-rep-list",v3state.stats,renderStatRowV3,"stats-rep-empty"); renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty"); renderRepListV3("testimonials-rep-list",v3state.testimonials,renderTestiRowV3,"testimonials-rep-empty"); renderRepListV3("rooms-rep-list",v3state.rooms,renderRoomRowV3,"rooms-rep-empty"); renderRepListV3("conference-rep-list",v3state.conference,renderVenueRowV3,"conference-rep-empty"); renderRepListV3("experiences-rep-list",v3state.experiences,renderExperienceRowV3,"experiences-rep-empty"); renderRepListV3("packages-rep-list",v3state.packages,renderPackageRowV3,"packages-rep-empty"); renderRepListV3("amenities-rep-list",v3state.amenities,renderAmenityRowV3,"amenities-rep-empty"); renderRepListV3("booking-services-rep-list",v3state.bookingServices,renderBookingServiceRowV3,"booking-services-rep-empty"); renderRepListV3("gallery-rich-rep-list",v3state.richGallery,renderGalleryItemV3,"gallery-rich-rep-empty"); renderAmenityPresetChips(); renderDiningPanel(); renderHoursGrid(); renderReviewsPanelV3(); renderPressPanelV3(); renderMusicPanelV3(); renderArticlesPanelV3(); renderWorkExperiencePanelV3(); renderAwardsPanelV3(); }

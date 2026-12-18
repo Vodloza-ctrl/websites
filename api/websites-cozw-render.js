@@ -580,7 +580,10 @@ async function handlePublic(request, env, slug, customDomain) {
   let html;
   try {
     const { html: templateHtml, config } = await getTemplate(templateId, env);
-    const extraTokens = await buildTemplateExtras(content, site, config, env);
+    const simulation=!!(isPreview&&site.status==='draft'&&site.is_prospect_demo&&!site.demo_claimed_at&&STORE_TEMPLATE_IDS.has(templateId));
+    const allowTest=simulation&&isDemo&&content.phone&&await env.DB.prepare('SELECT 1 FROM demo_prompt_access WHERE site_id=? AND expires>unixepoch()').bind(site.id).first().catch(()=>null);
+    const extraTokens = await buildTemplateExtras(content,site,config,simulation?
+      {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{promptRef:allowTest?demoToken:null,simulation:true}}:env);
     const resolved = renderEngine(templateHtml, { ...site, content }, config, extraTokens);
 
     const _docHead = resolved.replace(/^\s*(?:<!--[\s\S]*?-->\s*)*/, '').toLowerCase();
@@ -645,6 +648,7 @@ async function handlePublic(request, env, slug, customDomain) {
     }
     const override = isPreview && !isDemo ? previewParams.get('appearance') : null;
     html = addOwnerGallery(html,content,templateId);
+    html = retailSections(html,content,templateId,simulation,isPreview);
     html = applyAppearance(html, templateId, override || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,content,isPreview&&!isDemo);
   } catch (err) {
@@ -1348,6 +1352,38 @@ ${itemsHtml}
 // sort to the end in their template-default relative order instead of
 // vanishing. Every template gets the SAME helper rather than reimplementing
 // this per template.
+function retailSections(html,c,tpl,simulation,preview){
+  if(simulation)html=html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient');
+  if(!['boutique-fashion','fashion-retail','bold-retail','grocery-fmcg','hardware-store'].includes(tpl))return html;
+  const safe=value=>{
+    try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password)return esc(url.href)}catch{}
+    return '';
+  };
+  const blocks=[];
+  const add=(label,body)=>{if(body)blocks.push(`<section class="wz-extra"><h2>${label}</h2>${body}</section>`)};
+  if(tpl==='boutique-fashion'){
+    if(!html.includes('id="drops"'))html=html.replace(/<a href="#drops">Drops<\/a>/g,'').replace(/href="#drops"/g,'href="#contact"').replace('Shop the drops','Get in touch');
+    if(!html.includes('id="collections"'))html=html.replace(/<a href="#collections">Collections<\/a>/g,'');
+  }
+  if(!html.includes('<video')&&c.video_url&&(tpl!=='bold-retail'||!c.theme?.sections||c.theme.sections.includes('video'))){
+    const v=hospVideoInfo(c.video_url),src=safe(v.embedUrl);
+    if(src&&v.type==='file')add('Campaign film',`<video controls playsinline preload="metadata" poster="${safe(c.video?.thumbnail)}" src="${src}"></video>`);
+    else if(/^https:\/\/(www\.youtube\.com\/embed\/|player\.vimeo\.com\/video\/)[\w-]+$/.test(src))
+      add('Campaign film',`<iframe src="${src}" title="Campaign film" loading="lazy" allowfullscreen></iframe>`);
+  }
+  if(c.articles_enabled&&!html.includes('href="/blog"')){
+    add('Journal',c.articles.filter(a=>a?.status==='published').slice(0,6).map(a=>preview?
+      `<details><summary>${esc(a.title)}</summary><p>${esc(a.excerpt||a.summary||'Open the full article after publishing.')}</p></details>`:
+      `<a href="/blog/${encodeURIComponent(a.slug||a.id)}">${esc(a.title)}</a>`).join(''));
+  }
+  if(c.hours&&!html.includes('class="hours-row'))add('Opening hours',typeof c.hours==='string'?esc(c.hours):buildHoursGridHtml(c.hours));
+  if(c.newsletter_enabled&&safe(c.newsletter_url))add('Newsletter',`<a target="_blank" rel="noopener noreferrer" href="${safe(c.newsletter_url)}">Join the mailing list ↗</a>`);
+  const style='<style>.wz-extra{max-width:1120px;width:90%;padding:36px 0;margin:auto;border-top:1px solid #8885;order:80}.wz-extra h2{font-size:clamp(24px,4vw,44px);margin:0 0 18px}.wz-extra a,.wz-extra summary{display:block;text-decoration:underline;cursor:pointer;padding:9px 0;color:inherit}.wz-extra video,.wz-extra iframe{width:100%;max-height:70vh;aspect-ratio:16/9;border:0}.wz-extra .hours-row{display:flex;gap:20px;justify-content:space-between;max-width:420px}</style>';
+  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · Try the shopping bag and simulated checkout. No orders are placed.</p>'+x);
+  if(!blocks.length)return html;
+  return html.replace(/<section id="contact"|<footer\b|<\/body>/i,m=>style+blocks.join('')+m);
+}
+
 function buildSectionOrderHelpers(c, defaultSections, requiredKeys) {
   const required = new Set(requiredKeys || ['hero', 'contact']);
   const sections = (c.theme && Array.isArray(c.theme.sections) && c.theme.sections.length) ?
@@ -1430,6 +1466,9 @@ function svcDepositAttrs(s) {
 // --- SERVICE BINDING HELPERS ------------------------------------------------
 
 async function callCommerceSDK(env, products, templateId, contentTheme, ctx) {
+  if(env.demoShop)ctx={...ctx,...env.demoShop,addonActive:true,storePaymentsEnabled:true,siteId:"",checkoutApiBase:"https://invalid.invalid"};
+  const groups=contentTheme?.productCollections;
+  if(groups)products=products.map(p=>typeof groups[p.id]==="string"?{...p,category:groups[p.id].slice(0,80)}:p);
   const resp = await env.COMMERCE_SDK.fetch('https://internal/commerce', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1612,6 +1651,7 @@ async function fetchNormalizedProducts(env, siteId) {
         price_was: '',
         category: '',
         stock: anyInStock ? 'in' : 'out',
+        _available:p.stock,
         badge: '',
         image: p.image_url || '',
         images: p.image_url ? [p.image_url] : [],
@@ -8157,6 +8197,9 @@ function normalizeContent(raw, templateId) {
     [];
 
   const normalized = {
+    reviews_enabled:inner.reviews_enabled!==false,press_enabled:inner.press_enabled!==false,
+    articles_enabled:inner.articles_enabled!==false,newsletter_enabled:inner.newsletter_enabled!==false,
+    newsletter_url:inner.newsletter_url||'',
     theme,
     business_name: inner.business_name || inner.name || '',
     name: inner.business_name || inner.name || '',

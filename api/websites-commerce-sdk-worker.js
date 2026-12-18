@@ -675,7 +675,7 @@ function buildWaFabHtml(ctx) {
 // server-side HTML omission in buildProductCard/buildDrawerHtml.
 
 function buildProductScript(products, renderer, ctx, addonActive) {
-  const productsJson = JSON.stringify(products);
+  const productsJson = JSON.stringify(products).replace(/</g,'\\u003c');
   const rendererJson = JSON.stringify({
     colorStyle:        renderer.colorStyle,
     showColorName:     renderer.showColorName,
@@ -766,6 +766,8 @@ function buildProductScript(products, renderer, ctx, addonActive) {
 (function(){
 'use strict';
 
+var WCZ_SIMULATION = ${ctx.simulation===true};
+var WCZ_PROMPT_REF = ${JSON.stringify(ctx.simulation===true&&/^[a-p]{16}-[a-p]{32}$/.test(ctx.promptRef)?ctx.promptRef:"")};
 var WCZ_PRODUCTS = ${productsJson};
 var WCZ_R        = ${rendererJson};
 var WCZ_WA       = '${waNum}';
@@ -795,6 +797,12 @@ var WCZ_CHECKOUT_API = '${checkoutApiBase}';
 })();
 
 /* ── CART STATE ─────────────────────────────────────── */
+if(WCZ_SIMULATION){
+  const css=document.createElement('style');
+  css.textContent='#wcz-qv-wa,#wcz-order-send,.wcz-card-wa-btn,.wcz-qv-note,.wcz-wa-fab{display:none!important}';
+  document.head.append(css);
+  for(const el of document.querySelectorAll('#wcz-qv-pay-online,#wcz-order-pay-online,.wcz-card-pay-btn'))el.textContent='Try demo checkout';
+}
 var _cart = [];
 var checkoutState = { items: [], hasPhysical: false, isCartCheckout: false, polling: null, pollAttempts: 0, reference: null, orderId: null };
 
@@ -1397,7 +1405,66 @@ window.wczAddToOrder = function(item, btnEl) {
    when WCZ_STORE_PAYMENTS_ENABLED is true (server-gated by the site's
    Store Payments status, threaded through ctx from render-worker). ── */
 
+function openDemoCheckout(items,physical,fromCart){
+  const dialog=document.createElement('dialog');
+  dialog.style.cssText='position:fixed;inset:0;margin:auto;padding:24px;width:min(92vw,420px);max-height:88dvh;overflow:auto;border:0;border-radius:18px;background:#fff;color:#182337;font:16px/1.5 system-ui;text-align:left;box-shadow:0 16px 72px #0005';
+  const line=(tag,value)=>{
+    const node=document.createElement(tag);
+    node.textContent=value;node.style.cssText='display:block;margin:8px 0;white-space:pre-line;color:inherit';
+    dialog.append(node);return node;
+  };
+  const button=(label,action)=>{
+    const el=line('button',label);el.type='button';el.style.cssText='margin:12px 0 0;width:100%;border:none;padding:13px;border-radius:10px;color:white;background:#123e35;font:bold 15px system-ui;cursor:pointer';
+    el.onclick=action;return el;
+  };
+  const close=()=>dialog.close();
+  document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();
+  line('strong','DEMO SHOP · Simulation');
+  line('p','No order, money transfer or phone request in this simulation.');
+  let cents=0;
+  const counts=new Map();
+  for(const item of items){
+    const p=WCZ_PRODUCTS.find(x=>x.id===item.product_id);
+    const sku=p?._variantMatrix?.find(x=>x.variant_id===item.variant_id);
+    const price=cartParsePrice(sku?.price||p?.price||'');
+    const key=item.product_id+':'+(item.variant_id||'');
+    const units=(counts.get(key)||0)+item.qty;counts.set(key,units);
+    if(!p||p.stock==='out'||(p._variantMatrix?.length&&!sku)||price==null||!Number.isInteger(item.qty)||item.qty<1||units>(sku?.stock??p._available??Infinity)){
+      line('p','Check the quantity and available sizes in your bag.');button('Back',close);return;
+    }
+    cents+=Math.round(price*100)*item.qty;
+    line('div',item.qty+' × '+p.name+' '+Object.values(sku?.option_values||{}).join(' / ')+' · US$'+(price*item.qty).toFixed(2));
+  }
+  if(!items.length){button('Back',close);return}
+  const total='US$'+(cents/100).toFixed(2);
+  line('strong','Subtotal '+total);
+  const method=line('select','');method.setAttribute('aria-label','Fulfilment');
+  method.style.cssText='width:100%;color:#182337;background:white;padding:12px;border:1px solid #ccd;border-radius:8px';
+  for(const v of physical?['Collection','Delivery']:['Digital delivery'])method.add(new Option(v,v));
+  const note=line('small','');
+  method.onchange=()=>note.textContent=method.value==='Delivery'?'Sample delivery. Delivery fees excluded.':'';
+  button('Simulate EcoCash prompt',()=>{
+    const chosen=method.value;
+    dialog.replaceChildren();line('strong','SIMULATED PROMPT');line('h2',total);
+    line('p',chosen+' · '+WCZ_BIZ);line('p','Approve this simulated purchase? No PIN or real payment required.');
+    button('Simulate approval',()=>{
+      dialog.replaceChildren();line('strong','Demo complete');line('p',chosen+' · '+total+' simulated. No payment, order or stock change.');
+      if(fromCart){_cart=[];cartRender()}
+      button('Continue browsing',close);
+    });
+    button('Decline simulation',close);
+  });
+  button('Back to shop',close);
+  if(WCZ_PROMPT_REF){
+    line('hr','');line('strong','Separate live EcoCash test');
+    line('small','Only the invited prospect can request a real US$1 prompt from Websites Zimbabwe. Decline on your phone. Approving will debit your wallet. This cannot buy the items.');
+    const a=line('a','Review live test on WhatsApp ↗');
+    a.target='_blank';a.rel='noopener noreferrer';a.href='https://wa.me/263791121374?text='+encodeURIComponent('Test EcoCash '+WCZ_PROMPT_REF);
+  }
+}
+
 function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
+  if(WCZ_SIMULATION)return openDemoCheckout(items,hasPhysical,isCartCheckout);
   if (!WCZ_STORE_PAYMENTS_ENABLED) return;
   checkoutState.items = items;
   checkoutState.hasPhysical = hasPhysical;
@@ -1425,6 +1492,7 @@ function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
 }
 
 async function refreshCheckoutQuote() {
+  if(WCZ_SIMULATION)return;
   var sequence = (checkoutState.quoteSequence || 0) + 1;
   checkoutState.quoteSequence = sequence;
   checkoutState.quote = null;
@@ -1512,6 +1580,7 @@ function checkoutErrorMessage(data) {
 }
 
 async function submitCheckout() {
+  if(WCZ_SIMULATION)return;
   var nameEl  = document.getElementById('wcz-checkout-name');
   var phoneEl = document.getElementById('wcz-checkout-phone');
   var emailEl = document.getElementById('wcz-checkout-email');
@@ -1600,6 +1669,7 @@ function stopPolling() {
 }
 
 async function pollCheckoutStatus() {
+  if(WCZ_SIMULATION)return;
   checkoutState.pollAttempts++;
   if (!checkoutState.reference) { stopPolling(); return; }
   try {
@@ -1646,6 +1716,7 @@ function onCheckoutFailed(msg) {
 }
 
 function captureWhatsAppOrder(items) {
+  if(WCZ_SIMULATION)return;
   if (!WCZ_ADDON_ACTIVE || !WCZ_SITE_ID || !items.length || window.location.hostname === 'preview.websites.co.zw') return;
   fetch('/api/store/whatsapp-orders', {
     method: 'POST',

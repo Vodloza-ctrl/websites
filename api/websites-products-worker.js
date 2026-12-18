@@ -93,6 +93,7 @@ export default {
       if (variantMatch && request.method === "PUT") {
         return await handleUpdateVariant(request, env, owner, variantMatch[1]);
       }
+      if(owner.prospect)return json({error:"draft_only"},403,env);
       const digitalMatch = pathname.match(/^\/products\/([^/]+)\/digital-asset$/);
       if (digitalMatch && request.method === "POST") {
         return await handleUploadDigitalAsset(request, env, owner, digitalMatch[1]);
@@ -151,6 +152,15 @@ function resolveToken(request) {
 async function verifyOwner(request, env) {
   const token = resolveToken(request);
   if (!token || !env.DB) return null;
+  if(token.startsWith('outedit_')){
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+    const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+    const grant=await env.DB.prepare(`SELECT g.site_id,g.owner_id FROM outreach_editor_grants g
+      JOIN sites s ON s.id=g.site_id AND s.owner_id=g.owner_id
+      WHERE g.digest=? AND g.expires>unixepoch() AND s.status='draft'
+      AND s.is_prospect_demo=1 AND s.demo_claimed_at IS NULL`).bind(digest).first();
+    return grant?{owner_id:grant.owner_id,prospect:grant.site_id}:null;
+  }
   const row = await env.DB.prepare(
     "SELECT owner_id, expires_at FROM sessions WHERE token = ?1"
   ).bind(token).first();
@@ -163,6 +173,9 @@ async function verifyOwner(request, env) {
 // site_id alone, always confirm this owner actually owns this site.
 async function assertOwnsSite(env, owner, siteId) {
   if (!siteId) return false;
+  if(owner.prospect)return owner.prospect===siteId && !!await env.DB.prepare(
+    "SELECT 1 FROM sites WHERE id=? AND owner_id=? AND status='draft' AND is_prospect_demo=1 AND demo_claimed_at IS NULL"
+  ).bind(siteId,owner.owner_id).first();
   const site = await env.DB.prepare("SELECT owner_id FROM sites WHERE id = ?1").bind(siteId).first();
   return !!site && site.owner_id === owner.owner_id;
 }
@@ -230,6 +243,7 @@ async function handleListProducts(url, env, owner) {
 async function handleCreateProduct(request, env, owner) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
+  if(owner.prospect&&body.product_type==='digital')return json({error:"physical_only"},403,env);
 
   const { site_id, name } = body;
   if (!(await assertOwnsSite(env, owner, site_id))) return json({ error: "forbidden" }, 403, env);
@@ -269,6 +283,7 @@ async function handleUpdateProduct(request, env, owner, productId) {
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400, env); }
+  if(owner.prospect&&body.product_type==='digital')return json({error:"physical_only"},403,env);
 
   const fields = [];
   const values = [];

@@ -202,6 +202,7 @@ export default {
     const { pathname } = url;
 
     if (request.method === "OPTIONS") return preflight(env);
+    if(request.method==='POST'&&request.url==='https://internal/demo-prompt')return demoPrompt(request,env);
 
     try {
       if (request.method === "POST" && pathname === "/pay") return await handlePay(request, env);
@@ -1521,9 +1522,60 @@ async function generateMasterKey() {
 /* ========================================================================= *
  * POST /paynow/result  — webhook. Don't trust the posted status; re-poll.
  * ========================================================================= */
+// Separate from payments and orders. Only a fresh, one-use ticket from
+// MerchantDirectory may start a test. Never grant entitlements here.
+async function demoPrompt(request,env){
+  const {ticket,phone}=await request.json();
+  const creds=integrationFor('USD',env);
+  if(!creds||!/^2637\d{8}$/.test(phone)||!/^[a-f0-9]{64}$/.test(ticket))return new Response(null,{status:403});
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ticket+phone))),n=>n.toString(16).padStart(2,'0')).join('');
+  const row=await env.DB.prepare(`UPDATE demo_prompt SET ticket=NULL,status='requesting' WHERE ticket=? AND status='authorised'
+    AND issued>unixepoch()-60 AND EXISTS(SELECT 1 FROM demo_prompt_access WHERE site_id=demo_prompt.site_id AND expires>unixepoch())
+    AND EXISTS(SELECT 1 FROM sites WHERE id=demo_prompt.site_id AND status='draft'
+      AND is_prospect_demo=1 AND demo_claimed_at IS NULL) RETURNING reference`).bind(digest).first();
+  if(!row)return new Response(null,{status:403});
+  const fields={resulturl:env.RESULT_URL||'https://api.websites.co.zw/paynow/result',returnurl:'https://www.websites.co.zw/',
+    reference:row.reference,amount:'1.00',id:creds.id,additionalinfo:'Websites Zimbabwe DEMO - DECLINE - DO NOT PAY',
+    authemail:'yasibomedia@gmail.com',phone:formatZimPhone(phone),method:'ecocash',status:'Message'};
+  const hash=await generateFieldsHash(fields,creds.key);
+  let status='unconfirmed',poll=null;
+  try{
+    const r=await fetch(PAYNOW_REMOTE_URL,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...fields,hash}).toString()});
+    const f=parseForm(await r.text());
+    if(r.ok&&(!f.has('hash')||await verifyPaynowHash(f,creds.key))){
+      if(f.get('status')?.toLowerCase()==='error')status='rejected';
+      if(f.get('status')?.toLowerCase()==='ok'&&allowedPollUrl(f.get('pollurl'))){status='requested';poll=f.get('pollurl')}
+    }
+  }catch{}
+  await env.DB.prepare("UPDATE demo_prompt SET status=?,poll_url=? WHERE reference=? AND status='requesting'").bind(status,poll,row.reference).run();
+  return Response.json({status,reference:row.reference});
+}
+
+async function demoResult(form,env){
+  const creds=integrationFor('USD',env);
+  if(!creds||!await verifyPaynowHash(form,creds.key))return new Response(null,{status:403});
+  const ref=form.get('reference');
+  const record=await env.DB.prepare('SELECT poll_url,status FROM demo_prompt WHERE reference=?').bind(ref).first();
+  if(!record)return new Response(null,{status:404});
+  const poll=record.poll_url||form.get('pollurl');
+  if(!allowedPollUrl(poll))return new Response(null,{status:400});
+  const response=await fetch(poll,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000)});
+  const data=parseForm(await response.text());
+  if(!response.ok||!await verifyPaynowHash(data,creds.key)||data.get('reference')!==ref||
+    Number(data.get('amount'))!==1||(data.get('currency')||'USD').toUpperCase()!=='USD')return new Response(null,{status:409});
+  const outcome=(data.get('status')||'').toLowerCase();
+  const status=PAID_STATUSES.has(outcome)?'refund review':['cancelled','failed','disputed','refunded'].includes(outcome)?outcome:'pending';
+  await env.DB.prepare(`UPDATE demo_prompt SET status=?1,verified=unixepoch(),provider_ref=?2,poll_url=?3
+    WHERE reference=?4 AND (status!='refund review' OR ?1='refunded') AND status!='refunded'`)
+    .bind(status,data.get('paynowreference')||null,poll,ref).run();
+  return new Response('ok');
+}
+
 async function handleWebhook(request, env) {
   const form = parseForm(await request.text());
   const reference = form.get("reference");
+  if(/^WZDEMO-[a-f0-9]{24}$/.test(reference))return demoResult(form,env);
   if (!reference) return new Response("missing reference", { status: 400 });
 
   const payment = await loadPayment(env, reference);

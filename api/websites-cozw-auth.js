@@ -883,7 +883,7 @@ async function editorDigest(token) {
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
 }
 
-// The grant is not a customer session. Only four editor operations accept it.
+// The grant is not a customer session. Only draft editing operations accept it.
 async function editorAccess(request, env, id) {
   const token = resolveToken(request);
   if (!token?.startsWith('outedit_')) return {ownerId:await resolveOwner(request,env)};
@@ -982,7 +982,7 @@ async function saveSite(request, env, origin, id) {
 }
 
 async function generateContent(request, env, origin, id) {
-  const ownerId = await resolveOwner(request, env);
+  const {ownerId,outreach}=await editorAccess(request,env,id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const row = await env.DB.prepare(
     "SELECT owner_id, plan, content, template_id, COALESCE(ai_generations_used,0) AS ai_gen_used FROM sites WHERE id=?1"
@@ -1020,6 +1020,13 @@ async function generateContent(request, env, origin, id) {
   }
   if (!aiResult || typeof aiResult !== "object") return jsonResp({ error: "ai_bad_response" }, 502, origin);
   if (aiResult.error) return jsonResp(aiResult, 502, origin);
+  // Studio copy is a suggestion. The ordinary scoped draft save applies it after review.
+  if(outreach){
+    const {tagline,about}=aiResult.content||{};
+    if(!tagline||!about)return jsonResp({error:'incomplete_copy'},502,origin);
+    if(!(await editorAccess(request,env,id)).ownerId)return jsonResp({error:'expired'},403,origin);
+    return jsonResp({ok:true,content:{tagline,about},gen_count:aiResult.budget?.used||genUsed+1,cap:GEN_CAP_STARTER},200,origin);
+  }
   const hasWrapper = !!(aiResult.theme && aiResult.content);
   const hasFlat    = !!aiResult.business_name;
   if (!hasWrapper && !hasFlat) return jsonResp({ error: "ai_bad_response", detail: "missing content fields" }, 502, origin);
@@ -2300,6 +2307,10 @@ async function getUploadUrl(request, env, origin, id) {
   if (outreach && !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadType)) return jsonResp({error:'invalid_type'},400,origin);
   const filename    = String(body.filename || "image").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
   const ALLOWED_TYPES = ["image/jpeg","image/png","image/webp","image/gif","image/svg+xml"];
+  if(uploadType==="campaign-video"&&["video/mp4","video/webm"].includes(contentType)){
+    if(!Number.isInteger(body.size)||body.size<1||body.size>25*1024*1024)return jsonResp({error:"video_size"},400,origin);
+    ALLOWED_TYPES.push(contentType);
+  }
   if (!ALLOWED_TYPES.includes(contentType)) return jsonResp({ error: "invalid_content_type", allowed: ALLOWED_TYPES }, 400, origin);
   if (!env.R2_ACCOUNT_ID || !env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY) return jsonResp({ error: "storage_not_configured" }, 503, origin);
   const randHex = uid(6);
@@ -3309,7 +3320,7 @@ async function merchantProducts(env,identity,data,photo){
   if(site.deadline&&site.deadline<=nowSec())await clear.run();
   const list=/^MY PRODUCTS(?: ([1-9]\d{0,3}))?$/i.exec(cmd);
   const short=p=>'#'+p.id.slice(-6);
-  const detail=p=>p.name+' · US$'+Number(p.base_price).toFixed(2)+' · '+(p.stock===null?'untracked':p.stock? p.stock+' available':'sold out');
+  const detail=p=>p.name+' · US$'+Number(p.base_price).toFixed(2)+' · '+(p.has_variants?'by colour and size':p.stock===null?'untracked':p.stock? p.stock+' available':'sold out');
   if(list){
     const page=Number(list[1]||1);
     const rows=(await db.prepare(query+' ORDER BY position,created_at,id LIMIT 9 OFFSET ?2').bind(site.id,(page-1)*8).all()).results;
@@ -3319,6 +3330,33 @@ async function merchantProducts(env,identity,data,photo){
   const confirm=/^CONFIRM ([a-f0-9]{10})$/i.exec(cmd);
   if(confirm&&(!site.draft||site.code!==confirm[1].toLowerCase()||site.deadline<=nowSec()))return stale();
   const saved=confirm?JSON.parse(site.draft):null;
+  // Resolve a named colour and size only when the match is unique.
+  const stock=/^(?:set|update|change) (?:the )?stock (?:of|for) (.+?) (?:in )?(?:colou?r )?([\p{L}-]+) size ([\w.-]+) to (\d{1,6})[.!]?$/iu.exec(saved?.command||cmd);
+  if(stock){
+    const matches=(await db.prepare(`SELECT v.id,v.stock,p.id product_id,p.name,v.option_values
+      FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.site_id=? AND p.has_variants=1
+      AND p.status='active' AND v.status='active' AND trim(p.name)=? COLLATE NOCASE
+      AND json_extract(v.option_values,'$.Color')=? COLLATE NOCASE
+      AND json_extract(v.option_values,'$.Size')=? COLLATE NOCASE LIMIT 2`)
+      .bind(site.id,stock[1].trim(),stock[2],stock[3]).all()).results;
+    if(matches.length!==1)return reply('I need one exact product, colour and size. Try “Set stock for Hoodie in Black size M to 5”.\n'+editor);
+    const item=matches[0],qty=Number(stock[4]),draft=JSON.stringify({command:saved?.command||cmd,item,title,site:site.id});
+    if(!confirm){
+      const code=uid(5);
+      await db.prepare('UPDATE merchant_products SET code=?,draft=?,deadline=unixepoch()+600 WHERE link_id=?').bind(code,draft,site.link_id).run();
+      return reply(title+' · '+item.name+' · '+stock[2]+' / '+stock[3]+'\nChange stock from '+item.stock+' to '+qty+'? Send CONFIRM '+code+' or cancel.',code);
+    }
+    if(draft!==site.draft)return stale();
+    const [change]=await db.batch([db.prepare(`UPDATE product_variants SET stock=?3 WHERE id=?4 AND stock=?5 AND product_id=?6
+      AND status='active' AND option_values=?7 AND EXISTS(${access} AND g.code=?8 AND g.deadline>unixepoch() AND s.id=?9)
+      AND EXISTS(SELECT 1 FROM products WHERE id=?6 AND site_id=?9 AND name=?10 AND status='active' AND has_variants=1)
+      AND NOT EXISTS(SELECT 1 FROM orders WHERE site_id=?9 AND stock_reserved=1 AND instr(items_json,?6)>0)`)
+      .bind(identity,ts,qty,item.id,item.stock,item.product_id,item.option_values,site.code,site.id,item.name),clear]);
+    if(!change.meta.changes)return stale();
+    await purgePublicCache(env,site.id);
+    if(site.custom_domain)await purgeCustomDomainCache(env,site.custom_domain);
+    return reply('Saved · '+item.name+' '+stock[2]+' / '+stock[3]+' · '+qty+' in stock.');
+  }
   const parsed=/^(ADD PRODUCT|PRICE|STOCK|SOLD|REMOVE PRODUCT|PHOTO)\s+(.+)$/i.exec(saved?.command||cmd);
   if(!parsed)return reply(shopHelp);
   const op=parsed[1].toUpperCase(),add=op==='ADD PRODUCT',remove=op==='REMOVE PRODUCT';
@@ -3735,6 +3773,22 @@ async function nativeCheckout(env,data,sender){
  const fail=error=>({error});
  const sign=s=>hmac(env.SESSION_SECRET,'native-v1:'+sender+':'+s);
  const req=(body,token='')=>new Request(origin+'/internal',{method:'POST',headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(op==='prompt-demo'){
+  const row=await findOutreach(env,data.ref,phone);
+  if(!row||!/^2637\d{8}$/.test(phone)||!env.PAYMENTS_WORKER)return fail('review');
+  if(!await q("SELECT 1 FROM demo_prompt_access WHERE site_id=? AND expires>unixepoch()",row.id).first())return fail('disabled');
+  if(!data.confirm)return {brand:row.site_name};
+  const ticket=uid(32),reference='WZDEMO-'+uid(12);
+  const digest=await editorDigest(ticket+phone);
+  const locked=await q(`INSERT INTO demo_prompt(reference,site_id,sender,ticket)
+    SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM demo_prompt
+      WHERE (sender=?3 OR site_id=?2) AND (issued>unixepoch()-86400 OR status='refund review'))
+      AND (SELECT count(*) FROM demo_prompt WHERE issued>unixepoch()-86400)<20`,reference,row.id,sender,digest).run();
+  if(!locked.meta.changes)return fail('limited');
+  const r=await env.PAYMENTS_WORKER.fetch(new Request('https://internal/demo-prompt',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,phone})}));
+  return r.ok?await r.json():fail('unconfirmed');
+ }
  if(op==='outreach'){
   const row=await findOutreach(env,data.ref,phone);
   if(!row||PREMIUM_TEMPLATE_IDS[row.template_id]||row.template_id==='elite-bespoke')return fail('review');

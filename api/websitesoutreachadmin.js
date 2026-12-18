@@ -131,6 +131,17 @@ export default {
     }
 
     try {
+      const demoAccess=url.pathname.match(/^\/api\/demos\/(site_[a-f0-9]{16})\/prompt-access$/);
+      if(demoAccess&&request.method==='POST'){
+        const {enable}=await request.json();
+        if(typeof enable!=='boolean')return json({error:'invalid'},400);
+        const result=await env.DB.prepare(`INSERT INTO demo_prompt_access(site_id,expires)
+          SELECT id,?1 FROM sites WHERE id=?2 AND status='draft' AND is_prospect_demo=1 AND demo_claimed_at IS NULL
+            AND length(json_extract(content,'$.content.contact.phone'))>=9
+          ON CONFLICT(site_id) DO UPDATE SET expires=excluded.expires`)
+          .bind(enable?Math.floor(Date.now()/1000)+86400:0,demoAccess[1]).run();
+        return result.meta.changes?json({ok:true}):json({error:'Check the demo phone and draft status'},409);
+      }
       if(url.pathname==='/api/private-demo'&&request.method==='POST'){
         if(!env.WA_STUDIO)return json({error:'Studio unavailable'},503);
         if(Number(request.headers.get('content-length'))>13000000)return json({error:'12 MB maximum'},413);
@@ -202,6 +213,10 @@ async function listDemos(env) {
   ).all();
 
   const now = Math.floor(Date.now() / 1000);
+  const prompts=await env.DB.prepare("SELECT site_id,status,reference FROM demo_prompt ORDER BY issued ASC").all().catch(()=>({results:[]}));
+  const live=await env.DB.prepare('SELECT site_id FROM demo_prompt_access WHERE expires>unixepoch()').all().catch(()=>({results:[]}));
+  const enabled=new Set(live.results.map(r=>r.site_id));
+  const latest=new Map(prompts.results.map(r=>[r.site_id,r]));
   const demos = (rows.results || []).map((r) => {
     let status = "sent";
     if (r.demo_claimed_at) status = "claimed";
@@ -213,7 +228,7 @@ async function listDemos(env) {
     const host = r.custom_domain || `${r.draft_subdomain}.websites.co.zw`;
     return {
       id: r.id,
-      business_name: r.site_name,
+      business_name: r.site_name, prompt:latest.get(r.id),live:enabled.has(r.id),
       template_id: r.template_id,
       created_at: r.created_at,
       status,
@@ -1059,6 +1074,11 @@ async function createDemo() {
 // makes "edit photos in the real editor, then come back later and send"
 // actually work, instead of depending on the original create-tab still
 // being open in your browser.
+async function allowPrompt(id,enable){
+  if(enable&&!confirm('Allow this prospect to request a real US$1 EcoCash prompt for 24 hours? They must confirm in WhatsApp and decline on their phone. If approved, the money goes to Websites Zimbabwe and requires refund review.'))return;
+  try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({enable})});await loadDemos()}
+  catch{alert('Check the saved WhatsApp number and demo status.')}
+}
 async function sendExisting(id) {
   try {
     const data = await api('/api/demos/' + encodeURIComponent(id) + '/send-links');
@@ -1079,10 +1099,11 @@ async function loadDemos() {
     tbody.innerHTML = demos.map(function(d) {
       const sentDate = new Date(d.created_at + 'Z').toLocaleDateString();
       return '<tr>' +
-        '<td>' + escapeHtml(d.business_name) + '</td>' +
+        '<td>' + escapeHtml(d.business_name) + (d.prompt?'<br><strong>EcoCash test · '+escapeHtml(d.prompt.status)+'</strong><br>'+escapeHtml(d.prompt.reference):'') + '</td>' +
         '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
         '<td>' + sentDate + '</td>' +
-        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a></td>' +
+        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a>' +
+        (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>':'')+'</td>' +
         '</tr>';
     }).join('');
   } catch (e) {
