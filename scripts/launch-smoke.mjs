@@ -1019,6 +1019,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     content.theme.sections.push('stats','events');
     sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(content),demo.id);
     const preview=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+    const catalogue=await (await render.fetch(new Request('https://preview.websites.co.zw/api/live-preview?name=Example&template=school-institution&layout=academy'),{DB:db})).text();
+    assert.doesNotMatch(catalogue,/83%|Opening day|Apply for 2027/);
+    assert.match(catalogue,/A place to learn/);
     assert.match(preview,/Apply for 2027/);assert.match(preview,/83%/);assert.match(preview,/Opening day/);
     assert.match(preview,/Learning &amp; &lt;growing&gt;/);
     assert.doesNotMatch(preview,/javascript:invalid/);

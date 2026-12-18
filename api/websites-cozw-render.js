@@ -219,7 +219,7 @@ async function getTemplate(templateId, env) {
   const base = `${origin}/templates/${templateId}`;
 
   const [htmlRes, configRes] = await Promise.all([
-    fetch(`${base}/index.html?v=4`),
+    fetch(`${base}/index.html?v=${templateId==='school-institution'?5:4}`),
     fetch(`${base}/config.json?v=4`),
   ]);
 
@@ -816,6 +816,26 @@ async function handleLivePreview(request, env) {
     renamed.email = '';
     renamed.whatsapp = '';
     renamed.socials = {};
+    if(templateId==='school-institution'){
+      // A catalogue rename is not an endorsement of the sample school's claims.
+      renamed.schoolStats=[];
+      renamed.stats=[];
+      renamed.schoolFields={};
+      renamed.testimonials=[];
+      renamed.events=[];
+      renamed.team=[];
+      renamed.address='';
+      renamed.location='';
+      renamed.map_embed_url='';
+      renamed.about='Explore our school, meet our community and find out how to apply.';
+      renamed.tagline='A place to learn, grow and belong';
+      if(q.get('layout')==='academy'){
+        renamed.theme={...renamed.theme,font_pair:'school-classic',appearance:'white'};
+        renamed.schoolFields={layout:'School & Academy',introduction:'Discover learning beyond the classroom. Explore academic pathways, campus life and admissions.',
+          admissions:'Contact the school to confirm places and entry requirements.',
+          steps:'Enquire about a place\nRequest an application form\nArrange a school visit'};
+      }
+    }
 
     const fakeSite = {
       id: 'preview',
