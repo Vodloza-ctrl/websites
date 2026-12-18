@@ -1,7 +1,7 @@
 import {capture} from './capture.mjs';
 import {salon} from './salon.mjs';
 import {origin,path,meta,graph} from './meta.mjs';
-import {catalog,preview,loadBrief,respond,needsPerson} from './sales.mjs';
+import {catalog,preview,loadBrief,respond,needsPerson,isStop} from './sales.mjs';
 import {thumbnail} from './thumbnail.mjs';
 
 const prefix=path+'/demo/';
@@ -201,6 +201,7 @@ export async function transfer(req,e){
  if(!row)return unavailable();
  const info=JSON.parse(row.value);
  if(info.expires<=Date.now()/1000)return unavailable();
+ if(info.outreach)return index===undefined?Response.json(info,{headers}):unavailable();
  const d=info.id?await readDemo(e,info.id):null;
  if(info.id&&!d)return unavailable();
  if(index===undefined)return Response.json({...info,...d,...(!info.direct?info:{}),accent:d?.accent||info.accent,expires:info.expires},{headers});
@@ -241,6 +242,7 @@ async function salesFlow(e,c,m){
  const closing=config.promo?' Activate directly by '+new Date((config.closes+7199)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time. Publishing a free trial ends this offer.':'';
  const intro='If you can use WhatsApp, you can own a website. '+(config.promo?'Christmas offer':'Annual pricing')+' · US$'+price('local')+' including .co.zw or US$'+price('.com')+' with .com for year one. Renewals are US$30 or US$50.'+closing;
  const guide='Tell me your business name, type and town so I can prepare your preview.';
+ if(priceQuestion&&c.brief.outreach)return options(intro,'Approve design','Request changes','Talk to Lenni');
  if((priceQuestion||start)&&!matches.length){
   await save(start&&['paid','manage'].includes(state.stage)?'enquiry':state.stage||'enquiry');
   return options(intro+'\n\nWhat’s your business name, industry and town?', 'Create my website','Resume checkout','Talk to Lenni');
@@ -250,6 +252,10 @@ async function salesFlow(e,c,m){
  if(state.demo&&await sql(e,"SELECT 1 FROM control WHERE key=?",'studio:'+state.demo).first()){
   const saved=await sql(e,'SELECT id FROM wa_demos WHERE id=? AND phone=? AND expires>unixepoch() AND brand=? AND template=?',state.demo,c.phone,c.brand,c.category).first();
   if(saved)demo=saved;
+ }
+ if(c.brief.outreach){
+  if(state.outreach!==c.brief.outreach||!state.site)return reply('Please reopen the latest preview and tap Claim this website.');
+  demo={id:state.site};
  }
  if(!demo||demo.id!==state.demo){delete state.direct;delete state.demo}
  if(approve&&!/^confirm domain/.test(text)){
@@ -264,6 +270,13 @@ async function salesFlow(e,c,m){
  if(/^confirm domain|^resume/.test(text)){
   if(!state.direct||!demo)return reply(demo?'Send APPROVE DESIGN to select '+c.brand+'. '+prompt:guide);
   if(state.direct.price!==price(state.direct.tld))return reply('Pricing has changed. '+intro+' '+prompt);
+  if(state.outreach){
+   if(state.outreach!==c.brief.outreach)return reply('Please reopen your preview.');
+   const secret=uuid();
+   await remember(e,await transferKey(secret),{phone:c.phone,id:state.site,brand:c.brand,template:c.category,
+    outreach:state.outreach,concept:true,direct:state.direct,expires:clock()+1800});
+   return beginOrder(e,c,state,secret);
+  }
   const result=await trial(e,c,state.demo,state.direct);
   if(!result?.contact)return result;
   return beginOrder(e,c,state,result.contact.url.split('#')[1]);
@@ -305,6 +318,18 @@ export async function prepare(e,c,m,history){
  if(c.state==='bot'&&m.kind==='text'){
   try{
    const raw=m.input.trim();
+   const claim=/^claim this website ([a-p]{16}-[a-p]{32})$/i.exec(raw);
+   if(claim){
+    const ref=claim[1].toLowerCase();
+    const r=await orderAPI(e,c,m,'outreach',{ref});
+    if(!r.id)return options('I couldn’t verify this preview for your WhatsApp number. Open the latest preview or ask Lenni to check the contact details. If you already claimed it, choose My websites.','Talk to Lenni','My websites');
+    await rememberDraft(e,c);
+    await sql(e,'DELETE FROM control WHERE key=?','native:'+c.phone).run();
+    c.brand=r.brand;c.category=r.template;c.brief={outreach:ref};c.step='details';
+    await remember(e,'sales:'+c.phone,{stage:'review',outreach:ref,site:r.id,until:clock()+1800});
+    return options(r.brand+' · Is this the design you want? Approve it to choose a domain. We’ll verify your account by email before transferring this draft.','Approve design','Request changes','Talk to Lenni');
+   }
+   if(c.brief.outreach&&/^(request changes|change design|i want changes)$/i.test(raw))m.input='Talk to Lenni about design changes';
    if(!m.private&&/^(?:demo|preview):/i.test(raw)&&!c.brief.concept){
     if(c.brand&&raw.split(':').slice(1).join(':').trim().toLowerCase()!==c.brand.toLowerCase()){
      const category=c.category;await startProject(e,c);c.category=category;
@@ -338,6 +363,9 @@ export async function prepare(e,c,m,history){
    const sales=await salesFlow(e,c,m);
    if(sales)return sales;
   }catch{return reply('I couldn’t verify pricing or availability. Please try again or send LENNI. No payment or domain has been ordered.')}
+ }
+ if(c.state==='bot'&&m.kind==='text'&&c.brief.outreach&&!needsPerson(m.input)&&!isStop(m.input)&&!/^(delete|clear|remove|forget) /i.test(m.input)){
+  return options('To keep the exact design for '+c.brand+', approve it here or ask Lenni for changes. After revisions, reopen the preview and tap Claim this website again.','Approve design','Request changes','Talk to Lenni');
  }
  const prev=await getState(e,'sales:'+c.phone);
  const creating=prev&&!['manage','paid'].includes(prev.stage);
@@ -761,6 +789,7 @@ async function checkoutChat(e,c,m){
   if(n.step==='payer')return setPayer(m.private);
   if(n.step==='email'&&m.private.includes('@')){
    const r=await call('request',{email:m.private,secret:n.secret});
+   if(r.error==='review')return options('Please check the email registered for this preview and reopen the latest design. Ask Lenni if you need to update the contact details.','Talk to Lenni');
    if(!r.ok)return options(r.error==='expired'?'This preview expired. Please request another preview.':'I couldn’t send an order code. Check the email or try later.','Resume checkout','Talk to Lenni');
    await save('code');
    return reply('Enter only the six-digit Websites Zimbabwe order code we just emailed you. It expires in 10 minutes. Never send a banking PIN or a sign-in code.');
@@ -773,6 +802,7 @@ async function checkoutChat(e,c,m){
     return options(r.error==='recheck'?'Please check your domain again.':'That verification expired or the site could not be claimed. You can request a new code or get help.','Pay with EcoCash','Talk to Lenni');
    }
    n.site=r.site;
+   if(c.brief.outreach){delete c.brief.outreach;delete n.secret;}
    await remember(e,'route:'+r.stamp,{phone:c.phone,site:n.site,expires:clock()+2592000});
    await save('verified');
    return quote();
@@ -819,6 +849,7 @@ async function checkoutChat(e,c,m){
   return {output:'Your paid website receipt',model:'receipt',pdf:r.pdf};
  }
  if(/^(?:check (?:my )?(?:payment )?status|payment status|i (?:have )?paid|i['’]ve paid)$/.test(text))return status();
+ if(c.brief.outreach&&['free trial','website checkout','more options'].includes(text))return options('Verify your email here to keep this exact website.','Pay with EcoCash','Change domain','Talk to Lenni');
  if(text==='more options')return options('A published trial ends the direct activation discount.','Website checkout','Free trial','Talk to Lenni');
  if(text==='free trial')return (await trial(e,c,n.demo))||helpMenu();
  if(text==='website checkout'&&n.secret){
@@ -850,6 +881,7 @@ async function checkoutChat(e,c,m){
   n.payer=num;
   if(n.site)return quote();
   await save('email');
+  if(c.brief.outreach)return reply('Enter the email listed for this demo, or your account email if none was supplied. Verifying the code transfers this exact draft to your account and ends staff editing. You will confirm payment separately.');
   return reply('What email should we verify for your account and receipt? Use your existing website email if you have one. Your WhatsApp number stays the owner contact.');
  }
  async function quote(){
