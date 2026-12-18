@@ -36,7 +36,7 @@ export async function ingest(e,ctx,data){
     }
    }
    const productText=String(m.type==='image'?m.image?.caption||'':m.type==='text'?body||'':'').trim();
-   if(!(/^add product\s+/i.test(productText)&&!productText.includes('|')&&/\$\s*\d/.test(productText))&&/^(?:MY PRODUCTS(?: \d+)?$|ADD PRODUCT\b|REMOVE PRODUCT\b|CANCEL PRODUCT$|CONFIRM [a-f0-9]{10}$|(?:STOCK|PRICE)\s+[^|]+\||SOLD\s+#|PHOTO\s+#)/i.test(productText)){
+   if(!(/^add product\s+/i.test(productText)&&!productText.includes('|')&&/\$\s*\d/.test(productText))&&/^(?:(?:set|update|change) (?:the )?stock (?:of|for) .+ size [\w.-]+ to \d{1,6}[.!]?$|MY PRODUCTS(?: \d+)?$|ADD PRODUCT\b|REMOVE PRODUCT\b|CANCEL PRODUCT$|CONFIRM [a-f0-9]{10}$|(?:STOCK|PRICE)\s+[^|]+\||SOLD\s+#|PHOTO\s+#)/i.test(productText)){
     const media=m.type==='image'?{media:m.image?.id,digest:m.image?.sha256}:null;
     merchant='products:'+JSON.stringify({command:productText.length>180?'HELP':productText,media});
    }

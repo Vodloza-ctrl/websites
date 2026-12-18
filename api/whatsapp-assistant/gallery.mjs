@@ -340,6 +340,28 @@ export async function prepare(e,c,m,history){
  if(c.state==='bot'&&m.kind==='text'){
   try{
    const raw=m.input.trim();
+   const check=/^Test EcoCash ([a-p]{16}-[a-p]{32})$/i.exec(raw);
+   const promptKey='ecocash-test:'+c.phone;
+   if(check){
+    const ref=check[1].toLowerCase();
+    const test=await orderAPI(e,c,m,'prompt-demo',{ref});
+    if(!test.brand)return reply('Use the WhatsApp number invited to this demo, or ask the team to check your details.');
+    await remember(e,promptKey,{ref,expires:clock()+180});
+    return options('Live EcoCash test for '+test.brand+'. Websites Zimbabwe will request US$1 on this WhatsApp number. Decline the prompt on your phone. Approving it takes real money and does not place an order. Never send your PIN here. Request it now?','Request US$1 test','Cancel test');
+   }
+   if(m.choice&&/^(Request US\$1 test|Cancel test)$/i.test(raw)){
+    const row=await sql(e,'DELETE FROM control WHERE key=? RETURNING value',promptKey).first();
+    if(/^Cancel/i.test(raw))return reply('Test cancelled. No request sent.');
+    const pending=row&&JSON.parse(row.value);
+    if(!pending||pending.expires<=clock())return reply('This test has expired. Reopen your demo.');
+    try{
+     const result=await orderAPI(e,c,m,'prompt-demo',{ref:pending.ref,confirm:true});
+     if(result.error==='limited')return reply('A test has already been requested or the daily limit was reached. Please contact Lenni.');
+     if(result.status==='requested')return reply('Paynow accepted the US$1 test request. DECLINE it on your phone. If you paid by mistake, send LENNI with reference '+result.reference+'.');
+     if(result.status==='rejected')return reply('Paynow declined the request. Send LENNI for assistance.');
+    }catch{}
+    return reply('I could not confirm the test request. Decline any prompt. Please contact Lenni before trying again.');
+   }
    const claim=/^claim this website ([a-p]{16}-[a-p]{32})$/i.exec(raw);
    if(claim){
     const ref=claim[1].toLowerCase();

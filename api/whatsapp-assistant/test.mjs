@@ -146,6 +146,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='checkout'&&data.op==='prompt-demo')return Response.json(data.confirm?{status:'requested',reference:'test'}:{brand:'Demo Shop'});
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
   if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
   if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',school:1,images:1,products:1,copy:1,title:'Test Merchant'}:{});
@@ -701,6 +702,13 @@ try{
   assert.equal(await db.prepare("SELECT state FROM chats WHERE phone=?").bind(phone).first('state'),'bot');
   console.log('Native buttons, payer, private code, replay prevention, PDF payload, project reset, construction brief, handoff and mixed choices passed');
 
+  const demoText='Test EcoCash '+'a'.repeat(16)+'-'+'b'.repeat(32);
+  assert.match(await say(demoText),/real money/);
+  const testButton=sent.at(-1).interactive.action.buttons[0].reply;
+  assert.equal(merchantCalls.at(-1).confirm,undefined);
+  assert.match(await press(testButton),/DECLINE/);
+  assert.match(await press(testButton),/expired/);
+  assert.equal(merchantCalls.filter(x=>x.op==='prompt-demo'&&x.confirm).length,1);
   const f=new FormData();
   for(const [k,v] of Object.entries({permission:'yes',template:'beauty-salon',brand:'Salon Two',description:'Hair care in Harare',phone}))f.set(k,v);
   f.append('image',new Blob([photoBytes(1)],{type:'image/png'}),'one.png');
