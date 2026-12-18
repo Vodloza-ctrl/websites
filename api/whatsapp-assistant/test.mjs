@@ -681,6 +681,10 @@ try{
   assert.match(intro,/Junza Construction/);
   const demoUrl=sent.at(-1).interactive.action.parameters.url;
   const stored=JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('brief:'+demoUrl.split('/').at(-1)).first('value'));
+  assert.match(stored.description,/paving/);
+  assert.match(await say('We build houses and renovate offices.'),/interactive/);
+  const updated=sent.at(-1).interactive.action.parameters.url.split('/').at(-1);
+  assert.equal(JSON.parse(await db.prepare("SELECT value FROM control WHERE key=?").bind('brief:'+updated).first('value')).description,'We build houses and renovate offices.');
   assert.equal(stored.city,'Bulawayo');assert.match(stored.offer,/paving/);
   await say('Monday to Friday 8am to 5pm, Saturday 9am to 1pm');
   const hoursID=sent.at(-1).interactive.action.parameters.url.split('/').at(-1);
@@ -698,13 +702,14 @@ try{
   console.log('Native buttons, payer, private code, replay prevention, PDF payload, project reset, construction brief, handoff and mixed choices passed');
 
   const f=new FormData();
-  for(const [k,v] of Object.entries({permission:'yes',template:'beauty-salon',brand:'Salon Two',phone}))f.set(k,v);
+  for(const [k,v] of Object.entries({permission:'yes',template:'beauty-salon',brand:'Salon Two',description:'Hair care in Harare',phone}))f.set(k,v);
   f.append('image',new Blob([photoBytes(1)],{type:'image/png'}),'one.png');
   f.append('logo',new Blob([photoBytes(2)],{type:'image/png'}),'two.png');
   const upload=async u=>{const r=new Request(u,{method:'POST',body:f});return mf.dispatchFetch(u,{method:'POST',body:await r.arrayBuffer(),headers:Object.fromEntries(r.headers)})};
   assert.equal((await upload('https://api.websites.co.zw/create')).status,404);
   const studio=await (await upload('https://studio.internal/create')).json();
   assert.ok(studio.url,JSON.stringify(studio));
+  assert.match(await (await mf.dispatchFetch(studio.url)).text(),/Hair care in Harare/);
   const sid=studio.url.split('/').at(-1);
   const record2=await db.prepare('SELECT * FROM wa_demos WHERE id=?').bind(sid).first();
   assert.equal(record2.n,2);
@@ -815,3 +820,13 @@ try{
  assert.equal(JSON.parse(await db.prepare("SELECT value FROM control WHERE key='candidate_probe'").first('value')).routed,true);
  console.log('Simulated switch, readback, expired request and replay protection passed');
 }finally{await mf2.dispose()}
+
+{
+ const {draftIntro}=await import('./gallery.mjs');
+ const facts={description:'We make scarves',city:'Harare',offer:'Scarves'};
+ const out=await draftIntro({AI:{run:async()=>({response:{about:'We make scarves in Harare.',tagline:'Harare scarves'}})}},'Example',facts);
+ assert.equal(out.copyAbout,'We make scarves in Harare.');
+ assert.deepEqual(await draftIntro({},'Example',facts,{...facts,...out,brand:'Example'}),out);
+ assert.deepEqual(await draftIntro({AI:{run:async()=>{throw Error()}}},'Example',facts),{});
+ console.log('WhatsApp demo copy, reuse and failure handling passed');
+}
