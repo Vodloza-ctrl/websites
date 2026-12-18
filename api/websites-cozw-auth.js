@@ -671,7 +671,30 @@ async function listSites(request, env, origin) {
 }
 
 // Import into a draft only. A public demo ID cannot be exchanged for a site.
-async function importWhatsApp(request,env,origin) {
+// Public reference to an exact revision. Never accepted as an edit or login credential.
+async function outreachRevision(site, token) {
+  const bytes = new TextEncoder().encode(JSON.stringify([site.id,site.owner_id,site.site_name,site.template_id,site.content,token]));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  const hex = site.id.slice(5)+'-'+Array.from(hash.slice(0,16),b=>b.toString(16).padStart(2,'0')).join('');
+  return hex.replace(/[0-9a-f]/g,c=>String.fromCharCode(97+parseInt(c,16)));
+}
+
+async function findOutreach(env,ref,phone) {
+  if(!/^[a-p]{16}-[a-p]{32}$/.test(ref||''))return null;
+  const id='site_'+ref.slice(0,16).replace(/[a-p]/g,c=>(c.charCodeAt(0)-97).toString(16));
+  const row=await env.DB.prepare(`SELECT s.*,pt.token FROM sites s JOIN preview_tokens pt
+    ON pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo' AND pt.expires_at>unixepoch()
+    WHERE s.id=?1 AND s.is_prospect_demo=1 AND s.status='draft' AND s.published_at IS NULL
+      AND s.expires_at IS NULL AND s.custom_domain LIKE '%.sale.co.zw'
+    ORDER BY pt.created_at DESC LIMIT 1`).bind(id).first();
+  if(!row||await outreachRevision(row,row.token)!==ref)return null;
+  const contact=JSON.parse(row.content)?.content?.contact;
+  if(!phone||normalizePhone(contact?.phone)!==phone)return null;
+  row.expectedEmail=String(contact.email||'').trim().toLowerCase();
+  return row;
+}
+
+async function importWhatsApp(request,env,origin,native=null) {
   const fail=(error,status)=>jsonResp({error},status,origin);
   if(origin!=='https://www.websites.co.zw'||!request.headers.get('Authorization')?.startsWith('Bearer '))return fail('unauthorized',401);
   const ownerId=await resolveOwner(request,env);
@@ -684,18 +707,17 @@ async function importWhatsApp(request,env,origin) {
   const d=await manifest.json();
   if(!d.brand||!/^\d{8,15}$/.test(d.phone))return fail('invalid',400);
   let template=d.template,raw={},source=d.id||[d.phone,d.brand,template].join('|');
-  if(d.concept){
-    // Never transfer a named prospect based on a name alone.
-    const rows=await env.DB.prepare("SELECT s.id,s.template_id,s.content FROM sites s JOIN owners o ON s.owner_id=o.id WHERE s.is_prospect_demo=1 AND s.status='draft' AND s.site_name=?1 COLLATE NOCASE AND o.phone IN (?2,?3) LIMIT 2").bind(d.brand,d.phone,'+'+d.phone).all();
-    if(rows.results.length!==1)return fail('needs_review',409);
-    const row=rows.results[0];template=row.template_id;source=row.id;
-    const stored=JSON.parse(row.content||'{}');
-    if(!stored.content)return fail('needs_review',409);
-    raw={theme:stored.theme,content:stored.content,favicon:stored.favicon};
+  let prospect;
+  if(d.concept||d.outreach){
+    if(!native||!d.direct||!d.outreach||native.phone!==d.phone)return fail('needs_review',409);
+    prospect=await findOutreach(env,d.outreach,d.phone);
+    if(!prospect||prospect.id!==d.id||prospect.expectedEmail&&prospect.expectedEmail!==native.email)return fail('needs_review',409);
+    template=prospect.template_id;
+    raw=JSON.parse(prospect.content);
   }
   if(!template||PREMIUM_TEMPLATE_IDS[template]||template==='elite-bespoke')return fail('needs_review',409);
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('whatsapp-draft-v1:'+source));
-  const id='site_'+Array.from(new Uint8Array(bytes).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');
+  const id=prospect?.id||'site_'+Array.from(new Uint8Array(bytes).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');
   const lookup=()=>env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(id).first();
   const direct=d.direct;
   const result=async row=>{
@@ -704,7 +726,7 @@ async function importWhatsApp(request,env,origin) {
     if(direct&&(!order||order.hostname!==direct.names[0]))return fail('needs_review',409);
     return jsonResp({id,checkout:order?.tier},200,origin);
   };
-  const prev=await lookup();if(prev)return result(prev);
+  const prev=!prospect&&await lookup();if(prev)return result(prev);
   if(confirm!==true)return jsonResp({direct,brand:d.brand,template,images:d.n||0,city:d.city,offer:d.items?.length?d.items.map(i=>i.name+(i.price?" $"+i.price:"")).join(", "):d.offer,hours:d.hours,accent:d.accent,hasLogo:d.logo>=0},200,origin);
   const theme=raw.theme||{palette:paletteFor(template),font_pair:fontFor(template)};
   const c=raw.content||{};
@@ -741,6 +763,27 @@ async function importWhatsApp(request,env,origin) {
       SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE changes()=1`).bind(wish,id,ownerId,tier,tld,choices[0],choices[1]||null,choices[2]||null),
       env.DB.prepare(`INSERT INTO direct_claim(site_id,owner_id,wish_id,tier,hostname,source)
       SELECT ?1,?2,?3,?4,?5,?6 WHERE changes()=1`).bind(id,ownerId,wish,tier,names[0],direct.source||null));
+  }
+  if(prospect){
+    // Move the original row, retaining its exact content and asset keys. A stale
+    // revision, concurrent claimant or expired preview affects zero rows.
+    const stamp=await native.stamp(id);
+    const moved=env.DB.prepare(`UPDATE sites SET owner_id=?1,is_prospect_demo=0,demo_claimed_at=unixepoch(),
+      custom_domain=NULL,custom_domain_status='none',updated_at=unixepoch()
+      WHERE id=?2 AND owner_id=?3 AND status='draft' AND is_prospect_demo=1 AND published_at IS NULL
+      AND expires_at IS NULL AND content=?4 AND template_id=?5 AND site_name=?6 AND custom_domain=?7
+      AND EXISTS(SELECT 1 FROM preview_tokens WHERE site_id=?2 AND owner_id=?3 AND token=?8 AND purpose='demo' AND expires_at>unixepoch())
+      AND NOT EXISTS(SELECT 1 FROM payments WHERE site_id=?2)
+      AND NOT EXISTS(SELECT 1 FROM domain_wishes WHERE site_id=?2)`)
+      .bind(ownerId,id,prospect.owner_id,prospect.content,template,prospect.site_name,prospect.custom_domain,prospect.token);
+    const [saved]=await env.DB.batch([moved,...orders,
+      env.DB.prepare(`INSERT INTO wa_orders(site_id,owner_id,sender,ending,consent,expires,stamp)
+        SELECT ?1,?2,?3,?4,unixepoch(),unixepoch()+2592000,?5 WHERE changes()=1`)
+        .bind(id,ownerId,native.sender,d.phone.slice(-4),stamp),
+      env.DB.prepare('DELETE FROM preview_tokens WHERE site_id=?1 AND changes()=1').bind(id),
+      env.DB.prepare('DELETE FROM outreach_editor_grants WHERE site_id=?1 AND changes()>=1').bind(id)]);
+    if(!saved.meta.changes)return fail('needs_review',409);
+    return jsonResp({id,checkout:true,stamp},200,origin);
   }
   const files=[];
   try{
@@ -3587,16 +3630,24 @@ async function nativeCheckout(env,data,sender){
  const fail=error=>({error});
  const sign=s=>hmac(env.SESSION_SECRET,'native-v1:'+sender+':'+s);
  const req=(body,token='')=>new Request(origin+'/internal',{method:'POST',headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(op==='outreach'){
+  const row=await findOutreach(env,data.ref,phone);
+  if(!row||PREMIUM_TEMPLATE_IDS[row.template_id]||row.template_id==='elite-bespoke')return fail('review');
+  return {id:row.id,brand:row.site_name,template:row.template_id};
+ }
  if(op==='request'||op==='verify'){
   if(!/^[a-f0-9]{32}$/.test(secret))return fail('expired');
   const manifest=await env.WA_TRANSFER.fetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret})});
   if(!manifest.ok)return fail('expired');
   const demo=await manifest.json();
-  if(demo.phone!==phone||!demo.id||!demo.direct||demo.concept)return fail('expired');
+  if(demo.phone!==phone||!demo.id||!demo.direct||demo.concept&&!demo.outreach)return fail('expired');
+  const prospect=demo.outreach&&await findOutreach(env,demo.outreach,phone);
+  if(demo.outreach&&!prospect)return fail('review');
   const scope=await sign('claim:'+secret);
   if(op==='request'){
    const email=await resolveLoginEmail({email:data.email},env);
    if(!email)return fail('email');
+   if(prospect?.expectedEmail&&email.toLowerCase()!==prospect.expectedEmail)return fail('review');
    const count=await q("SELECT count(*) n FROM otp_codes WHERE phone LIKE ?1 AND created_at>?2",'wa:'+sender+':%',now-3600).first();
    if(count.n>=6)return fail('too_many_requests');
    return handleRequestOtp(req({email}),env,{key:'wa:'+sender+':'+scope,ending:phone.slice(-4)});
@@ -3609,7 +3660,9 @@ async function nativeCheckout(env,data,sender){
   const owner=login.owner.id;
   try{
    if(!await q('SELECT 1 FROM owners WHERE id=?1 AND is_demo=0',owner).first())return fail('account');
-   const saved=await (await importWhatsApp(req({secret,confirm:true,contact:!!demo.publicContact,plan:demo.direct.tld},login.token),env,origin)).json();
+   const saved=await (await importWhatsApp(req({secret,confirm:true,contact:!!demo.publicContact,plan:demo.direct.tld},login.token),env,origin,
+     {sender,phone,email:challenge.email.toLowerCase(),stamp:id=>sign('site:'+id+':'+owner+':'+secret)})).json();
+   if(saved.stamp)return {site:saved.id,stamp:saved.stamp};
    if(!saved.id||!saved.checkout)return fail(saved.error||'claim');
    const id=saved.id;
    const stamp=await sign('site:'+id+':'+owner+':'+secret);

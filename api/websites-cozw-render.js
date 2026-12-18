@@ -4,16 +4,8 @@
  * v10.35:
  *   - Demo view/claim tracking. preview_tokens.first_viewed_at is stamped
  *     the first time a demo (purpose='demo') token renders -- gives an
- *     honest "viewed" signal for the outreach dashboard. The banner's
- *     "Claim this website" link now routes through a new same-worker
- *     /claim?token=...&text=... redirect instead of a direct wa.me link --
- *     it stamps sites.demo_claimed_at (first click only) before handing
- *     off to WhatsApp, so a demo's lifecycle (sent -> viewed -> claimed)
- *     is now fully trackable without any separate analytics service.
- *     Both stamps are non-fatal by design -- a DB error here must never
- *     break rendering the demo or the WhatsApp handoff itself.
- *   - Private demo enquiries enter the Websites Zimbabwe assistant.
- *     The WhatsApp gateway handles requests to reach Lenni directly.
+ *     honest "viewed" signal. The claim redirect sends a revision reference
+ *     to WhatsApp. Only verified draft transfer records a claim.
  *
  *
  * v10.36 (reconciliation):
@@ -459,7 +451,7 @@ async function handlePublic(request, env, slug, customDomain) {
       isPreview = true;
       isDemo = result.isDemo;
       if (isDemo) {
-        demoToken = previewToken;
+        demoToken = await outreachRevision(site,previewToken);
         // Fire-and-forget view stamp -- "first_viewed_at" only ever gets
         // set once (WHERE ... IS NULL), so this is safe to run on every
         // render of the same demo without corrupting the "first" semantics.
@@ -933,36 +925,21 @@ function jsonResp(obj, status, extraHeaders) {
   });
 }
 
-// ── /claim redirect (demo-outreach tracking) ────────────────────────────────
-// The demo banner's "Claim this website" link points here instead of
-// straight to wa.me, so a click can be stamped before handing off to
-// WhatsApp. Deliberately non-fatal on any DB error -- a tracking failure
-// must never stop the redirect itself from happening; a prospect clicking
-// "claim" should always land on WhatsApp regardless of what else breaks.
+// Public reference to an exact revision. Never accepted as an edit or login credential.
+async function outreachRevision(site, token) {
+  const bytes = new TextEncoder().encode(JSON.stringify([site.id,site.owner_id,site.site_name,site.template_id,site.content,token]));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  const hex = site.id.slice(5)+'-'+Array.from(hash.slice(0,16),b=>b.toString(16).padStart(2,'0')).join('');
+  return hex.replace(/[0-9a-f]/g,c=>String.fromCharCode(97+parseInt(c,16)));
+}
+
+// Only verified handover marks a claim. Old bookmarked redirects remain enquiries.
 async function handleClaimRedirect(request, env) {
   const url = new URL(request.url);
-  const token = url.searchParams.get('token');
-  const text = url.searchParams.get('text') || "Hi, I viewed the website concept you prepared for my business and I'd like to discuss making it official.";
+  const ref = url.searchParams.get('ref');
+  const text = /^[a-p]{16}-[a-p]{32}$/.test(ref || '') ? 'Claim this website '+ref :
+    url.searchParams.get('text') || "Hi, I viewed the website concept you prepared for my business and I'd like to discuss making it official.";
   const ASSISTANT_WHATSAPP_NUMBER = '263791121374';
-
-  if (token) {
-    try {
-      const row = await env.DB.prepare(
-        "SELECT site_id FROM preview_tokens WHERE token=?1 AND purpose='demo' LIMIT 1"
-      ).bind(token).first();
-      if (row && row.site_id) {
-        // Conditional UPDATE -- only the FIRST claim click ever stamps
-        // demo_claimed_at, so re-clicking an already-claimed link never
-        // overwrites the original claim timestamp.
-        await env.DB.prepare(
-          "UPDATE sites SET demo_claimed_at=?2 WHERE id=?1 AND demo_claimed_at IS NULL"
-        ).bind(row.site_id, Math.floor(Date.now() / 1000)).run();
-      }
-    } catch (e) {
-      console.error('claim-stamp failed (non-fatal):', e?.message);
-    }
-  }
-
   // Re-encode the decoded text so & and # in business names stay inside
   // the draft. Only the draft leaves this service, never the preview token.
   return new Response(null, {status:302, headers:{
@@ -5843,17 +5820,8 @@ function buildGrillExtras(c, config) {
 // links to WhatsApp instead of a dashboard the prospect doesn't have.
 function buildPreviewBanner(isDemo, businessName, token) {
   if (isDemo) {
-    const waText = encodeURIComponent(
-      `Hi, I viewed the website concept you prepared for ${businessName || 'my business'} and I'd like to discuss making it official.`
-    );
-    // Routes through /claim?token=... on this same worker instead of a
-    // direct wa.me link -- lets the click be stamped (sites.demo_claimed_at)
-    // before redirecting on to WhatsApp, without needing any separate
-    // tracking service. token is the exact preview_tokens.token this page
-    // was rendered with, so the redirect handler can look up the right
-    // site and owner phone unambiguously.
-    const claimUrl = `/claim?token=${encodeURIComponent(token || '')}&text=${waText}`;
-    return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem 1rem;font-size:.85rem;font-weight:600">PRIVATE WEBSITE CONCEPT -- prepared for ${esc(businessName || 'this business')} by websites.co.zw, not the official website -- <a href="${claimUrl}" style="color:#fff;text-decoration:underline">Discuss this website on WhatsApp</a></div>`;
+    const claimUrl = '/claim?ref='+encodeURIComponent(token || '');
+    return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem 1rem;font-size:.85rem;font-weight:600">PRIVATE WEBSITE CONCEPT -- prepared for ${esc(businessName || 'this business')} by websites.co.zw, not the official website -- <a href="${claimUrl}" style="color:#fff;text-decoration:underline">Claim this website on WhatsApp</a></div>`;
   }
   return `<div style="position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient(135deg,#1a1a2e,#e94560);color:#fff;text-align:center;padding:.75rem;font-size:.85rem;font-weight:600">Preview mode -- <a href="https://app.websites.co.zw" style="color:#fff;text-decoration:underline">Go to dashboard</a> to publish</div>`;
 }

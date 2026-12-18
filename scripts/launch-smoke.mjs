@@ -22,32 +22,16 @@ for (const [path, count] of [['index.html', 4], ['marketing/index.html', 2], ['e
   assert.deepEqual(destinations, Array(count).fill(salesWhatsApp), path + ': check WhatsApp sales links');
 }
 
-// A private demo opens a customer-authored WhatsApp draft, with only its
-// text forwarded. The server keeps the preview credential and click tracking.
-const draft = "Hi, I viewed the website concept you prepared for Tariro & Co and I'd like to discuss making it official.";
+// A click only starts a conversation. The public reference grants no access.
 const claim = new URL('https://preview.websites.co.zw/claim');
-claim.searchParams.set('token', 'fixture-private-preview');
-claim.searchParams.set('text', draft);
-let tracked = 0;
-const tracking = { prepare(query) {
-  return { bind(...args) {
-    if (query.startsWith('SELECT')) {
-      assert.equal(args[0], 'fixture-private-preview');
-      return { first: async () => ({ site_id: 'test-site' }) };
-    }
-    assert.match(query, /demo_claimed_at IS NULL/);
-    assert.equal(args[0], 'test-site');
-    return { run: async () => { tracked++; } };
-  } };
-} };
-const redirect = await render.fetch(new Request(claim), { DB: tracking });
-assert.equal(tracked, 1);
-assert.equal(redirect.status, 302);
-assert.equal(redirect.headers.get('referrer-policy'), 'no-referrer');
+const ref='a'.repeat(16)+'-'+'b'.repeat(32);
+claim.searchParams.set('ref',ref);
+const redirect = await render.fetch(new Request(claim), {});
+assert.equal(redirect.status,302);
+assert.equal(redirect.headers.get('referrer-policy'),'no-referrer');
 const recipient = new URL(redirect.headers.get('location'));
-assert.equal(recipient.origin + recipient.pathname, 'https://wa.me/' + salesWhatsApp);
-assert.deepEqual([...recipient.searchParams], [['text', draft]]);
-assert.equal(recipient.hash, '');
+assert.equal(recipient.origin+recipient.pathname,'https://wa.me/'+salesWhatsApp);
+assert.deepEqual([...recipient.searchParams],[['text','Claim this website '+ref]]);
 const noToken = await render.fetch(new Request('https://preview.websites.co.zw/claim'), {});
 assert.equal(new URL(noToken.headers.get('location')).pathname, '/' + salesWhatsApp);
 
@@ -1046,6 +1030,33 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal((await api('list')).sites.length,2);
   await api('',{action:'unlink'});
   assert.equal((await api('list')).sites.length,0);
+  // Same-name Outreach sites must be claimed by revision, never by title.
+  const {default:studio}=await import('../api/websitesoutreachadmin.js');
+  const email='merchant@example.test';
+  const create=async()=> (await studio.fetch(request('/api/demos',{business_name:'Demo Business',phone,email,
+    template_id:'bold-retail',generate_ai_copy:false,logo_url:'https://example.test/logo.png',hero_url:'https://example.test/photo.jpg'},
+    {Authorization:'Bearer fixture'}),{...env,ADMIN_SECRET:'fixture',OUTREACH_OWNER_ID:'salon-demo-owner'})).json();
+  const original=await create(),other=await create();
+  const readSite=id=>sqlite.prepare('SELECT * FROM sites WHERE id=?').get(id);
+  const row=readSite(original.id);
+  const token=new URL(original.demo_url).searchParams.get('preview_token');
+  const digest=createHash('sha256').update(JSON.stringify([row.id,row.owner_id,row.site_name,row.template_id,row.content,token])).digest('hex');
+  const ref=(row.id.slice(5)+'-'+digest.slice(0,32)).replace(/[a-f0-9]/g,c=>String.fromCharCode(97+parseInt(c,16)));
+  assert.equal((await api('outreach',{ref,phone:payer})).error,'review');
+  assert.equal((await api('outreach',{ref})).id,original.id);
+  const secret=crypto.randomUUID().replaceAll('-','');
+  manifest={phone,id:row.id,brand:row.site_name,template:row.template_id,concept:true,outreach:ref,direct:{tld:'.co.zw',names:['studio.co.zw']}};
+  assert.equal((await api('request',{secret,email:'other@example.test'})).error,'review');
+  assert.equal((await api('request',{secret,email})).ok,true);
+  const transferred=await api('verify',{secret,code});
+  assert.equal(transferred.site,row.id);
+  assert.equal(readSite(row.id).owner_id,'owner');
+  assert.equal(readSite(row.id).content,row.content);
+  assert.equal(readSite(row.id).is_prospect_demo,0);
+  assert.equal(readSite(other.id).owner_id,row.owner_id);
+  assert.equal((await api('outreach',{ref})).error,'review');
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM preview_tokens WHERE site_id=?').get(row.id).n,0);
+  console.log('Verified Outreach transfer, identity, same-name isolation, content and replay passed');
   console.log('Native order OTP scope, wrong code, expiry, replay, sender isolation, masked alternate payer, duplicate pay, both tiers, paid links, receipts and revocation passed');
  }finally{globalThis.fetch=before}
 }
