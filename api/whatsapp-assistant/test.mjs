@@ -1,3 +1,8 @@
+import {ownerIntent as fashionIntent} from './store.mjs';
+assert.equal(fashionIntent("Please hide my campaign film").command,"Set campaign visibility to hidden");
+assert.equal(fashionIntent("Change my founder caption to Designer").command,"Set founder caption to Designer");
+assert.equal(fashionIntent("Upload my founder photo").command,"FASHION EDITOR");
+assert.equal(fashionIntent("Set collection Winter to Warm layers").command,"Set collection Winter to Warm layers");
 const merchantCalls=[],followups=[];
 import {Miniflare} from 'miniflare';
 import {readFileSync} from 'node:fs';

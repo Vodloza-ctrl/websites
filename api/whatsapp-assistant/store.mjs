@@ -373,7 +373,7 @@ function schoolRequest(raw,pending){
 }
 
 
-const naturalHint=/\b(?:logo|banner|cover|gallery|header|photo|picture|image|colour|color|stock|inventory|products?|catalogue|sold|price|tagline|slogan|headline|intro(?:duction)?|services|about|grammar|wording|homepage|website text|main text|brand|background)\b|^(?:add|sell|set|change|mark|make|upload|replace|use|rewrite|update|edit|fix|put|remove|delete|show|cancel|yes|save|no|discard|approve|confirm|ok|never mind)\b|\$\s*\d|^\d{1,6}$/i;
+const naturalHint=/\b(?:founder|campaign|film|video|fashion store|lookbook|collections?|soundtrack|store style|logo|banner|cover|gallery|header|photo|picture|image|colour|color|stock|inventory|products?|catalogue|sold|price|tagline|slogan|headline|intro(?:duction)?|services|about|grammar|wording|homepage|website text|main text|brand|background)\b|^(?:add|sell|set|change|mark|make|upload|replace|use|rewrite|update|edit|fix|put|remove|delete|show|cancel|yes|save|no|discard|approve|confirm|ok|never mind)\b|\$\s*\d|^\d{1,6}$/i;
 async function naturalInput(e,m,text){
  if(!['image','text','interactive'].includes(m.type))return;
  const pick=m.type==='interactive'&&/^wzpick:([a-f0-9-]{36}):(logo|banner|gallery)$/.exec(m.interactive?.button_reply?.id||'');
@@ -389,6 +389,11 @@ export function ownerIntent(raw){
  const images=command=>({type:'images',command});
  const products=command=>({type:'products',command});
  const copy=command=>({type:'copy',command});
+ const film=/^(show|hide|enable|disable|turn on|turn off) (?:my |our |the )?(?:campaign )?(?:video|film)$/i.exec(t);
+ if(film)return copy('Set campaign visibility to '+(/^(show|enable|turn on)$/i.test(film[1])?'visible':'hidden'));
+ const fashion=/^(?:set|change|update|edit|make) (?:my |our |the )?(founder(?:'s)? (?:caption|quote)|(?:campaign )?(?:film|video) title|store style|collection .{1,80}?)\s*(?::| to | is )\s*(.+)$/i.exec(t);
+ if(fashion)return copy('Set '+fashion[1].replace(/founder's/i,'founder').replace(/^(?:campaign )?(?:video|film) title$/i,'film title')+' to '+fashion[2]);
+ if(/^(?:my fashion store|(?:add|upload|change|edit|manage|update|show) (?:my |our |the )?(?:campaign video|founder photo|lookbook|collections?|collection cover|soundtrack|store style))$/i.test(t))return copy('FASHION EDITOR');
  if(/^(?:show|view|list|see|check)(?: me)? (?:all )?(?:my |the )?(?:products|catalogue|inventory|stock)$/i.test(t))return products('MY PRODUCTS');
  if(/^(?:show|view|list|see|check)(?: me)? (?:my |the )?(?:images|photos|gallery)$/i.test(t))return images('MY IMAGES');
  if(/^(?:show|view|change|edit|update)(?: me)? (?:my |the )?(?:website )?(?:text|wording|copy)$/i.test(t))return copy('MY TEXT');
