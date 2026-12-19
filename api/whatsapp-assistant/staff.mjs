@@ -12,11 +12,12 @@ export async function staff(req,e,ctx){
  const {op,phone,body,requestId}=await req.json();
  if(op==='list'){
   const {results}=await sql(e,`SELECT phone,last_in,category,brand,lang,state,step,
+   (SELECT value FROM control WHERE key='case:'||chats.phone) ticket,
    (SELECT json_extract(value,'$.demo') FROM control WHERE key='sales:'||chats.phone) saleDemo,
    (SELECT json_extract(value,'$.stage')||' · '||coalesce(json_extract(value,'$.source'),'WhatsApp') FROM control WHERE key='sales:'||chats.phone) sales,
    (SELECT count(*) FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone AND (t.status IN ('review','failed') OR r.status='failed')) failures,
    (SELECT t.source='staff' AND t.status='accepted' AND COALESCE(r.status,'')!='failed' FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone ORDER BY t.seq DESC LIMIT 1) answered
-   FROM chats ORDER BY (state='human') DESC,last_in DESC LIMIT 150`).all();
+   FROM chats ORDER BY (coalesce(json_extract(ticket,'$.status'),'Resolved')!='Resolved') DESC,(json_extract(ticket,'$.priority')='Urgent') DESC,(state='human') DESC,last_in DESC LIMIT 150`).all();
   const ids=results.map(r=>r.saleDemo).filter(Boolean);
   let stages={};
   if(ids.length)try{
@@ -24,10 +25,11 @@ export async function staff(req,e,ctx){
    if(r.ok)stages=await r.json();
   }catch{}
   const rows=results.map(({step,saleDemo,...row})=>{
-   if(stages[saleDemo])row.sales=row.sales.replace(/^[^·]+/,stages[saleDemo]+' ');
+   if(stages[saleDemo]&&row.sales)row.sales=row.sales.replace(/^[^·]+/,stages[saleDemo]+' ');
+   if(row.ticket){row.ticket=JSON.parse(row.ticket);row.ref=row.ticket.ref;row.topic=row.ticket.topic}
    if(row.state!=='human')return row;
    const {brief}=loadBrief({step});
-   return {...row,ref:brief.ref||'',topic:brief.topic||'Support',concept:!!brief.concept};
+   return {...row,ref:row.ref||brief.ref||'',topic:row.topic||brief.topic||'Support',concept:!!brief.concept};
   });
   return json({rows,mode:await mode(e)});
  }
@@ -40,6 +42,18 @@ export async function staff(req,e,ctx){
  if(op==='catalog'||op==='manual'){
   try{return await manual(e,op,phone,body,requestId,hash)}
   catch{return json({error:'Could not confirm the request. Check history before retrying.'},503)}
+ }
+ if(op==='case'){
+  const status=body?.status;
+  if(!['Investigating','Waiting for customer','Resolved','Open'].includes(status)||!/^WZ-[A-F0-9]{8}$/.test(body?.ref||''))return json({},400);
+  const key='case:'+phone;
+  const [result]=await e.DB.batch([
+   sql(e,`UPDATE control SET value=json_set(value,'$.assigned',?,'$.status',?,'$.updated',unixepoch(),'$.due',unixepoch()+CASE WHEN json_extract(value,'$.priority')='Urgent' THEN 900 ELSE 14400 END)
+    WHERE key=? AND json_extract(value,'$.ref')=? AND json_extract(value,'$.updated')=? AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND until_at<unixepoch() AND NOT EXISTS(SELECT 1 FROM turns WHERE phone=? AND status='queued'))`,
+    'Staff '+hash.slice(0,6),status,key,body.ref,body.updated,phone,phone),
+   sql(e,`INSERT OR REPLACE INTO control SELECT ?,value FROM control WHERE key=? AND changes()=1 AND json_extract(value,'$.status')='Resolved'`,'closed:'+phone+':'+body.ref,key)
+  ]);
+  return json({ok:!!result.meta.changes},result.meta.changes?200:409);
  }
  if(op==='history'){
   const rows=await sql(e,"SELECT t.ts,t.input,t.output,t.source,t.status,r.status AS delivery,COALESCE(t.error,r.code) AS code FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=? ORDER BY t.seq DESC LIMIT 80",phone).all();
@@ -74,7 +88,7 @@ dialog{border:0;padding:22px;border-radius:18px;width:min(92vw,490px);max-height
 <p>Only run a statement generated here on your own device. It grants access to client conversations and replies. Closing the tab removes the local key.</p>
 <button id="copy" class="alt">Copy statement</button> <button id="connect">Connect</button></section>
 <div id="board" hidden><aside><h2>Conversations</h2><div id="summary" role="status"></div><input type="search" id="search" aria-label="Search inbox" placeholder="Reference, business or phone"><button class="alt" id="refresh">Refresh</button><div id="list"></div></aside>
-<section><h2 id="title">Choose a conversation</h2><p id="context"></p><button id="take" class="alt" disabled>Take over</button> <button id="resume" class="alt" disabled>Resolve and resume AI</button>
+<section><h2 id="title">Choose a conversation</h2><p id="context"></p><button id="take" class="alt" disabled>Take over</button> <button id="resume" class="alt" disabled>Resume assistant</button><div id="casePanel" hidden><p id="caseInfo" role="status"></p><button id="investigate">Assign to me</button> <button id="waiting">Waiting for customer</button> <button id="resolve">Resolve ticket</button> <button id="reopen">Reopen</button></div>
 <div id="messages"></div><textarea rows="3" maxlength="1400" id="reply" placeholder="Write a staff reply" aria-label="Reply"></textarea><button id="send" disabled>Send WhatsApp reply</button> <button class="alt" id="template" disabled>Send template</button>
 <dialog id="composer" aria-labelledby="composeLabel"><h2 id="composeLabel">Send template</h2><p id="destination"></p>
 <label>Approved by Meta<select id="templates"></select></label><div id="variables"></div>
@@ -101,10 +115,11 @@ function renderList(){
  for(const r of rows){
   if(![r.sales,r.ref,r.brand,r.topic,'+'+r.phone].some(v=>v?.toLowerCase().includes(filter)))continue;
   const b=document.createElement('button');b.className=selected===r.phone?'':'alt';
-  const open=r.state==='human';
+  const open=r.state==='human'||(r.ticket&&r.ticket.status!=='Resolved');
   if(open&&!r.answered)b.classList.add('waiting');
   b.textContent=(r.sales?r.sales+'\n':'')+(r.brand?r.brand+' · ':'')+'+'+r.phone+'\n'+
    (open?((r.answered?'Staff replied':'Needs reply')+' · '+r.topic+(r.ref?' · '+r.ref:'')):(r.state+' · '+(r.category||'Enquiry')))+(r.failures?' · Check delivery':'');
+  if(r.ticket&&r.ticket.status!=='Resolved')b.textContent=r.ticket.priority+' · '+r.ticket.status+(r.ticket.due*1000<Date.now()?' · OVERDUE':'')+' · '+b.textContent;
   b.onclick=async()=>{if(pending)return;if(selected!==r.phone&&$('reply').value&&!confirm('Discard the current draft?'))return;if(selected!==r.phone)$('reply').value='';selected=r.phone;try{await refresh()}catch(e){$('notice').textContent=e.message}};
   $('list').append(b);
  }
@@ -112,11 +127,21 @@ function renderList(){
 }
 $('search').oninput=renderList;
 async function refresh(){
- const data=await call('list');online=true;rows=data.rows;$('setup').hidden=true;$('board').hidden=$('logout').hidden=$('sample').hidden=false;
+ const data=await call('list');
+ if(online&&data.rows.some(r=>r.ticket?.priority==='Urgent'&&r.ticket.status!=='Resolved'&&!rows.some(x=>x.ticket?.ref===r.ticket.ref&&x.ticket?.status!=='Resolved')))$('notice').textContent='Urgent payment case. Check the highlighted conversation before requesting payment.';
+ document.title=(data.rows.filter(r=>r.ticket&&r.ticket.status!=='Resolved').length||'No')+' open tickets · Websites Zimbabwe';
+ online=true;rows=data.rows;$('setup').hidden=true;$('board').hidden=$('logout').hidden=$('sample').hidden=false;
  $('mode').textContent=data.mode==='inbound'?'Inbound replies enabled':'Replies off';
  $('summary').textContent=rows.filter(r=>r.state==='human'&&!r.answered).length+' awaiting a staff reply';
  renderList();
  const r=rows.find(x=>x.phone===selected);
+ $('casePanel').hidden=!r?.ticket;
+ if(r?.ticket){
+  const t=r.ticket,done=t.status==='Resolved';
+  $('caseInfo').textContent=[t.ref,t.topic,t.priority,t.status,t.assigned,done?'':('Review by '+new Date(t.due*1000).toLocaleString())].filter(Boolean).join(' · ');
+  $('reopen').hidden=!done;
+  for(const k of ['investigate','waiting','resolve'])$(k).hidden=done;
+ }
  $('send').disabled=pending||r?.state!=='human'||data.mode!=='inbound'||Date.now()/1000-r?.last_in>=85500;
  $('template').disabled=!r||pending||r.state==='stopped'||data.mode!=='inbound';
  $('take').disabled=r?.state!=='bot';$('resume').disabled=r?.state!=='human';
@@ -211,7 +236,14 @@ sendTemplate.onclick=async()=>{
 
 on('connect',refresh);on('refresh',refresh);on('copy',()=>navigator.clipboard.writeText($('sql').value));
 on('logout',async()=>{await call('revoke');sessionStorage.removeItem('wa');location.reload()});
-on('take',async()=>{await call('human');await refresh()});on('resume',async()=>{if(pending||!confirm('Close the request and let the assistant answer future messages?'))return;await call('bot');await refresh()});
+for(const [id,status] of Object.entries({investigate:'Investigating',waiting:'Waiting for customer',resolve:'Resolved',reopen:'Open'})){
+ on(id,async()=>{
+  const t=rows.find(r=>r.phone===selected)?.ticket;
+  if(!t||pending||status==='Resolved'&&!confirm('Have you checked the issue and replied to the customer? Resolving releases any WhatsApp payment hold.'))return;
+  await call('case',{ref:t.ref,updated:t.updated,status});await refresh();
+ });
+}
+on('take',async()=>{await call('human');await refresh()});on('resume',async()=>{if(pending||!confirm('Resume automatic replies? Any open ticket stays open.'))return;await call('bot');await refresh()});
 on('send',async()=>{if(pending||!$('reply').value.trim())return;pending=true;$('send').disabled=true;
  try{await call('send',$('reply').value,crypto.randomUUID());$('reply').value=''}finally{pending=false;await refresh()}});
 on('try',async()=>{$('answer').textContent='Working…';const r=await call('sample',$('query').value);$('answer').textContent=r.output+'\n\n'+r.model});

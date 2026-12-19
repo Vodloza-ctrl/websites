@@ -142,6 +142,23 @@ export async function drain(e,phone){
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
     response=limited.n>15 && !isStop(m.input) && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
+   // Keep a single active case per number, independent of the assistant's current mode.
+   let ticket;
+   if(response.model==='handoff'&&chat.brief?.ref){
+    const previous=JSON.parse((await sql(e,'SELECT value FROM control WHERE key=?','case:'+phone).first())?.value||'null');
+    const active=previous&&previous.status!=='Resolved';
+    if(active&&previous.ref!==chat.brief.ref){
+     const replace=x=>x.replaceAll(chat.brief.ref,previous.ref);
+     response.output=replace(response.output);
+     if(response.contact){response.contact.body=replace(response.contact.body);response.contact.url=replace(response.contact.url)}
+     chat.brief.ref=previous.ref;
+    }
+    const urgent=chat.brief.topic==='Payment support'||(active&&previous.priority==='Urgent');
+    const now=time();
+    ticket={ref:chat.brief.ref,topic:urgent?'Payment support':chat.brief.topic,priority:urgent?'Urgent':'Normal',
+     created:active?previous.created:now,updated:now,status:active?previous.status:'Open',assigned:active?previous.assigned:'Unassigned',
+     due:active?Math.min(previous.due,now+(urgent?900:14400)):now+(urgent?900:14400)};
+   }
    const panel=response.follow||response;
    if(panel.options&&chat.state==='bot'){
     panel.nonce=crypto.randomUUID().replaceAll('-','');
@@ -157,7 +174,8 @@ export async function drain(e,phone){
    const status=output?'sending':'silent';
    const claim=await e.DB.batch([
     sql(e,"UPDATE turns SET output=?,status=?,model=?,kind=?,input=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,model==='merchant'?'merchant':m.kind,m.input,m.seq,phone,lease,chat.revision),
-    sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision)
+    sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision),
+    ...(ticket?[sql(e,"INSERT OR REPLACE INTO control(key,value) SELECT ?,? WHERE changes()=1",'case:'+phone,JSON.stringify(ticket))]:[])
    ]);
    if(!claim[0].meta.changes)break;
    if(!output)continue;
@@ -190,13 +208,14 @@ export async function recover(e,cleanup){
  await e.DB.batch([
   sql(e,"UPDATE turns SET status='review',error='interrupted' WHERE status='sending' AND finish<unixepoch()-120"),
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
-  sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped'"),
+  sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped' AND NOT EXISTS(SELECT 1 FROM control WHERE key='case:'||chats.phone AND json_extract(value,'$.status')!='Resolved')"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM control WHERE (key LIKE 'buttons:%' OR key LIKE 'draft:%' OR key LIKE 'native:%' OR key LIKE 'route:%') AND json_extract(value,'$.expires')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'studio:%' AND CAST(value AS INTEGER)<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'edit:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
+  sql(e,"DELETE FROM control WHERE (key LIKE 'case:%' OR key LIKE 'closed:%') AND json_extract(value,'$.status')='Resolved' AND json_extract(value,'$.updated')<unixepoch()-7776000"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
   sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),

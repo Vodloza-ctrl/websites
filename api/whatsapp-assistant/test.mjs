@@ -1,3 +1,6 @@
+import {needsPerson,guidance} from './sales.mjs';
+for(const phrase of ["I paid but my website is offline","My money was deducted and the site is still a draft","I've been debited twice","I want to complain","I have a complaint","I can't log in","My website won't open","My site is down","I sent proof of payment yesterday","I'm unhappy with the service","I need a refund","I paid yesterday and nothing happened","I want to speak to Lenni","The payment went through but I can't see it","Ndakabhadhara asi website yangu haisi kushanda","Ngibhadale kodwa iwebsite yami ayisebenzi"])assert.ok(needsPerson(phrase),phrase);
+assert.match(guidance('How do I claim this website?'),/verify your email/);
 import {ownerIntent as fashionIntent} from './store.mjs';
 assert.equal(fashionIntent("Please hide my campaign film").command,"Set campaign visibility to hidden");
 assert.equal(fashionIntent("Change my founder caption to Designer").command,"Set founder caption to Designer");
@@ -732,6 +735,21 @@ try{
   assert.match(await say('salontwo.co.zw'),/Confirm domain/);
   assert.match(await say('CONFIRM DOMAIN'),/Pay with EcoCash/);
   console.log('Studio private route, direct upload, 24-hour preview, social tags and sender checkout passed');
+  assert.match(await say("I've been debited twice"),/don’t pay again/);
+  const ticket=()=>db.prepare("select value from control where key=?").bind('case:'+phone).first('value').then(JSON.parse);
+  const t=await ticket();
+  assert.equal(t.priority,'Urgent');
+  assert.ok((await say('Where is my ticket?')).includes(t.ref));
+  const update=async status=>mf.dispatchFetch(url+'/inbox/api',{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+staffKey},body:JSON.stringify({op:'case',phone,body:{...await ticket(),status}})});
+  assert.equal((await update('Investigating')).status,200);
+  assert.match(await say('Ticket status'),/Investigating/);
+  await say('BOT');
+  assert.match(await say('Pay with EcoCash'),/still open/);
+  assert.equal((await update('Resolved')).status,200);
+  assert.match(await say('Ticket status'),/Resolved/);
+  assert.match(await say('Reopen ticket'),new RegExp(t.ref));
+  assert.equal((await ticket()).status,'Open');
+  console.log('Urgent case, status, staff assignment, bot resume, payment hold, resolution and reopen passed');
   console.log('Christmas ad, salon demo, approval, local choices, own domain, .com, checkout and resume passed');
  }
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();

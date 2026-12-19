@@ -1,7 +1,7 @@
 import {capture} from './capture.mjs';
 import {salon} from './salon.mjs';
 import {origin,path,meta,graph} from './meta.mjs';
-import {catalog,preview,loadBrief,respond,needsPerson,isStop} from './sales.mjs';
+import {catalog,preview,loadBrief,respond,needsPerson,isStop,complaint} from './sales.mjs';
 import {thumbnail} from './thumbnail.mjs';
 
 const prefix=path+'/demo/';
@@ -337,6 +337,38 @@ export async function draftIntro(e,brand,data,prior){
 
 export async function prepare(e,c,m,history){
  loadBrief(c);
+ if(c.state!=='stopped'&&m.kind==='text'&&!m.private&&!isStop(m.input)){
+  const text=m.input.trim(), key='case:'+c.phone;
+  const getCase=async()=>JSON.parse((await sql(e,'SELECT value FROM control WHERE key=?',key).first())?.value||'null');
+  if(/^(?:(?:what['’]?s happening with|check|show|where is|status of|what is the status of) )?(?:my )?(?:support )?(?:ticket|case|complaint)(?: status)?(?: WZ-[a-f0-9]{8})?[?.! ]*$|^WZ-[a-f0-9]{8}$/i.test(text)&&!/^complaint$/i.test(text)){
+   const ref=text.match(/WZ-[a-f0-9]{8}/i)?.[0].toUpperCase();
+   let t=await getCase();
+   if(ref&&t?.ref!==ref)t=JSON.parse((await sql(e,'SELECT value FROM control WHERE key=?','closed:'+c.phone+':'+ref).first())?.value||'null');
+   if(t)return reply(t.ref+' · '+t.topic+' · '+t.status+'. '+(t.status==='Resolved'?'Reply REOPEN TICKET if this is still unresolved.':(t.priority==='Urgent'?'Please don’t pay again. ':'')+'You can add details here. Leave out codes and PINs.'),'ticket');
+   if(!/^my complaint$/i.test(text))return reply('I couldn’t find that case on this number. Send LENNI for help.','ticket');
+  }
+  if(!/^claim this website /i.test(text)&&(complaint(text)||/^reopen (?:my )?ticket$/i.test(text))){
+   const t=await getCase();
+   c.state='bot';
+   if(t&&(t.status!=='Resolved'||/^reopen/i.test(text))){
+    c.brief.ref=t.ref;c.brief.topic=t.topic;c.state='human';
+    if(/paid|deduct|debit|charg|refund|payment|ecocash|bhadhara|bhadale|khokhile/i.test(text))c.brief.topic='Payment support';
+    return respond(e,c,{...m,input:'lenni'},history);
+   }
+   return respond(e,c,{...m,input:/^reopen/i.test(text)?'lenni':text},history);
+  }
+  if(/^(?:confirm payment|request US\$1 test|pay now|pay with ecocash|renew(?: my)? website|renew)$/i.test(text)){
+   const t=await getCase();
+   if(t?.priority==='Urgent'&&t.status!=='Resolved')return reply(t.ref+' is still open. Please don’t pay again. Ask Lenni to check the previous payment first.','ticket');
+  }
+  if(c.state==='bot'&&/^restore (?:my )?orders[.! ]*$/i.test(text)){
+   const result=await orderAPI(e,c,m,'restore').catch(()=>null);
+   return result?.restored?options('Order access restored for the website you paired.','My websites','Talk to Lenni'):
+    options('Check My websites first. If the order has expired, reconnect the original number in your dashboard, then send Restore orders.','My websites','Recover my website','Talk to Lenni');
+  }
+  if(c.state==='bot'&&/^(?:recover (?:my )?(?:website|account)|i lost access|link my account|restore (?:my )?access)$/i.test(text))
+   return reply('Sign in with the email you verified when claiming the site. Choose your site, open WhatsApp management and send the new linking message. Confirm the number in your dashboard, then send RESTORE ORDERS here. If you no longer have the email, send LENNI. https://www.websites.co.zw/dashboard/customer#merchant','recovery');
+ }
  if(c.state==='bot'&&m.kind==='text'){
   try{
    const raw=m.input.trim();
@@ -829,7 +861,7 @@ async function checkoutChat(e,c,m){
  const call=(op,fields)=>orderAPI(e,c,m,op,{site:n.site,...fields});
  const select=async()=>{
   const {sites}=await call('list');
-  if(!sites?.length)return reply('Send MY SITE to check an existing link, or tell me what business you’d like to create a site for.');
+  if(!sites?.length)return reply('No current orders on this number. Send MY SITE to check your link or RECOVER MY WEBSITE to reconnect with your verified email.');
   return options('Which site would you like to open?\n'+sites.map((s,i)=>(i+1)+'. '+s.title).join('\n'),...sites.map((s,i)=>[(i+1)+'. '+s.title,'open order '+s.site]));
  };
  const status=async(manage=false)=>{
@@ -840,7 +872,7 @@ async function checkoutChat(e,c,m){
    n.step='paid';n.renew=false;delete n.payer;delete n.nonce;await native(e,c,n);
    await createMode(e,c,'manage');
    return options(r.title+' · '+r.currency+' '+r.amount+' paid. Your site is live.\n'+r.url+'\n'+r.domain+
-    (r.linked?'\nYou can manage products, text and photos here.':'\nChoose Manage website to select this site. If another number is linked, contact Lenni.'),'Manage website','Get my receipt','My websites','Renew website','Talk to Lenni');
+    (r.linked?'\nTry “Show my products”, “Show my text” or “Show my photos”. Review each change before approving.':'\nChoose Manage website to select this site. If another number is linked, contact Lenni.'),'Manage website','Get my receipt','My websites','Renew website','Talk to Lenni');
   }
   if(r.status==='pending')return options('Payment is still pending. Please don’t pay again. Only approve the request in EcoCash.','Check payment status','Talk to Lenni');
   if(!['failed','cancelled','draft'].includes(r.status))return safePayment();
@@ -866,7 +898,9 @@ async function checkoutChat(e,c,m){
    if(c.brief.outreach){delete c.brief.outreach;delete n.secret;}
    await remember(e,'route:'+r.stamp,{phone:c.phone,site:n.site,expires:clock()+2592000});
    await save('verified');
-   return quote();
+   const quoted=await quote();
+   if(quoted.options&&typeof quoted.output==='string')quoted.output='Your draft is saved under your verified email. If you stop here, send Resume checkout.\n\n'+quoted.output;
+   return quoted;
   }
   return reply('I wasn’t expecting that information. Send menu to continue. Never send your PIN.');
  }
