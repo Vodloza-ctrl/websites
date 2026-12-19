@@ -222,6 +222,16 @@ ul{list-style:none}
 .si-prog.highlighted{border:2px solid var(--gold,#c99a2e);box-shadow:0 0 0 4px rgba(201,154,46,.12);background:rgba(201,154,46,.04)}
 .si-prog.highlighted .si-prog__name{color:var(--gold,#c99a2e)}
 .si-programmes:has(.highlighted) .si-prog:not(.highlighted){opacity:.88}
+
+/* A single school leader gets a full profile. Keep four campus photos together. */
+#siTeam .si-member:only-child{grid-column:1/-1;max-width:820px;margin:0 auto}
+#siTeam .si-member:only-child .si-member__name{font-size:1.4rem}
+#siTeam .si-member:only-child .si-member__bio{font-size:1rem;line-height:1.75}
+@media(min-width:720px){
+  #siTeam .si-member:only-child:has(img){display:grid;grid-template-columns:180px 1fr;gap:4px 30px;text-align:left}
+  #siTeam .si-member:only-child .si-member__photo:has(img){grid-row:1/4;max-width:180px;align-self:center;border-radius:var(--radius);margin:0;aspect-ratio:4/5}
+  #siGallery:has(>.si-gallery__item:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+}
 </style>
 </head>
 <body>
