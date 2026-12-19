@@ -994,12 +994,19 @@ async function generateContent(request, env, origin, id) {
   ).bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (row.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
+  const brief = await readJson(request);
+  if(brief?.fashionCopy){
+    if(!['boutique-fashion','fashion-retail'].includes(row.template_id)||!['product','collection'].includes(brief.fashionCopy)
+      ||!copySafe(brief.name,150)||(brief.facts!==''&&!copySafe(brief.facts,900)))return jsonResp({error:'Use a name and short plain-text facts without links.'},400,origin);
+    const draft=await suggestCopy(env,{id,site_name:brief.name,template_id:row.template_id},brief.fashionCopy+' description',440,
+      brief.name+' '+brief.facts,'Write two short sentences with a reason to buy and a gentle invitation. Only use supplied facts. Never infer materials, fit, heritage, stock, discounts, prices or shipping.');
+    return jsonResp(draft||{error:'Please add more details and try again.'},draft?.text?200:draft?.error?429:422,origin);
+  }
   if ((!env.AI_WORKER && !env.AI_WORKER_URL) || !env.AI_SERVICE_SECRET)
     return jsonResp({ error: "ai_not_configured" }, 503, origin);
   const genUsed = Number(row.ai_gen_used) || 0;
   if (genUsed >= GEN_CAP_STARTER)
     return jsonResp({ error: "gen_cap_reached", cap: GEN_CAP_STARTER, used: genUsed }, 429, origin);
-  const brief = await readJson(request);
   let aiResult;
   try {
     const aiPayload = {
@@ -3547,6 +3554,24 @@ async function siteCopy(request,env,origin,wa){
   const live=['published','grace'].includes(site.status);
   const title=site.site_name.slice(0,80);
   const command=wa?.command?.trim()||'';
+  const fashion=wa&&['boutique-fashion','fashion-retail'].includes(site.template_id);
+  const special=new Map();
+  if(fashion){
+    const f=raw.theme?.fashion||{};
+    const register=(key,label,old,apply)=>{fields.push([key,[label,180]]);special.set(key,{old,apply})};
+    for(const [key,label] of [['caption','Founder caption'],['quote','Founder quote'],['style','Store style']]){
+      register(key,label,f[key]||'',v=>{((raw.theme??={}).fashion??={})[key]=v});
+    }
+    if(c.video?.url||typeof c.video==='string'||c.video_url){
+      register('film','Campaign visibility',f.film===false?'hidden':'visible',v=>{((raw.theme??={}).fashion??={}).film=v==='visible'});
+      register('filmTitle','Film title',c.video?.title||'',v=>{c.video={...(typeof c.video==='object'?c.video:{}),url:c.video?.url||c.video_url||c.video,title:v}});
+    }
+    if(Array.isArray(c.services))c.services.forEach((x,i)=>{
+      const name=x?.name||x?.title;
+      if(copySafe(name,80))register('group'+i,'Collection '+name,x.body||x.description||'',v=>{x.body=x.description=v});
+    });
+    if(command==='FASHION EDITOR'||/^MY TEXT$/i.test(command))return result({message:'What would you like to change on '+title+'? Try “Change my founder caption to Lead designer”, “Hide my campaign film” or “Set collection Winter to Warm layers for cool days”. I’ll show you first. For photos, videos, music and product links, sign in and open Images & Lookbook or Collections.\n'+editor});
+  }
   const save=/^SAVE TEXT ([a-f0-9]{10})$/i.exec(command);
   if(wa&&/^CANCEL TEXT(?: [a-f0-9]{10})?$/i.test(command)){
     if(command.length>11&&command.slice(-10).toLowerCase()!==site.code)return stale();
@@ -3569,6 +3594,18 @@ async function siteCopy(request,env,origin,wa){
       if(pending.version!==version)return stale();
       action='save';key=pending.key;value=pending.value;
     }else{
+      const change=fashion&&/^Set (.+?) to (.+)$/is.exec(command);
+      const target=change&&fields.find(([k,[label]])=>special.has(k)&&label.toLowerCase()===change[1].toLowerCase());
+      if(target){
+        key=target[0];action='preview';value=change[2];
+        if(key==='style'){
+          const styles=site.template_id==='fashion-retail'?['Modern Retail','Luxury Boutique','Bold Streetwear']:['Minimal','Heritage','Urban'];
+          value=styles.find(s=>s.toLowerCase()===value.toLowerCase());
+          if(!value)return fail('Choose '+styles.join(', ')+'.');
+        }
+        if(key==='film'&&!['visible','hidden'].includes(value))return fail('Say show or hide my campaign film.');
+        if(['caption','quote'].includes(key)&&!raw.theme?.fashion?.portrait)return fail('Add your founder photo first in Images & Lookbook.\n'+editor);
+      }else{
       const parsed=/^(edit|change|rewrite|improve|shorten|expand|fix(?: (?:the )?(?:grammar|spelling) (?:in|on|of))?|write|make|set)\s+(?:(?:my|the|website|our)\s+)*(about(?: us)?|tagline|headline|introduction|services|motto|welcome|mission|facilities|activities|achievements|admissions|fees|steps|notice|curriculum|levels|intake|status)(?:\s*[:–-]\s*|\s+|$)(.*)$/is.exec(command);
       if(!parsed)return help();
       const match=fields.find(([,v])=>v[0].toLowerCase()===parsed[2].toLowerCase().split(' ')[0]);
@@ -3578,12 +3615,13 @@ async function siteCopy(request,env,origin,wa){
       action=exact?'preview':'suggest';
       value=exact?parsed[3].replace(/^to\s+/i,'').trim():c[key]||'';
       instruction=command;
+      }
     }
   }else if(body.version!==version)return stale();
   const field=fields.find(([k])=>k===key);
   if(!field)return fail('Choose a supported text section.');
   const [label,max]=field[1];
-  const old=typeof c[key]==='string'?c[key]:'';
+  const old=special.get(key)?.old??(typeof c[key]==='string'?c[key]:'');
   if(action==='suggest'){
     if(typeof value!=='string'||value.length>1800||!copySafe(instruction,600))return fail('Use a short request without links or code.');
     if(!value.trim()&&(instruction.length<24||/grammar|spelling|proofread/i.test(instruction)))return fail('Include a few facts about your business so the assistant has something to write about.');
@@ -3612,6 +3650,7 @@ async function siteCopy(request,env,origin,wa){
   }
   if(action!=='save'||(!wa&&body.approved!==true))return fail('Review and approve the text first.');
   if(admission){c.status=admission[1];c.intake=admission[2]}
+  else if(special.has(key))special.get(key).apply(value);
   else c[key]=value;
   c._copyVersion=uid();
   const guard=wa?` AND EXISTS (SELECT 1 FROM merchant_copy g JOIN merchant_links m ON g.link_id=m.link_id AND g.owner_id=m.owner_id

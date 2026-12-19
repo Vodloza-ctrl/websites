@@ -842,6 +842,22 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal(after.content.about,'Handmade dresses.');
   assert.deepEqual(after.content.products,[1]);
   assert.equal(after.theme.color,'green');
+  for(const tpl of ['boutique-fashion','fashion-retail']){
+    const saved=sqlite.prepare("SELECT content,template_id FROM sites WHERE id='site'").get();
+    const fixture=structuredClone(after);
+    fixture.content.video={url:'https://example.test/file.mp4'};
+    fixture.content.services=[{name:'Winter'}];
+    sqlite.prepare("UPDATE sites SET template_id=?,content=? WHERE id='site'").run(tpl,JSON.stringify(fixture));
+    for(const cmd of ['Set campaign visibility to hidden','Set collection Winter to Warm layers']){
+      const prompt=await chatCopy(cmd);
+      const approval=prompt.match(/SAVE TEXT [a-f0-9]+/)?.[0];assert.ok(approval,prompt);
+      assert.match(await chatCopy(approval),/saved/);
+      assert.match(await chatCopy(approval),/changed/);
+    }
+    const updated=JSON.parse(sqlite.prepare("SELECT content FROM sites WHERE id='site'").get().content);
+    assert.equal(updated.theme.fashion.film,false);assert.equal(updated.content.services[0].body,'Warm layers');
+    sqlite.prepare("UPDATE sites SET content=?,template_id=? WHERE id='site'").run(saved.content,saved.template_id);
+  }
   assert.equal((await auth.fetch(request('/api/sites/site',{content:{content:{}}},headers,'PUT'),env)).status,409);
   assert.equal((await auth.fetch(request('/api/sites/site',{content:after},headers,'PUT'),env)).status,200);
 
@@ -1298,7 +1314,17 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    console.log('Private OG metadata, crawler exclusion, screenshot authorisation, edit invalidation and expiry passed');
    for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','school-institution','boutique-fashion']){
      sqlite.prepare('UPDATE sites SET template_id=? WHERE id=?').run(tpl,demo.id);
-     if(tpl==='school-institution'){
+     if(['fashion-retail','boutique-fashion'].includes(tpl)){
+       const sample=structuredClone(raw);
+       sample.theme.sections.push('gallery','shop');
+       sample.content.about='Founder story';sample.content.gallery=['https://example.test/look.jpg'];
+       sample.theme.fashion={portrait:'https://example.test/founder.jpg',caption:'Founder',track:'https://example.test/song.mp3',looks:{'https://example.test/look.jpg':created.product.id}};
+       if(tpl==='fashion-retail')sample.content.services=[];
+       sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(sample),demo.id);
+       const draft=await auth.fetch(request('/api/sites/'+demo.id+'/generate',{fashionCopy:'product',name:'Tee',facts:'cotton'},header),{...staff,COPY_AI:{run:async()=>({response:'Shop the cotton tee.'})}});
+       assert.equal((await draft.json()).text,'Shop the cotton tee.');
+     }
+     else if(tpl==='school-institution'){
        const school=structuredClone(raw);school.theme.sections.push('shop');school.content.shopTitle='Study packs';
        sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(school),demo.id);
      }else sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(raw),demo.id);
@@ -1306,6 +1332,10 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      if(tpl==='school-institution'){
        assert.match(testPage,/href="#shop"[^>]*>Study packs/);
        if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.school.html',testPage);
+     }
+     if(['fashion-retail','boutique-fashion'].includes(tpl)){
+       if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.'+tpl,testPage);
+       for(const needle of ['data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="brand-track"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
      }
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
    }

@@ -1042,6 +1042,7 @@ async function handleLivePreview(request, env) {
     }
 
     html = addOwnerGallery(html,renamed,templateId);
+    if(['boutique-fashion','fashion-retail'].includes(templateId))html=retailSections(html,renamed,templateId,false,true);
     html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,renamed,false);
     return new Response(html, {
@@ -1497,6 +1498,149 @@ ${itemsHtml}
 // sort to the end in their template-default relative order instead of
 // vanishing. Every template gets the SAME helper rather than reimplementing
 // this per template.
+
+function fashionGroups(c,products){
+  const groups=new Map(), tags=c.theme?.productCollections||{};
+  for(const s of c.services||[]){
+    const name=String(s?.name||s?.title||'').trim();
+    if(name)groups.set(name.toLowerCase(),{...s,name});
+  }
+  for(const p of products){
+    const name=String(tags[p.id]||'').trim().slice(0,80);
+    if(!name)continue;
+    const key=name.toLowerCase(), group=groups.get(key)||{name};
+    tags[p.id]=group.name;
+    group.linked=true;
+    group.photo||=group.image_url||p.image_url||p.image||p.images?.[0]?.url||p.images?.[0];
+    groups.set(key,group);
+  }
+  return [...groups.values()];
+}
+
+// Runs after the shared commerce module. Keep cart, variants and payments in the SDK.
+function mountFashion(looks){
+  const one=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s));
+  const film=one('#brand-film'),audio=one('#brand-track');
+  film?.querySelector('video')?.addEventListener('play',()=>audio?.pause());
+  audio?.addEventListener('play',()=>film?.querySelector('video')?.pause());
+  window.addEventListener('blur',()=>{if(document.activeElement===film?.querySelector('iframe'))audio?.pause()});
+  const menu=one('#nav-ham'),close=one('#mob-close');
+  for(const el of [menu,close])if(el&&el.tagName!=='BUTTON'){
+    el.tabIndex=0;el.role='button';el.setAttribute('aria-label',el===menu?'Open menu':'Close menu');
+    el.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();el.click()}};
+  }
+  if(menu?.tagName!=='BUTTON'&&menu){
+    menu.setAttribute('aria-controls','nav-mob');
+    const mob=one('#nav-mob');
+    const update=()=>menu.setAttribute('aria-expanded',String(mob.classList.contains('open')));
+    update();new MutationObserver(update).observe(mob,{attributes:true,attributeFilter:['class']});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mob.classList.contains('open')){close.click();menu.focus()}});
+  }
+  const cards=all('#wcz-products .wcz-prod-card');
+  const cats=one('#wcz-filter-cats,#wcz-cat-filters');
+  if(!cards.length)return;
+  for(const img of all('#gallery img')){
+    const card=cards.find(el=>el.dataset.id&&el.dataset.id===looks[img.getAttribute('src')]);
+    if(!card)continue;
+    const buy=document.createElement('button');buy.className='look-buy';buy.type='button';
+    buy.textContent='Shop · '+card.querySelector('.wcz-prod-name').textContent;
+    buy.onclick=e=>{e.stopPropagation();window.wczOpenProduct(card)};
+    if(img.closest('.g-item'))img.after(buy);
+    else{const wrap=document.createElement('div');wrap.style.position='relative';img.replaceWith(wrap);wrap.append(img,buy)}
+  }
+  if(!cats)return;
+  const data=cards.map(card=>{
+    let q={};try{q=JSON.parse(card.dataset.qv)}catch{}
+    return {card,q,rows:q.variant_matrix||[]};
+  });
+  const form=document.createElement('div');form.className='fashion-find';
+  form.innerHTML='<input type="search" aria-label="Search products" placeholder="Search pieces"><select aria-label="Size"><option value="">All sizes</option></select><select aria-label="Colour"><option value="">All colours</option></select><select aria-label="Price"><option value="">All prices</option><option value="25">Up to $25</option><option value="50">Up to $50</option><option value="100">Up to $100</option></select><label><input type="checkbox"> In stock</label><label><input type="checkbox"> Sale</label><output aria-live="polite"></output>';
+  const [search,size,color,price,stock,sale]=form.querySelectorAll('input,select');
+  const option=(r,re)=>Object.entries(r.option_values||{}).find(([k])=>re.test(k))?.[1];
+  for(const [select,re] of [[size,/size/i],[color,/colou?r/i]]){
+    for(const v of new Set(data.flatMap(d=>d.rows.map(r=>option(r,re))).filter(Boolean)))select.add(new Option(v,v));
+    select.hidden=select.length===1;
+  }
+  const discounted=q=>Number(q.price_was)>Number(q.price);
+  sale.parentElement.hidden=!data.some(d=>discounted(d.q));
+  const filter=()=>{
+    const cat=cats.querySelector('.active')?.dataset.cat||'all';
+    let count=0;
+    for(const {card,q,rows} of data){
+      const show=(cat==='all'||card.dataset.cat===cat)&&[q.name,q.category,q.description].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
+       &&(!sale.checked||discounted(q))&&(!stock.checked||!['out','sold','sold_out'].includes(q.stock))
+       &&(rows.length?rows:[{}]).some(r=>(!size.value||option(r,/size/i)===size.value)&&(!color.value||option(r,/colou?r/i)===color.value)&&(!price.value||Number(r.price??q.price)<=Number(price.value))&&(!stock.checked||r.stock==null||Number(r.stock)>0));
+      card.style.display=show?'':'none';if(show)count++;
+    }
+    form.querySelector('output').textContent=count?'':'No matches. Try another filter.';
+    if(one('#wcz-filter-count'))one('#wcz-filter-count').textContent=count+' item'+(count===1?'':'s');
+  };
+  one('#wcz-products').before(form);
+  form.oninput=filter;cats.addEventListener('click',()=>queueMicrotask(filter));
+  all('[data-shop-collection]').forEach(a=>a.onclick=()=>{
+    search.value=size.value=color.value=price.value='';stock.checked=sale.checked=false;
+    Array.from(cats.children).find(b=>b.dataset.cat===a.dataset.shopCollection)?.click();
+  });
+}
+
+function fashionLayout(html,c,tpl,safe){
+  const f=c.theme?.fashion||{}, retail=tpl==='fashion-retail';
+  const presets=new Map([
+    ['Heritage','--gold:#d9b77d;--ink:#161510;--ink2:#25251c;--gold2:#aa794a'],
+    ['Minimal','--gold:#bdbdbd;--ink:#161616;--ink2:#222;--serif:system-ui,sans-serif'],
+    ['Urban','--gold:#ffa44b;--ink:#101012;--ink2:#212127;--serif:Impact,system-ui,sans-serif'],
+    ['Modern Retail','--sand:#346859;--off:#f2f7f6;--r:14px;--serif:system-ui,sans-serif'],
+    ['Luxury Boutique','--sand:#906239;--text:#37291e;--off:#f9f1e6;--serif:Georgia,serif'],
+    ['Bold Streetwear','--sand:#bb4013;--off:#f4f4f4;--text:#101010;--serif:Impact,system-ui,sans-serif']
+  ]);
+  const style=`<style>:root{${presets.get(f.style)||''}}
+  .fashion-find{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0 22px;font:14px system-ui}
+  .fashion-find input[type=search],.fashion-find select{min-height:44px;flex:1;min-width:min(135px,100%);max-width:100%;background:transparent;color:inherit;border:1px solid #8888;border-radius:6px;padding:8px}
+  .fashion-find option{background:white;color:#111}.fashion-find label{padding:10px 3px}
+  .fashion-block{width:min(1120px,90%);margin:32px auto;order:7;scroll-margin-top:100px;overflow-wrap:anywhere}
+  .fashion-block video,.fashion-block iframe{display:block;width:100%;max-height:78vh;aspect-ratio:16/9;background:#111;border:0;border-radius:12px;margin:14px 0;object-fit:contain}
+  .fashion-block audio{width:100%;margin:10px 0}.fashion-block h2{font:clamp(26px,4vw,50px) var(--serif);margin-bottom:12px}
+  .fashion-covers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:18px}
+  .fashion-covers img{width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:var(--r)}.fashion-covers a{color:inherit}
+  .look-buy{position:absolute;bottom:10px;left:5%;max-width:90%;padding:12px 16px;background:#111e;color:white;border:1px solid #fff8;border-radius:24px;cursor:pointer;z-index:5}
+  .founder{margin:0;align-self:center}.founder img{width:100%;max-height:78vh;object-fit:contain}.founder figcaption{padding:12px 0}.founder blockquote{font:italic 1.3rem var(--serif)}
+  #wcz-products .wcz-prod-card{min-width:0;overflow-wrap:anywhere}#nav-mob{overflow-y:auto}
+  @media(max-width:700px){footer .footer-links{flex-wrap:wrap}footer .wrap,footer .footer-inner{min-width:0;max-width:100%}#nav{padding-inline:12px;gap:6px}#nav .nav-logo{min-width:0;max-width:46%;font-size:16px;overflow-wrap:anywhere}#nav .nav-cta{padding:10px;font-size:11px}
+  #nav-ham,#mob-close{min-width:40px;min-height:44px;justify-content:center}#wcz-products button,.fr-cat{min-height:42px}
+  #wcz-order-panel,#wcz-qv-drawer{max-width:100vw}#wcz-order-fab{bottom:calc(14px + env(safe-area-inset-bottom))}
+  #gallery .gallery-grid,#gallery>div[style*="display:grid"]{display:flex!important;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}
+  #gallery .gallery-grid>.g-item,#gallery>div[style*="display:grid"]>*{flex:0 0 84%;height:auto;aspect-ratio:4/5;scroll-snap-align:start}
+  #gallery .g-item img{height:100%;object-fit:cover}#fr-filter{flex-wrap:wrap}.fr-cats{max-width:100%;overflow-x:auto}.fr-cat{flex-shrink:0}}
+  @media(max-width:380px){#wcz-products .wcz-prod-grid{grid-template-columns:minmax(0,1fr)!important}}
+  </style>`;
+  const photo=safe(f.portrait);
+  if(photo)html=html.replace(/<div class="(?:fr-)?about-img reveal">\s*(?:<img[^>]*>\s*)?(?:<div class="about-img-tag">[^<]*<\/div>\s*)?<\/div>/,()=>{
+    return `<figure class="founder"><img loading="lazy" src="${photo}" alt="${esc(f.caption||'Founder')}"><figcaption>${esc(f.caption||'')}</figcaption>${f.quote?`<blockquote>${esc(f.quote)}</blockquote>`:''}</figure>`;
+  });
+  let sections='';
+  if(retail&&c.retailGroups?.length){
+    sections+=`<section class="fashion-block" id="collections" style="order:1"><h2>Collections</h2><div class="fashion-covers">${c.retailGroups.map(s=>{
+      const name=esc(s.name),image=safe(s.photo);
+      return `<article>${image?`<img src="${image}" alt="" loading="lazy">`:''}<h3>${s.linked?`<a href="#fr-shop" data-shop-collection="${name}">${name} →</a>`:name}</h3><p>${esc(s.body||s.description||'')}</p></article>`;
+    }).join('')}</div></section>`;
+  }
+  const v=c.video||{},info=hospVideoInfo(c.video_url),src=safe(info.embedUrl);
+  if(f.film!==false&&src){
+    const player=info.type==='file'?`<video controls playsinline preload="none" poster="${safe(v.thumbnail)||safe(c.images?.hero)}" src="${src}"></video>`:
+      /^https:\/\/(www\.youtube\.com\/embed\/|player\.vimeo\.com\/video\/)[\w-]+$/.test(src)?`<iframe loading="lazy" src="${src}" title="Campaign film" allowfullscreen></iframe>`:'';
+    if(player)sections+=`<section class="fashion-block" id="brand-film"><h2>${esc(v.title||'Campaign film')} ${esc(v.runtime||'')}</h2>${player}<p>${esc(v.subtitle||v.body||'')}</p></section>`;
+  }
+  if(safe(f.track))sections+=`<section class="fashion-block"><h2>${esc(f.trackName||'Brand soundtrack')}</h2><audio id="brand-track" controls preload="none" src="${safe(f.track)}"></audio></section>`;
+  const links=[['brand-film','Watch film'],['collections','Collections']].filter(([id])=>sections.includes('id="'+id+'"')&&!html.includes('href="#'+id+'"')).map(([id,name])=>`<a href="#${id}">${name}</a>`).join('');
+  html=html.replace('<div class="nav-links">',m=>m+links);
+  if(retail)html=html.replace('<div id="nav-mob">',m=>m+links);
+  else html=html.replace('<div class="menu-space">',m=>links.replaceAll('<a ','<a class="mob-link" ')+m);
+  const looks=JSON.stringify(f.looks||{}).replace(/</g,'\\u003c');
+  return html.replace('</head>',()=>style+'</head>').replace(/<footer\b|<\/body>/i,m=>sections+m)
+    .replace('</body>',()=>`<script>(${mountFashion.toString()})(${looks})</script></body>`);
+}
+
+
 function retailSections(html,c,tpl,simulation,preview){
   if(simulation)html=html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient');
   if(!['boutique-fashion','fashion-retail','bold-retail','grocery-fmcg','hardware-store'].includes(tpl))return html;
@@ -1517,7 +1661,8 @@ function retailSections(html,c,tpl,simulation,preview){
     if(!html.includes('id="drops"'))html=html.replace(/<a href="#drops">Drops<\/a>/g,'').replace(/href="#drops"/g,'href="#contact"').replace('Shop the drops','Get in touch');
     if(!html.includes('id="collections"'))html=html.replace(/<a href="#collections">Collections<\/a>/g,'');
   }
-  if(!html.includes('<video')&&c.video_url&&(tpl!=='bold-retail'||!c.theme?.sections||c.theme.sections.includes('video'))){
+  if(['boutique-fashion','fashion-retail'].includes(tpl))html=fashionLayout(html,c,tpl,safe);
+  else if(!html.includes('<video')&&c.video_url&&(tpl!=='bold-retail'||!c.theme?.sections||c.theme.sections.includes('video'))){
     const v=hospVideoInfo(c.video_url),src=safe(v.embedUrl);
     if(src&&v.type==='file')add('Campaign film',`<video controls playsinline preload="metadata" poster="${safe(c.video?.thumbnail)}" src="${src}"></video>`);
     else if(/^https:\/\/(www\.youtube\.com\/embed\/|player\.vimeo\.com\/video\/)[\w-]+$/.test(src))
@@ -4363,8 +4508,8 @@ async function buildTemplateExtras(c, site, config, env) {
       extras.wa_href_order = '#';
     }
 
-    const bServices = Array.isArray(c.services) ? c.services : [];
     const bProducts = await getStoreProducts(env, site.id, c.products);
+    const bServices = fashionGroups(c,bProducts);
     const bTestimonials = Array.isArray(c.testimonials) ? c.testimonials : [];
     extras.has_services = bServices.length ? 'true' : '';
     extras.has_products = bProducts.length ? 'true' : '';
@@ -4492,6 +4637,8 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.gallery_0_url = typeof frGal0 === 'string' ? frGal0 : (frGal0?.url || frGal0?.src || '');
 
     const frProducts = await getStoreProducts(env, site.id, c.products);
+    const retailGroups=fashionGroups(c,frProducts);
+    if(c.theme?.fashion?.collections!==false)c.retailGroups=retailGroups;
     const shopCtx = { waNum, bizName: c.business_name || c.name || '', addonActive: whatsappStoreActive, storePaymentsEnabled, siteId: site.id, checkoutApiBase };
     const commerce = env && env.COMMERCE_SDK ?
       await callCommerceSDK(env, frProducts, templateId, c.theme || {}, shopCtx) :
