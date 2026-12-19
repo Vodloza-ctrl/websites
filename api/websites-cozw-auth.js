@@ -3052,7 +3052,7 @@ async function collectBilling(env){
   const domains=await select(`SELECT ${source},j.* FROM domain_jobs j JOIN sites s ON s.id=j.site_id ${real}
     JOIN domain_wishes w ON w.id=j.wish_id AND w.owner_id=s.owner_id AND w.status!='closed_test'
     JOIN payments p ON p.reference=j.payment_ref AND p.site_id=s.id AND p.status='paid'
-    WHERE j.updated>=?1 AND p.confirmed_at>=?1`,"'domain:'||j.wish_id||':'||j.state");
+    WHERE j.updated>=?1 AND p.confirmed_at IS NOT NULL`,"'domain:'||j.wish_id||':'||j.state");
   const trials=await select(`SELECT ${source},s.published_at FROM sites s ${real}
     WHERE s.published_at>=?1 AND s.plan='trial' AND s.status='published'`,"'trial:'||s.id");
   const inserts=[];
@@ -3084,12 +3084,18 @@ async function collectBilling(env){
   if(inserts.length)await db.batch(inserts);
 }
 async function deliverBilling(env,row){
-  const {title,detail,created,invoice,wish,state}=JSON.parse(row.snapshot);
+  const {title,detail,created,invoice,wish,state,renewal}=JSON.parse(row.snapshot);
   const owner=await env.DB.prepare(`SELECT o.email,
     (o.phone LIKE 'email-only:%' OR EXISTS(SELECT 1 FROM google_identities g WHERE g.owner_id=o.id)
       OR EXISTS(SELECT 1 FROM otp_codes c WHERE c.phone='email:'||lower(trim(o.email)) AND c.channel='email' AND c.attempts>0 AND c.consumed_at IS NOT NULL)) verified,
-    s.plan,s.status FROM owners o JOIN sites s ON s.owner_id=o.id WHERE o.id=?1 AND s.id=?2 AND o.is_demo=0`).bind(row.owner_id,row.site_id).first();
-  if(!owner||(!invoice&&!wish&&(owner.plan!=='trial'||owner.status!=='published')))return {status:'obsolete'};
+    s.plan,s.status,s.expires_at,s.renewal_reminder_stage FROM owners o JOIN sites s ON s.owner_id=o.id WHERE o.id=?1 AND s.id=?2 AND o.is_demo=0`).bind(row.owner_id,row.site_id).first();
+  if(renewal?.addon){
+    const current=renewal.store?await env.DB.prepare("SELECT status,current_period_end expiry FROM store_payments_subscriptions WHERE site_id=?1 AND billing_exempt=0").bind(row.site_id).first():
+      await env.DB.prepare("SELECT status,expires_at expiry FROM addons WHERE site_id=?1 AND id=?2").bind(row.site_id,renewal.addon).first();
+    if(!current||current.status!==renewal.status||current.expiry!==renewal.expiry)return {status:'obsolete'};
+  }else if(renewal&&(!owner||owner.plan!==renewal.plan||owner.status!==renewal.status||owner.expires_at!==renewal.expiry||
+    (renewal.stage&&(owner.renewal_reminder_stage!==renewal.stage||owner.expires_at<=nowSec()))))return {status:'obsolete'};
+  if(!owner||(!renewal&&!invoice&&!wish&&(owner.plan!=='trial'||owner.status!=='published')))return {status:'obsolete'};
   if(wish&&!await env.DB.prepare("SELECT 1 FROM domain_jobs WHERE wish_id=?1 AND state=?2 AND site_id=?3").bind(wish,state,row.site_id).first())return {status:'obsolete'};
   if(invoice&&!await env.DB.prepare("SELECT 1 FROM payments WHERE id=?1 AND site_id=?2 AND status='paid'").bind(invoice.id,row.site_id).first())return {status:'obsolete'};
   if(row.channel==='wa'){
@@ -3103,7 +3109,7 @@ async function deliverBilling(env,row){
   }
   if(!owner.verified||!owner.email)return {status:'unverified'};
   const message={from:env.RESEND_FROM||'noreply@mail.websites.co.zw',to:[owner.email],
-    subject:invoice?'Websites Zimbabwe | Payment receipt':wish?'Websites Zimbabwe | Domain update':'Websites Zimbabwe | Website activated',
+    subject:renewal?'Websites Zimbabwe | Website renewal':invoice?'Websites Zimbabwe | Payment receipt':wish?'Websites Zimbabwe | Domain update':'Websites Zimbabwe | Website activated',
     text:title+'\n\n'+detail+'\n\nView your website and billing history:\nhttps://www.websites.co.zw/dashboard/customer.html\n\nNeed help? https://wa.me/263791121374?text=Payment%20issue\nPlease keep passwords and payment codes private.'};
   if(invoice)message.attachments=[{filename:'paid-invoice.pdf',content:btoa(invoicePDF(invoice))}];
   if(!env.RESEND_API_KEY)return {status:'review'};
@@ -3877,6 +3883,16 @@ async function nativeCheckout(env,data,sender){
    if(!result.meta.changes)return fail('check');
    return {site:id,stamp};
   }finally{await q('DELETE FROM sessions WHERE token=?1',login.token).run()}
+ }
+ // Restore only the original order for a freshly paired, active owner/site/number.
+ if(op==='restore'){
+  const row=await q(`UPDATE wa_orders SET expires=(SELECT expires FROM merchant_links m WHERE m.owner_id=wa_orders.owner_id),
+    intent=NULL,deadline=NULL WHERE sender=?1 AND revoked IS NULL AND expires<=unixepoch()
+    AND EXISTS(SELECT 1 FROM merchant_links m JOIN sites s ON s.id=m.site_id AND s.owner_id=m.owner_id JOIN owners o ON o.id=m.owner_id
+     WHERE m.phone_hash=?1 AND m.owner_id=wa_orders.owner_id AND m.site_id=wa_orders.site_id AND m.activated IS NOT NULL
+     AND m.verified IS NOT NULL AND m.expires>unixepoch() AND o.is_demo=0 AND m.activated>=wa_orders.expires)
+    RETURNING site_id`,sender).first();
+  return {restored:!!row};
  }
  if(op==='list'){
   const rows=await q(`SELECT w.site_id site,s.site_name title,s.status FROM wa_orders w JOIN sites s ON s.id=w.site_id AND s.owner_id=w.owner_id

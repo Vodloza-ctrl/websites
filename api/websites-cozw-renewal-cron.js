@@ -374,7 +374,7 @@ async function runRenewalSweep(env, opts = {}) {
     const spsGraceWindow = spsGraceDays * 86400;
 
     const spsExpiring = await env.DB.prepare(
-      `SELECT sps.site_id, s.site_name, o.phone AS owner_phone
+      `SELECT sps.site_id,sps.current_period_end,s.owner_id, s.site_name, o.phone AS owner_phone
        FROM store_payments_subscriptions sps
        JOIN sites s ON s.id = sps.site_id
        JOIN owners o ON o.id = s.owner_id
@@ -391,14 +391,14 @@ async function runRenewalSweep(env, opts = {}) {
     summary.storePaymentsExpiredToGrace = spsExpiring.length;
     for (const sub of spsExpiring) {
       summary.notified += await notifyAddonWhatsApp(env,
-        { site_id: sub.site_id, site_name: sub.site_name, owner_phone: sub.owner_phone, addon_type: 'store_payments' },
+        { ...sub, addon_type: 'store_payments' },
         "addon_grace_started", { graceDays: spsGraceDays }, dryRun);
       if (!dryRun) { await purgeSiteCacheById(env, sub.site_id); summary.cachePurged++; }
     }
 
     const spsCutoff = now - spsGraceWindow;
     const spsGracing = await env.DB.prepare(
-      `SELECT sps.site_id, s.site_name, o.phone AS owner_phone
+      `SELECT sps.site_id,sps.current_period_end,s.owner_id, s.site_name, o.phone AS owner_phone
        FROM store_payments_subscriptions sps
        JOIN sites s ON s.id = sps.site_id
        JOIN owners o ON o.id = s.owner_id
@@ -415,7 +415,7 @@ async function runRenewalSweep(env, opts = {}) {
     summary.storePaymentsGraceToCancelled = spsGracing.length;
     for (const sub of spsGracing) {
       summary.notified += await notifyAddonWhatsApp(env,
-        { site_id: sub.site_id, site_name: sub.site_name, owner_phone: sub.owner_phone, addon_type: 'store_payments' },
+        { ...sub, addon_type: 'store_payments' },
         "addon_suspended", {}, dryRun);
       if (!dryRun) { await purgeSiteCacheById(env, sub.site_id); summary.cachePurged++; }
     }
@@ -528,13 +528,7 @@ async function sendRenewalReminders(env, now, dryRun) {
       if (alreadySent) continue;
 
       if (!dryRun) {
-        try {
-          await env.DB.prepare(
-            "UPDATE sites SET renewal_reminder_stage=?2, updated_at=unixepoch() WHERE id=?1"
-          ).bind(site.id, dueStage).run();
-        } catch { /* column not migrated — skip */ }
-
-        sent += await notifyWhatsApp(env, site, "renewal_reminder", { daysLeft, dueStage }, false);
+        sent += await notifyWhatsApp(env, site, "renewal_reminder", {daysLeft,dueStage},false);
       } else {
         sent++;
       }
@@ -634,77 +628,44 @@ function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
-async function notifyWhatsApp(env, site, event, extra, dryRun) {
-  try {
-    if (dryRun || !env.MANYCHAT_API_TOKEN) return 0;
-
-    const owner = await env.DB.prepare(
-      "SELECT phone FROM owners WHERE id=?1"
-    ).bind(site.owner_id).first().catch(() => null);
-    if (!owner?.phone) return 0;
-
-    const phone = normalizePhone(owner.phone);
-    if (!phone) return 0;
-
-    const text = buildMessage(event, site, extra);
-    if (!text) return 0;
-
-    return await sendWhatsAppText(env, phone, text);
-  } catch (err) {
-    console.error("notifyWhatsApp failed (non-fatal):", event, err?.message);
-    return 0;
-  }
+// Persist both channels before advancing the sweep. Delivery and retries belong to CustomerUpdates.
+export async function notifyWhatsApp(env,site,event,extra,dryRun){
+ if(dryRun||site.plan==='trial'||!site.expires_at)return 0;
+ const db=env.DB,created=Math.floor(Date.now()/1000);
+ const status=event==='grace_started'?'grace':event==='suspended'?'suspended':'published';
+ const expiry=site.expires_at,stage=extra.dueStage||0;
+ const key=['renew',site.id,site.owner_id,expiry,event,stage].join(':');
+ const date=new Date((expiry+7200)*1000).toISOString().slice(0,10);
+ const annual=site.plan==='pro'?'US$50':site.plan==='starter'?'US$30':'the amount in your dashboard';
+ const detail=status==='published'?'Your website is due for renewal on '+date+' (Zimbabwe time). Renew for '+annual+' in your dashboard.':
+   status==='grace'?'Your plan expired on '+date+'. Renew in your dashboard before the grace period ends.':'Your website is suspended. Sign in to review renewal options.';
+ const snapshot=JSON.stringify({title:String(site.site_name||'Your website').slice(0,100),detail,created,renewal:{expiry,status,stage,plan:site.plan}});
+ const ops=['wa','email'].map(channel=>db.prepare(`INSERT OR IGNORE INTO billing_events(event,channel,owner_id,site_id,created,snapshot,status)
+ SELECT ?1,?2,s.owner_id,s.id,?3,?4,'queued' FROM sites s JOIN owners o ON o.id=s.owner_id
+ WHERE s.id=?5 AND s.owner_id=?6 AND s.status=?7 AND s.expires_at=?8 AND o.is_demo=0 AND s.plan=?9`)
+ .bind(key,channel,created,snapshot,site.id,site.owner_id,status,expiry,site.plan));
+ if(stage)ops.push(db.prepare(`UPDATE sites SET renewal_reminder_stage=?1 WHERE id=?2 AND owner_id=?3 AND expires_at=?4
+ AND (renewal_reminder_stage IS NULL OR renewal_reminder_stage>?1) AND (SELECT count(*) FROM billing_events WHERE event=?5)=2`)
+ .bind(stage,site.id,site.owner_id,expiry,key));
+ const result=await db.batch(ops);
+ return result[0].meta.changes?1:0;
 }
 
-// ─── WHATSAPP NOTIFICATION (addons) ─────────────────────────────────────────────
-// addon rows don't carry owner_id/phone directly -- queryAddons() below joins
-// sites+owners so this has everything notifyWhatsApp() has, plus addon_type/tier.
-
-async function notifyAddonWhatsApp(env, addon, event, extra, dryRun) {
-  try {
-    if (dryRun || !env.MANYCHAT_API_TOKEN) return 0;
-    const phone = normalizePhone(addon.owner_phone);
-    if (!phone) return 0;
-
-    const text = buildAddonMessage(event, addon, extra);
-    if (!text) return 0;
-
-    return await sendWhatsAppText(env, phone, text);
-  } catch (err) {
-    console.error("notifyAddonWhatsApp failed (non-fatal):", event, err?.message);
-    return 0;
-  }
+async function notifyAddonWhatsApp(env,addon,event,extra,dryRun){
+ if(dryRun)return 0;
+ const store=!addon.id,expiry=store?addon.current_period_end:addon.expires_at;
+ const status=event==='addon_suspended'?(store?'cancelled':'suspended'):(store?'past_due':'grace');
+ const name=store?'Store Payments':String(addon.addon_type).replace(/[_:]/g,' ');
+ const renewal={addon:addon.id||'store_payments',store,status,expiry};
+ const key=JSON.stringify(['addon',addon.site_id,addon.owner_id,renewal]);
+ const created=nowSec();
+ const snapshot=JSON.stringify({title:String(addon.site_name||'Your website').slice(0,100),created,renewal,
+  detail:name+' '+(event==='addon_suspended'?'is no longer active.':'is past due.')+' Check renewal options in your dashboard.'});
+ const ops=['email','wa'].map(channel=>env.DB.prepare(`INSERT OR IGNORE INTO billing_events(event,channel,owner_id,site_id,created,snapshot,status)
+ SELECT ?1,?2,s.owner_id,s.id,?3,?4,'queued' FROM sites s JOIN owners o ON o.id=s.owner_id
+ WHERE s.id=?5 AND s.owner_id=?6 AND o.is_demo=0`).bind(key,channel,created,snapshot,addon.site_id,addon.owner_id));
+ return (await env.DB.batch(ops))[0].meta.changes?1:0;
 }
-
-async function sendWhatsAppText(env, phone, text) {
-  const findResp = await fetch(
-    "https://api.manychat.com/fb/subscriber/findBySystemField?phone=" +
-      encodeURIComponent(phone),
-    { headers: { Authorization: "Bearer " + env.MANYCHAT_API_TOKEN } }
-  );
-  const found = await findResp.json().catch(() => ({}));
-  const subId = found?.data?.id;
-  if (!subId) return 0;
-
-  const r = await fetch("https://api.manychat.com/fb/sending/sendContent", {
-    method: "POST",
-    headers: {
-      Authorization:  "Bearer " + env.MANYCHAT_API_TOKEN,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      subscriber_id: subId,
-      data: {
-        version: "v2",
-        content: { messages: [{ type: "text", text }] },
-      },
-    }),
-  });
-
-  return r.ok ? 1 : 0;
-}
-
-// ─── MESSAGE COPY (sites) ───────────────────────────────────────────────────────
 
 function buildMessage(event, site, extra) {
   const name    = site.site_name || "your website";
@@ -783,7 +744,7 @@ async function querySites(env, where, params) {
 // clauses passed in above -- keep that alias if you add more addon queries.
 async function queryAddons(env, where, params) {
   const res = await env.DB.prepare(
-    `SELECT a.id, a.site_id, a.addon_type, a.tier, a.status, a.expires_at, a.price_usd,
+    `SELECT s.owner_id,a.id, a.site_id, a.addon_type, a.tier, a.status, a.expires_at, a.price_usd,
             s.site_name, o.phone AS owner_phone
      FROM addons a
      JOIN sites s ON s.id = a.site_id

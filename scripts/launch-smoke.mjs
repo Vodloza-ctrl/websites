@@ -661,6 +661,17 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     const history=await (await get('')).json();
     assert.ok(history.payments.every(p=>!['booking_deposit','store_purchase'].includes(p.purpose)));
     assert.equal(history.updates.length,4);
+    const {notifyWhatsApp}=await import('../api/websites-cozw-renewal-cron.js');
+    sqlite.exec("INSERT INTO sites(id,owner_id,site_name,status,plan,expires_at) VALUES('rem7','owner','Reminder','published','starter',unixepoch()+86400)");
+    const rem=sqlite.prepare("SELECT * FROM sites WHERE id='rem7'").get();
+    const queue=()=>notifyWhatsApp(env,rem,'renewal_reminder',{dueStage:1},false);
+    assert.equal(await queue(),1);
+    assert.equal(await queue(),0);
+    await tick();await tick();
+    assert.equal(mail.length,5);assert.equal(wa.length,5);
+    assert.match(wa.at(-1).detail,/US\$30/);
+    sqlite.exec("UPDATE billing_events SET status='queued',due=0 WHERE site_id='rem7'; UPDATE sites SET expires_at=expires_at+86400 WHERE id='rem7'");
+    await tick();assert.equal(mail.length,5);assert.equal(wa.length,5);
     console.log('Owner history, invoice isolation, consent API, email, WhatsApp, trial and domain updates passed');
   }finally{globalThis.fetch=previous;}
 }
@@ -1213,6 +1224,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    assert.equal((await api('quote',{site,payer,renew:true})).amount,amount+5);
    if(tld==='.co.zw'){
     assert.equal(paid.linked,true);
+    sqlite.prepare('UPDATE wa_orders SET expires=unixepoch()-1 WHERE site_id=?').run(site);
+    assert.equal((await api('restore',{phone:payer})).restored,false);
+    assert.equal((await api('restore')).restored,true);
     const edit=await api('',{action:'editing'});
     assert.ok(edit.link&&edit.products&&edit.copy&&edit.images);
    }
@@ -1232,6 +1246,15 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const token=new URL(original.demo_url).searchParams.get('preview_token');
   const digest=createHash('sha256').update(JSON.stringify([row.id,row.owner_id,row.site_name,row.template_id,row.content,token])).digest('hex');
   const ref=(row.id.slice(5)+'-'+digest.slice(0,32)).replace(/[a-f0-9]/g,c=>String.fromCharCode(97+parseInt(c,16)));
+  const claimLink=(key='fixture')=>studio.fetch(request('/api/demos/'+row.id+'/claim-link',{}, {Authorization:'Bearer '+key}),{...env,ADMIN_SECRET:'fixture'});
+  assert.equal((await claimLink('wrong')).status,401);
+  const link=await (await claimLink()).json();
+  assert.equal(link.emailRequired,true);
+  assert.equal(new URL(link.link).searchParams.get('text'),'Claim this website '+ref);
+  assert.ok(!link.link.includes(token));
+  sqlite.prepare("UPDATE sites SET site_name='Edited demo' WHERE id=?").run(row.id);
+  assert.equal((await api('outreach',{ref})).error,'review');
+  sqlite.prepare("UPDATE sites SET site_name=? WHERE id=?").run(row.site_name,row.id);
   assert.equal((await api('outreach',{ref,phone:payer})).error,'review');
   assert.equal((await api('outreach',{ref})).id,original.id);
   const secret=crypto.randomUUID().replaceAll('-','');
@@ -1240,6 +1263,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal((await api('request',{secret,email})).ok,true);
   const transferred=await api('verify',{secret,code});
   assert.equal(transferred.site,row.id);
+  assert.equal((await claimLink()).status,409);
   assert.equal(readSite(row.id).owner_id,'owner');
   assert.equal(readSite(row.id).content,row.content);
   assert.equal(readSite(row.id).is_prospect_demo,0);

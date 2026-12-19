@@ -131,6 +131,24 @@ export default {
     }
 
     try {
+      const claimPath=url.pathname.match(/^\/api\/demos\/(site_[a-f0-9]{16})\/claim-link$/);
+      if(claimPath&&request.method==='POST'){
+        const row=await env.DB.prepare(`SELECT s.*,pt.token,pt.expires_at preview_end FROM sites s
+          JOIN preview_tokens pt ON pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo' AND pt.expires_at>unixepoch()
+          WHERE s.id=?1 AND s.is_prospect_demo=1 AND s.status='draft' AND s.demo_claimed_at IS NULL
+          AND s.published_at IS NULL AND s.expires_at IS NULL AND s.custom_domain LIKE '%.sale.co.zw'
+          AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.site_id=s.id)
+          AND NOT EXISTS(SELECT 1 FROM domain_wishes w WHERE w.site_id=s.id)
+          ORDER BY pt.created_at DESC LIMIT 1`).bind(claimPath[1]).first();
+        if(!row||['elite-bespoke','hospitality-sands','hospitality-wild','beauty-atelier','beauty-maison','grill-noir','grill-market','grill-frame','creative-performer','creative-photographer'].includes(row.template_id))return json({error:'This demo needs review. Check expiry and ownership.'},409);
+        const contact=JSON.parse(row.content)?.content?.contact;
+        const phone=normalizeZimPhone(contact?.phone);
+        if(!/^[1-9]\d{7,14}$/.test(phone||''))return json({error:'Add the owner’s WhatsApp number in Contact first.'},409);
+        const ref=await outreachRevision(row,row.token);
+        return Response.json({link:'https://wa.me/263791121374?text='+encodeURIComponent('Claim this website '+ref),
+          ending:phone.slice(-4),emailRequired:!!String(contact?.email||'').trim(),expires:row.preview_end},
+          {headers:{'Cache-Control':'private, no-store'}});
+      }
       const demoAccess=url.pathname.match(/^\/api\/demos\/(site_[a-f0-9]{16})\/prompt-access$/);
       if(demoAccess&&request.method==='POST'){
         const {enable,tester}=await request.json();
@@ -215,6 +233,13 @@ export default {
 };
 
 // ── List: all prospect demos + derived status ───────────────────────────────
+async function outreachRevision(site, token) {
+  const bytes = new TextEncoder().encode(JSON.stringify([site.id,site.owner_id,site.site_name,site.template_id,site.content,token]));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  const hex = site.id.slice(5)+'-'+Array.from(hash.slice(0,16),b=>b.toString(16).padStart(2,'0')).join('');
+  return hex.replace(/[0-9a-f]/g,c=>String.fromCharCode(97+parseInt(c,16)));
+}
+
 async function listDemos(env) {
   const rows = await env.DB.prepare(
     `SELECT s.id, s.site_name, s.draft_subdomain, s.custom_domain, s.template_id, s.created_at,
@@ -234,8 +259,8 @@ async function listDemos(env) {
   const demos = (rows.results || []).map((r) => {
     let status = "sent";
     if (r.demo_claimed_at) status = "claimed";
+    else if (r.expires_at && r.expires_at <= now) status = "expired";
     else if (r.first_viewed_at) status = "viewed";
-    else if (r.expires_at && r.expires_at < now) status = "expired";
     // custom_domain (e.g. slug.sale.co.zw) is how demos are actually
     // hosted -- falls back to the old *.websites.co.zw pattern only for
     // any demo created before this domain-isolation change.
@@ -1040,7 +1065,7 @@ function renderSendBox(data) {
   box.style.display = '';
   box.scrollIntoView({ behavior: 'smooth', block: 'center' });
   let html =
-    '<strong>' + escapeHtml(data.business_name || 'Demo') + '</strong><br>' +
+    claimButton(data.id)+'<br><strong>' + escapeHtml(data.business_name || 'Demo') + '</strong><br>' +
     (data.copy_status==='generated'?'AI copy added. Review before sharing.<br>':data.copy_status==='fallback'?'AI unavailable. Please review the supplied wording before sharing.<br>':'') +
     '<a class="btn" href="' + editorUrl + '" target="_blank">Add photos &amp; edit content</a> ' +
     '<a class="btn" style="background:#3a3a3a" href="' + data.demo_url + '" target="_blank">Preview demo</a>' +
@@ -1138,6 +1163,17 @@ async function setTester(id){
     alert(tester.trim()?'Open the preview and choose Request US$1 prompt via WhatsApp. Decline on your phone.':'Extra tester removed.')}
   catch{alert('Check your number and enable the test first.')}
 }
+function claimButton(id){
+  return /^site_[a-f0-9]{16}$/.test(id)?'<button type="button" onclick="copyClaim(&#39;'+id+'&#39;)">Copy WhatsApp claim link</button>':'';
+}
+async function copyClaim(id){
+  try{
+    const info=await api('/api/demos/'+id+'/claim-link',{method:'POST'});
+    if(!confirm('Share only with the owner using WhatsApp ending '+info.ending+'. '+(info.emailRequired?'They must verify the email saved in Contact.':'They must verify their own email.')+' Valid until '+new Date(info.expires*1000).toLocaleString()+'. Copy a fresh link after editing.'))return;
+    try{await navigator.clipboard.writeText(info.link);alert('Claim link copied. Ask the owner to open it and send the prefilled message unchanged.')}
+    catch{prompt('Copy this WhatsApp claim link',info.link)}
+  }catch(err){alert('Check the demo and its contact details. '+err.message)}
+}
 async function allowPrompt(id,enable){
   if(enable&&!confirm('Allow this prospect to request a real US$1 EcoCash prompt for 24 hours? They must confirm in WhatsApp and decline on their phone. If approved, the money goes to Websites Zimbabwe and requires refund review.'))return;
   try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({enable})});await loadDemos()}
@@ -1167,6 +1203,7 @@ async function loadDemos() {
         '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
         '<td>' + sentDate + '</td>' +
         '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send / Share</a>' +
+        (d.status==='expired'||d.claimed_at?'':claimButton(d.id))+
         (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>'+(d.live?'<button type="button" onclick="setTester(&#39;'+d.id+'&#39;)">Test my number</button>':''):'')+'</td>' +
         '</tr>';
     }).join('');
