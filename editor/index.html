@@ -1158,16 +1158,7 @@ function injectThemeIntoPreview() {
     var paletteKey = theme.palette || "clean-white";
     var customAccent = theme.custom_accent || null;
     var resolved = resolvePaletteColors(paletteKey, customAccent);
-    var fontPairMap = {
-      "clean-sans":       { body: "'Space Grotesk',sans-serif",                 head: "'Space Grotesk',sans-serif" },
-      "grotesk-serif":    { body: "'Hanken Grotesk',sans-serif",                head: "'Fraunces',serif" },
-      "playfair-jakarta": { body: "'Plus Jakarta Sans',sans-serif",             head: "'Playfair Display',serif" },
-      "garamond-jost":    { body: "'Jost',sans-serif",                         head: "'Cormorant Garamond',serif" },
-      "sports-sans":      { body: "'Barlow',sans-serif",                       head: "'Barlow Condensed',sans-serif" },
-      "display-mono":     { body: "'DM Sans',sans-serif",                      head: "'DM Mono',monospace" }
-    };
-    var fontPair = theme.font_pair || "grotesk-serif";
-    var fonts = fontPairMap[fontPair] || fontPairMap["clean-sans"];
+    // Typography is set by the renderer for both draft and live sites.
     var css = `
       :root {
         --accent: ${resolved.accent};
@@ -1175,8 +1166,6 @@ function injectThemeIntoPreview() {
         --dark: ${resolved.dark};
         --gold: ${resolved.gold};
       }
-      body, body * { font-family: ${fonts.body} !important; }
-      h1, h2, h3, h4, h5, h6, h1 *, h2 *, h3 *, h4 *, h5 *, h6 * { font-family: ${fonts.head} !important; }
     `;
     var doc = frame.contentDocument || frame.contentWindow.document;
     if (!doc) return;
@@ -1466,6 +1455,12 @@ function galleryUrls(c){
 }
 function countImages(){return(state.images.logo?1:0)+(state.images.hero?1:0)+(state.images.schoolStory?1:0)+(state.images.schoolPortrait?1:0)+(state.gallery||[]).length;}
 window.switchTab=function(tab,el){
+  if(tab==='design'&&!document.getElementById('fontSamples')){
+    const link=document.createElement('link');link.id='fontSamples';link.rel='stylesheet';
+    link.href='https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Cormorant+Garamond:wght@600&family=DM+Mono:wght@500&family=Fraunces:wght@700&family=Merriweather:wght@700&family=Playfair+Display:wght@700&family=Space+Grotesk:wght@500&display=swap';
+    document.head.append(link);
+  }
+
   document.querySelectorAll(".tab-section").forEach(function(s){s.classList.remove("active");});
   var t=document.getElementById("tab-"+tab);if(t)t.classList.add("active");
   document.querySelectorAll(".nav-item,.dock-item").forEach(function(i){i.classList.remove("active");});
@@ -1551,7 +1546,7 @@ function mountSchool(tpl){
         c[key]=input.value.trim();
         if(key==='layout'&&c.layout==='School & Academy'){
           theme.appearance=theme.appearance||'white';
-          if(!theme.font_pair||theme.font_pair==='grotesk-serif')theme.font_pair='school-classic';
+          if(!theme.font_custom&&(!theme.font_pair||theme.font_pair==='grotesk-serif'))theme.font_pair='school-classic';
           buildFontGrid();
           theme.sections=theme.sections||['hero','stats','about','services','team','events','gallery','contact'];
           initDesignTab();buildSectionsList();
@@ -2368,7 +2363,7 @@ function resolvePaletteColors(paletteKey,customAccent){var p=PALETTES_UI.find(fu
 function buildPaletteGrid(){var grid=document.getElementById("paletteGrid");if(!grid)return;var current=(state.content&&state.content.theme&&state.content.theme.palette)||"";grid.innerHTML=PALETTES_UI.map(function(p){var active=p.key===current?" active":"";var isDark=luminanceFromHex(p.bg)<0.18;var dotBorder=isDark?"rgba(255,255,255,.15)":"rgba(0,0,0,.08)";return'<div class="palette-swatch'+active+'" onclick="selectPalette(\''+p.key+'\')" style="background:'+p.bg+'"><div class="sw-dots"><div class="sw-dot" style="background:'+p.bg+';border-color:'+dotBorder+'"></div><div class="sw-dot" style="background:'+p.surface+';border-color:'+dotBorder+'"></div><div class="sw-dot" style="background:'+p.accent+';border-color:'+dotBorder+'"></div></div><div class="sw-name" style="color:'+(isDark?"rgba(255,255,255,.85)":"var(--ink2)")+'">'+p.name+'</div><span class="sw-check">✓</span></div>';}).join("");}
 function buildFontGrid(){var grid=document.getElementById("fontGrid");if(!grid)return;var current=(state.content&&state.content.theme&&state.content.theme.font_pair)||"";grid.innerHTML=FONTS_UI.map(function(f){var active=f.key===current?" active":"";return'<div class="font-opt'+active+'" onclick="selectFont(\''+f.key+'\')"><div><div class="fo-name">'+f.name+'</div></div><div class="fo-preview" style="'+f.style+'">'+f.preview+'</div><span class="fo-check">✓</span></div>';}).join("");}
 window.selectPalette=function(key){if(!state.content)state.content={};if(!state.content.theme)state.content.theme={};state.content.theme.palette=key;markDirty();buildPaletteGrid();updateFaviconPreview();};
-window.selectFont=function(key){if(!state.content)state.content={};if(!state.content.theme)state.content.theme={};state.content.theme.font_pair=key;markDirty();buildFontGrid();};
+window.selectFont=function(key){if(!state.content)state.content={};if(!state.content.theme)state.content.theme={};state.content.theme.font_pair=key;state.content.theme.font_custom=true;markDirty();buildFontGrid();};
 window.onAccentPick=function(val){document.getElementById("f_custom_accent").value=val;applyAccent(val);};
 window.onAccentInput=function(val){if(/^#[0-9a-fA-F]{6}$/.test(val)){document.getElementById("f_custom_accent_picker").value=val;applyAccent(val);}};
 window.clearAccent=function(){document.getElementById("f_custom_accent").value="";document.getElementById("f_custom_accent_picker").value="#15924B";document.getElementById("clearAccentBtn").style.display="none";if(!state.content)state.content={};if(!state.content.theme)state.content.theme={};delete state.content.theme.custom_accent;markDirty();updateFaviconPreview();};
@@ -3778,7 +3773,7 @@ window.selectTemplateV3=function(tpl){var cur=g("f_template")||"bold-retail";if(
   if(!state.content)state.content={};
   if(!state.content.theme)state.content.theme={};
   state.content.theme.palette=paletteFor(tpl);
-  state.content.theme.font_pair=fontFor(tpl);
+  if(!state.content.theme.font_custom)state.content.theme.font_pair=fontFor(tpl);
   applyTemplateConfigV3(tpl);buildSectionsList();buildPaletteGrid();buildFontGrid();updateFaviconPreview();window.markDirty();closeTplModal();toast("Template switched — save to apply","ok");};
 var DAYS_V3=[{k:"mon",l:"Mon"},{k:"tue",l:"Tue"},{k:"wed",l:"Wed"},{k:"thu",l:"Thu"},{k:"fri",l:"Fri"},{k:"sat",l:"Sat"},{k:"sun",l:"Sun"}];
 function renderHoursGrid(){var grid=document.getElementById("hours-grid-wrap");if(!grid)return;grid.querySelectorAll(".hr-row").forEach(function(r){r.remove();});DAYS_V3.forEach(function(d){var h=v3state.hours[d.k]||{};var grp=document.createElement("div");grp.className="hr-row";grp.style.display="contents";grp.innerHTML='<div class="hours-day-lbl">'+d.l+'</div><input type="time" id="hv3_'+d.k+'_open" value="'+(h.open||"08:00")+'" '+(h.closed?"disabled":"")+' onchange="updateHoursV3(\''+d.k+'\')"><input type="time" id="hv3_'+d.k+'_close" value="'+(h.close||"17:00")+'" '+(h.closed?"disabled":"")+' onchange="updateHoursV3(\''+d.k+'\')"><label class="hours-closed-lbl"><input type="checkbox" '+(h.closed?"checked":"")+' onchange="toggleDayClosedV3(\''+d.k+'\',this.checked)"> Closed</label>';grid.appendChild(grp);});}
@@ -3871,15 +3866,28 @@ function drawBrand(){
  const lab=document.createElement('label');lab.append(toggle,' Show campaign film · add the video below');box.append(lab);
  field('track','Optional soundtrack · HTTPS audio URL');
  field('trackName','Track title');
- const title=document.createElement('h3');title.textContent='Shop the look';box.append(title);
+ const title=document.createElement('h3');title.textContent='Link photos to products';box.append(title);
+ const hint=document.createElement('p');hint.style.cssText='font-size:13px;line-height:1.55;color:var(--ink2);margin:6px 0 12px';
+ hint.textContent='Optional. Choose the item shown in each photo. Shoppers can tap “Shop item” on that photo to see the price and options. Leave other photos unlinked.';
+ const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=f.shopLooks!==false;
+ const shopLabel=document.createElement('label');shopLabel.append(enabled,' Show shopping buttons on linked photos');
+ const rows=document.createElement('div');rows.hidden=!enabled.checked;
+ enabled.onchange=()=>{rows.hidden=!enabled.checked;f.shopLooks=enabled.checked;window.markDirty()};
+ box.append(hint,shopLabel,rows);
+ if(!window.state.gallery.length)rows.textContent='Add a photo to your gallery below to get started.';
  f.looks??={};
  window.state.gallery.forEach((url,i)=>{
    const select=document.createElement('select');select.className='fld-input';select.setAttribute('aria-label','Product for photo '+(i+1));
-   select.add(new Option('Photo '+(i+1)+' · No product',''));
+   select.add(new Option('No product · photo only',''));
    for(const p of window.state.productsV2)select.add(new Option(p.name,p.id));
+   if(f.looks[url]&&!Array.from(select.options).some(o=>o.value===f.looks[url]))select.add(new Option('Unavailable item · choose another',f.looks[url]));
    select.value=f.looks[url]||'';
    select.onchange=()=>{if(select.value)f.looks[url]=select.value;else delete f.looks[url];window.markDirty()};
-   const thumb=new Image();thumb.src=url;thumb.width=48;thumb.loading='lazy';thumb.alt='Photo '+(i+1);box.append(thumb,select);
+   const row=document.createElement('div');row.style.cssText='display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)';
+   const thumb=new Image();thumb.src=url;thumb.loading='lazy';thumb.alt='Photo '+(i+1);thumb.style.cssText='width:72px;height:84px;object-fit:cover;border-radius:8px';
+   const label=document.createElement('label');label.className='fld-label';label.textContent='Photo '+(i+1);
+   select.style.cssText='display:block;width:100%;min-width:0;text-overflow:ellipsis;margin-top:5px';
+   label.append(select);row.append(thumb,label);rows.append(row);
  });
 }
 function syncGroups(){

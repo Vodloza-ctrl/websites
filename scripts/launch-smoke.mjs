@@ -1317,8 +1317,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      if(['fashion-retail','boutique-fashion'].includes(tpl)){
        const sample=structuredClone(raw);
        sample.theme.sections.push('gallery','shop');
-       sample.content.about='Founder story';sample.content.gallery=['https://example.test/look.jpg'];
-       sample.theme.fashion={portrait:'https://example.test/founder.jpg',caption:'Founder',track:'https://example.test/song.mp3',looks:{'https://example.test/look.jpg':created.product.id}};
+       sample.content.about='Founder story';sample.content.gallery=['https://example.test/look.jpg','https://example.test/second.jpg','https://example.test/third.jpg'];
+       sample.theme.font_pair='school-classic';sample.theme.font_custom=true;
+       sample.theme.fashion={portrait:'https://example.test/founder.jpg',caption:'Founder',track:'https://example.test/song.mp3',looks:Object.fromEntries(sample.content.gallery.map(url=>[url,created.product.id]))};
        if(tpl==='fashion-retail')sample.content.services=[];
        sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(sample),demo.id);
        const draft=await auth.fetch(request('/api/sites/'+demo.id+'/generate',{fashionCopy:'product',name:'Tee',facts:'cotton'},header),{...staff,COPY_AI:{run:async()=>({response:'Shop the cotton tee.'})}});
@@ -1335,7 +1336,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      }
      if(['fashion-retail','boutique-fashion'].includes(tpl)){
        if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.'+tpl,testPage);
-       for(const needle of ['data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="brand-track"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
+       for(const needle of ['id="site-typography"','Merriweather','data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="brand-track"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
      }
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
    }

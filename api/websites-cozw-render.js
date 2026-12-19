@@ -736,7 +736,7 @@ async function handlePublic(request, env, slug, customDomain) {
       rawTheme.custom_accent || ''
     );
 
-    const { styleBlock: fontBlock, fontsUrl } = buildFontOverride(rawTheme.font_pair || '', templateId);
+    const { styleBlock: fontBlock, fontsUrl } = buildFontOverride(rawTheme.font_pair || '', templateId,rawTheme.font_custom===true);
 
     if (isSelfContained) {
       let out = resolved;
@@ -1023,7 +1023,7 @@ async function handleLivePreview(request, env) {
 
     const rawTheme = renamed.theme || {};
     const paletteBlock = buildPaletteOverride(templateId, rawTheme.palette || '', rawTheme.custom_accent || '');
-    const { styleBlock: fontBlock, fontsUrl } = buildFontOverride(rawTheme.font_pair || '', templateId);
+    const { styleBlock: fontBlock, fontsUrl } = buildFontOverride(rawTheme.font_pair || '', templateId,rawTheme.font_custom===true);
 
     let html;
     if (isSelfContained) {
@@ -1543,10 +1543,14 @@ function mountFashion(looks){
     const card=cards.find(el=>el.dataset.id&&el.dataset.id===looks[img.getAttribute('src')]);
     if(!card)continue;
     const buy=document.createElement('button');buy.className='look-buy';buy.type='button';
-    buy.textContent='Shop · '+card.querySelector('.wcz-prod-name').textContent;
+    const name=card.querySelector('.wcz-prod-name')?.textContent?.trim();
+    if(!name)continue;
+    buy.textContent='Shop item';
+    buy.title=name;
+    buy.setAttribute('aria-label','Shop '+name);
     buy.onclick=e=>{e.stopPropagation();window.wczOpenProduct(card)};
-    if(img.closest('.g-item'))img.after(buy);
-    else{const wrap=document.createElement('div');wrap.style.position='relative';img.replaceWith(wrap);wrap.append(img,buy)}
+    if(img.parentElement.matches('.g-item'))img.after(buy);
+    else{const wrap=document.createElement('div');wrap.style.position='relative';wrap.className='linked-photo';img.replaceWith(wrap);wrap.append(img,buy)}
   }
   if(!cats)return;
   const data=cards.map(card=>{
@@ -1602,7 +1606,9 @@ function fashionLayout(html,c,tpl,safe){
   .fashion-block audio{width:100%;margin:10px 0}.fashion-block h2{font:clamp(26px,4vw,50px) var(--serif);margin-bottom:12px}
   .fashion-covers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:18px}
   .fashion-covers img{width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:var(--r)}.fashion-covers a{color:inherit}
-  .look-buy{position:absolute;bottom:10px;left:5%;max-width:90%;padding:12px 16px;background:#111e;color:white;border:1px solid #fff8;border-radius:24px;cursor:pointer;z-index:5}
+  #gallery .linked-photo>img{height:100%}#gallery .g-item{position:relative;isolation:isolate}
+  #gallery .look-buy{position:absolute;inset:auto auto 8px 8px;max-width:calc(100% - 16px);min-height:44px;padding:8px 14px;background:#151515ed;color:#fff;border:1px solid #fff8;border-radius:24px;cursor:pointer;font:600 13px/1.2 var(--sans,system-ui);z-index:1;overflow-wrap:anywhere}
+  #gallery .look-buy:hover,#gallery .look-buy:focus-visible{background:white;color:#141414}
   .founder{margin:0;align-self:center}.founder img{width:100%;max-height:78vh;object-fit:contain}.founder figcaption{padding:12px 0}.founder blockquote{font:italic 1.3rem var(--serif)}
   #wcz-products .wcz-prod-card{min-width:0;overflow-wrap:anywhere}#nav-mob{overflow-y:auto}
   @media(max-width:700px){footer .footer-links{flex-wrap:wrap}footer .wrap,footer .footer-inner{min-width:0;max-width:100%}#nav{padding-inline:12px;gap:6px}#nav .nav-logo{min-width:0;max-width:46%;font-size:16px;overflow-wrap:anywhere}#nav .nav-cta{padding:10px;font-size:11px}
@@ -1635,7 +1641,7 @@ function fashionLayout(html,c,tpl,safe){
   html=html.replace('<div class="nav-links">',m=>m+links);
   if(retail)html=html.replace('<div id="nav-mob">',m=>m+links);
   else html=html.replace('<div class="menu-space">',m=>links.replaceAll('<a ','<a class="mob-link" ')+m);
-  const looks=JSON.stringify(f.looks||{}).replace(/</g,'\\u003c');
+  const looks=JSON.stringify(f.shopLooks===false?{}:f.looks||{}).replace(/</g,'\\u003c');
   return html.replace('</head>',()=>style+'</head>').replace(/<footer\b|<\/body>/i,m=>sections+m)
     .replace('</body>',()=>`<script>(${mountFashion.toString()})(${looks})</script></body>`);
 }
@@ -6757,7 +6763,7 @@ function buildPaletteOverride(templateId, paletteKey, customAccent) {
 
 const FONT_MAP = {
   'school-classic':{url:'https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap',head:"'Merriweather',serif",body:"'Plus Jakarta Sans',sans-serif"},
-  'clean-sans': { url: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700;800&display=swap', body: '"Space Grotesk",system-ui,sans-serif', head: '"Space Grotesk",system-ui,sans-serif' },
+  'clean-sans': { url: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap', body: '"Space Grotesk",system-ui,sans-serif', head: '"Space Grotesk",system-ui,sans-serif' },
   'grotesk-serif': { url: 'https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,700;0,800;1,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap', body: '"Hanken Grotesk",system-ui,sans-serif', head: '"Fraunces",Georgia,serif' },
   'playfair-jakarta': { url: 'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap', body: '"Plus Jakarta Sans",system-ui,sans-serif', head: '"Playfair Display",Georgia,serif' },
   'garamond-jost': { url: 'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Jost:wght@400;500;600;700&display=swap', body: '"Jost",system-ui,sans-serif', head: '"Cormorant Garamond",Georgia,serif' },
@@ -6792,10 +6798,25 @@ const FONT_VAR_MAP = {
   'beauty-maison': { body: '--font-body', head: '--font-display' },
 };
 
-function buildFontOverride(fontPairKey, templateId) {
+function buildFontOverride(fontPairKey, templateId, custom=false) {
   if (!fontPairKey) return { styleBlock: '', fontsUrl: '' };
-  const f = FONT_MAP[fontPairKey];
+  const f = Object.hasOwn(FONT_MAP,fontPairKey) ? FONT_MAP[fontPairKey] : null;
   if (!f) return { styleBlock: '', fontsUrl: '' };
+  // Keep automatic legacy template choices intact. Academic on non-school sites
+  // was only selectable manually, before the editor recorded explicit choices.
+  if(custom||(fontPairKey==='school-classic'&&templateId!=='school-institution')){
+    const tokens=(names,value)=>names.map(n=>'--'+n+':'+value+'!important').join(';');
+    const body=tokens(['font-body','ff-body','sans','mono','font-mono'],f.body);
+    const head=tokens(['font-display','ff-display','display','serif'],f.head);
+    // Supply the actual stylesheet even when a template has no Google Fonts link.
+    return {fontsUrl:'',styleBlock:`<link rel="stylesheet" href="${esc(f.url)}" data-site-font>
+<style id="site-typography">
+html:root{${body};${head}}
+html body,body :is(p,li,label,input,select,textarea,button,.btn,.wcz-prod-name,.fr-body,.hero-sub){font-family:${f.body}!important}
+body :is(h1,h2,h3,h4,h5,h6,[role=heading],.hero-h1,.sec-h2,.col-name,.svc-name,.fr-h2,.hero-title,.section-title,.si-hero__title,.logo-text,.nav-logo,.si-nav__name){font-family:${f.head}!important;overflow-wrap:anywhere}
+body :is(h1,h2,h3,h4,h5,h6,[role=heading]) :is(span,em,strong,b,i:not([class]),a){font-family:inherit!important}
+</style>`};
+  }
   const varMap = FONT_VAR_MAP[templateId];
   const varOverride = varMap ? `:root{${varMap.body}:${f.body};${varMap.head}:${f.head}}` : '';
   return {
