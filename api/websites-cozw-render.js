@@ -220,7 +220,7 @@ async function getTemplate(templateId, env) {
 
   const [htmlRes, configRes] = await Promise.all([
     fetch(`${base}/index.html?v=${templateId==='school-institution'?6:4}`),
-    fetch(`${base}/config.json?v=4`),
+    fetch(`${base}/config.json?v=${templateId==="hardware-store"?5:4}`),
   ]);
 
   if (!htmlRes.ok) throw new Error(`Template HTML not found: ${templateId}`);
@@ -1520,10 +1520,6 @@ function fashionGroups(c,products){
 // Runs after the shared commerce module. Keep cart, variants and payments in the SDK.
 function mountFashion(looks){
   const one=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s));
-  const film=one('#brand-film'),audio=one('#brand-track');
-  film?.querySelector('video')?.addEventListener('play',()=>audio?.pause());
-  audio?.addEventListener('play',()=>film?.querySelector('video')?.pause());
-  window.addEventListener('blur',()=>{if(document.activeElement===film?.querySelector('iframe'))audio?.pause()});
   const menu=one('#nav-ham'),close=one('#mob-close');
   for(const el of [menu,close])if(el&&el.tagName!=='BUTTON'){
     el.tabIndex=0;el.role='button';el.setAttribute('aria-label',el===menu?'Open menu':'Close menu');
@@ -1587,6 +1583,59 @@ function mountFashion(looks){
   });
 }
 
+
+// The remote widget is only requested when a visitor opens it.
+function soundtrack(f,safe){
+  const src=safe(f.track);
+  if(!src||f.musicEnabled===false)return '';
+  const url=new URL(f.track),cloud=/^(?:www\.|m\.|on\.|w\.)?soundcloud\.com$/i.test(url.hostname);
+  const track=url.hostname==='w.soundcloud.com'?url.searchParams.get('url'):url.href;
+  if(cloud&&!/^https:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\/[^?]+/i.test(track||''))return '';
+  const title=esc(f.trackName||'Brand soundtrack');
+  const widget=cloud?'https://w.soundcloud.com/player/?url='+encodeURIComponent(track)+'&auto_play=false&show_comments=false&show_teaser=false&color=%23bf863c':'';
+  return `<aside id="store-sound" aria-label="Store music">
+    <div class="sound-row">
+      <button type="button" id="sound-toggle" aria-label="${cloud?'Open SoundCloud player':'Play music'}">${cloud?'♫':'▶'}</button>
+      <div class="sound-meta"><strong>${title}</strong>${cloud?'<span>Listen on SoundCloud</span>':'<input id="sound-seek" type="range" min="0" max="100" value="0" aria-label="Track position" disabled>'}</div>
+      <button type="button" id="sound-close" aria-label="Stop and minimise music">×</button>
+    </div>
+    ${cloud?`<div class="sound-widget" hidden><iframe title="SoundCloud" data-src="${esc(widget)}" allow="autoplay"></iframe><a href="${esc(track)}" target="_blank" rel="noopener noreferrer">Open on SoundCloud ↗</a></div>`:`<audio id="brand-track" preload="none" src="${src}"></audio>`}
+  </aside>`;
+}
+
+function setupSound(){
+  const dock=document.getElementById('store-sound');
+  if(!dock)return;
+  const play=dock.querySelector('#sound-toggle'),close=dock.querySelector('#sound-close'),widget=dock.querySelector('.sound-widget'),frame=dock.querySelector('iframe');
+  const audio=dock.querySelector('audio'),seek=dock.querySelector('input'),film=document.querySelector('#brand-film video');
+  const label=(text,name)=>{play.textContent=text;play.setAttribute('aria-label',name)};
+  function stop(){
+    audio?.pause();
+    if(widget){frame.removeAttribute('src');widget.hidden=true;play.setAttribute('aria-expanded','false');label('♫','Open SoundCloud player')}
+  }
+  if(audio){
+    audio.onplay=()=>{film?.pause();label('Ⅱ','Pause music')};
+    audio.onpause=()=>label('▶','Play music');
+    audio.ontimeupdate=()=>{if(Number.isFinite(audio.duration)&&audio.duration){seek.disabled=false;seek.value=100*audio.currentTime/audio.duration}};
+    seek.oninput=()=>{if(Number.isFinite(audio.duration))audio.currentTime=audio.duration*seek.value/100};
+  }else play.setAttribute('aria-expanded','false');
+  play.onclick=async()=>{
+    if(dock.classList.contains('mini')){
+      dock.classList.remove('mini');label(widget?'♫':'▶',widget?'Open SoundCloud player':'Play music');return;
+    }
+    if(widget){
+      if(!widget.hidden)return stop();
+      film?.pause();widget.hidden=false;frame.src=frame.dataset.src;label('−','Close SoundCloud player');play.setAttribute('aria-expanded','true');return;
+    }
+    if(!audio.paused)return audio.pause();
+    try{await audio.play()}catch{dock.querySelector('strong').textContent='Track unavailable';label('▶','Retry music')}
+  };
+  close.onclick=()=>{stop();dock.classList.add('mini');label('♫','Show music player');play.focus()};
+  film?.addEventListener('play',stop);
+  window.addEventListener('blur',()=>{if(document.activeElement===document.querySelector('#brand-film iframe'))stop()});
+}
+
+
 function fashionLayout(html,c,tpl,safe){
   const f=c.theme?.fashion||{}, retail=tpl==='fashion-retail';
   const presets=new Map([
@@ -1598,6 +1647,21 @@ function fashionLayout(html,c,tpl,safe){
     ['Bold Streetwear','--sand:#bb4013;--off:#f4f4f4;--text:#101010;--serif:Impact,system-ui,sans-serif']
   ]);
   const style=`<style>:root{${presets.get(f.style)||''}}
+
+body:has(#store-sound){padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+body:has(#store-sound):has(#wcz-order-fab[style*="display: flex"]){padding-bottom:calc(160px + env(safe-area-inset-bottom))}
+#store-sound{position:fixed;z-index:85;left:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:min(322px,calc(100vw - 100px));padding:7px;border-radius:30px;color:#fff;background:#161816f2;box-shadow:0 8px 30px #0004;backdrop-filter:blur(18px);border:1px solid #ffffff35;box-sizing:border-box;font:14px/1.3 var(--sans,system-ui)}
+#store-sound .sound-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;align-items:center;gap:10px}
+#store-sound button{display:grid;place-items:center;border:none;background:none;color:white;font-size:22px;width:40px;height:44px;cursor:pointer}
+#store-sound #sound-toggle{background:#efd092;color:#161712;border-radius:50%;font:700 17px system-ui!important;width:44px}
+#store-sound .sound-meta{min-width:0}#store-sound strong,#store-sound span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#store-sound span{color:#d4cbb9;font-size:11px;margin-top:3px}
+#store-sound input{width:100%;height:14px;accent-color:#efd092;cursor:pointer;display:block;margin:3px 0 0;padding:0}
+#store-sound.mini{width:60px}#store-sound.mini .sound-meta,#store-sound.mini #sound-close,#store-sound [hidden]{display:none}
+#store-sound .sound-widget{margin:10px 4px 5px}#store-sound iframe{width:100%;height:166px;border:none;border-radius:12px}#store-sound a{display:block;padding:7px;color:white}
+body:has(#wcz-order-fab[style*="display: flex"]) #store-sound{bottom:calc(80px + env(safe-area-inset-bottom))}
+body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{visibility:hidden}
+@media(max-width:520px){#store-sound{left:10px;bottom:calc(12px + env(safe-area-inset-bottom));width:calc(100vw - 88px)}#store-sound:has(.sound-widget:not([hidden])){width:calc(100vw - 20px)}}
+
   .fashion-find{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0 22px;font:14px system-ui}
   .fashion-find input[type=search],.fashion-find select{min-height:44px;flex:1;min-width:min(135px,100%);max-width:100%;background:transparent;color:inherit;border:1px solid #8888;border-radius:6px;padding:8px}
   .fashion-find option{background:white;color:#111}.fashion-find label{padding:10px 3px}
@@ -1636,19 +1700,19 @@ function fashionLayout(html,c,tpl,safe){
       /^https:\/\/(www\.youtube\.com\/embed\/|player\.vimeo\.com\/video\/)[\w-]+$/.test(src)?`<iframe loading="lazy" src="${src}" title="Campaign film" allowfullscreen></iframe>`:'';
     if(player)sections+=`<section class="fashion-block" id="brand-film"><h2>${esc(v.title||'Campaign film')} ${esc(v.runtime||'')}</h2>${player}<p>${esc(v.subtitle||v.body||'')}</p></section>`;
   }
-  if(safe(f.track))sections+=`<section class="fashion-block"><h2>${esc(f.trackName||'Brand soundtrack')}</h2><audio id="brand-track" controls preload="none" src="${safe(f.track)}"></audio></section>`;
+
   const links=[['brand-film','Watch film'],['collections','Collections']].filter(([id])=>sections.includes('id="'+id+'"')&&!html.includes('href="#'+id+'"')).map(([id,name])=>`<a href="#${id}">${name}</a>`).join('');
   html=html.replace('<div class="nav-links">',m=>m+links);
   if(retail)html=html.replace('<div id="nav-mob">',m=>m+links);
   else html=html.replace('<div class="menu-space">',m=>links.replaceAll('<a ','<a class="mob-link" ')+m);
   const looks=JSON.stringify(f.shopLooks===false?{}:f.looks||{}).replace(/</g,'\\u003c');
   return html.replace('</head>',()=>style+'</head>').replace(/<footer\b|<\/body>/i,m=>sections+m)
-    .replace('</body>',()=>`<script>(${mountFashion.toString()})(${looks})</script></body>`);
+    .replace('</body>',()=>`${soundtrack(f,safe)}<script>(${setupSound.toString()})();(${mountFashion.toString()})(${looks})</script></body>`);
 }
 
 
 function retailSections(html,c,tpl,simulation,preview){
-  if(simulation)html=html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient');
+  if(simulation||(['boutique-fashion','fashion-retail'].includes(tpl)&&c.theme?.fashion?.track&&c.theme.fashion.musicEnabled!==false))html=html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient');
   if(!['boutique-fashion','fashion-retail','bold-retail','grocery-fmcg','hardware-store'].includes(tpl))return html;
   const safe=value=>{
     try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password)return esc(url.href)}catch{}
@@ -1768,6 +1832,11 @@ function svcDepositAttrs(s) {
 
 // --- SERVICE BINDING HELPERS ------------------------------------------------
 
+function highlightMain(grid,products,theme){
+  if(!theme?.featuredProduct||products[0]?.id!==theme.featuredProduct||!grid)return grid;
+  // Keep availability and discount badges intact. No pricing or stock overrides.
+  return grid.replace('<div class="wcz-prod-name"',m=>'<div class="wcz-main-label" style="width:fit-content;border-radius:6px;padding:5px 9px;background:#ffedbc;color:#553c06;font:700 10px/1.25 system-ui;letter-spacing:.1em;margin-bottom:7px">★ FEATURED</div>'+m);
+}
 async function callCommerceSDK(env, products, templateId, contentTheme, ctx) {
   if(env.demoShop)ctx={...ctx,...env.demoShop,addonActive:true,storePaymentsEnabled:true,siteId:"",checkoutApiBase:"https://invalid.invalid"};
   const groups=contentTheme?.productCollections;
@@ -1778,7 +1847,9 @@ async function callCommerceSDK(env, products, templateId, contentTheme, ctx) {
     body: JSON.stringify({ products, templateId, contentTheme, ctx }),
   });
   if (!resp.ok) throw new Error('commerce-sdk-worker /commerce returned ' + resp.status);
-  return resp.json();
+  const sdk=await resp.json();
+  sdk.gridHtml=highlightMain(sdk.gridHtml,products,contentTheme);
+  return sdk;
 }
 
 async function callCommerceCSS(env) {
@@ -1983,9 +2054,14 @@ async function fetchNormalizedProducts(env, siteId) {
   }
 }
 
-async function getStoreProducts(env, siteId, legacyProducts) {
+async function getStoreProducts(env, siteId, legacyProducts,theme) {
   const normalized = await fetchNormalizedProducts(env, siteId);
-  return normalized || (Array.isArray(legacyProducts) ? legacyProducts : []);
+  const items=normalized || (Array.isArray(legacyProducts) ? legacyProducts : []);
+  const order=Array.isArray(theme?.productOrder)?theme.productOrder:[];
+  if(!order.length&&!theme?.featuredProduct)return items;
+  const rank=new Map(order.map((id,i)=>[id,i]));
+  if(theme?.featuredProduct)rank.set(theme.featuredProduct,-1);
+  return [...items].sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
 }
 
 // =============================================================================
@@ -2969,7 +3045,7 @@ function buildCommerceModule(products, templateId, contentTheme, ctx) {
   const renderer = resolveRenderer(templateId, contentTheme);
   const addonActive = (ctx && ctx.addonActive === false) ? false : true;
   return {
-    gridHtml: buildGridHtml(products, renderer, ctx, addonActive),
+    gridHtml: highlightMain(buildGridHtml(products, renderer, ctx, addonActive),products,contentTheme),
     filterHtml: buildFilterHtml(products),
     drawerHtml: buildDrawerHtml(renderer, addonActive),
     lbHtml: buildLightboxHtml(),
@@ -3741,7 +3817,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.has_map = extras.map_embed_url ? 'true' : '';
 
     // Shop / Products
-    const shopProducts = await getStoreProducts(env, site.id, c.products);
+    const shopProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const hasShop = shopProducts.length > 0;
     extras.show_shop = hasShop ? 'true' : '';
 
@@ -3910,7 +3986,7 @@ async function buildTemplateExtras(c, site, config, env) {
 
     // Shop — merch / digital products via the Universal Commerce SDK,
     // identical pattern to bold-retail/church's shop sections.
-    const ppProducts = await getStoreProducts(env, site.id, c.products);
+    const ppProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     if (ppProducts.length) {
       const rawPhone = (c.phone || c.contact?.phone || '').replace(/\D/g, '');
       const waNum = rawPhone.startsWith('263') ? rawPhone : rawPhone ? '263' + rawPhone.replace(/^0/, '') : '';
@@ -4201,7 +4277,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.show_press = (sections.includes('press') && extras.show_press_section) ? 'true' : '';
 
     // Shop / Products
-    const shopProducts = await getStoreProducts(env, site.id, c.products);
+    const shopProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const hasShop = shopProducts.length > 0 && sections.includes('shop');
     extras.school_shop_note = env.demoShop?'Preview the catalogue and try checkout without placing an order.':
       storePaymentsEnabled?'Choose an item to see available payment options.':whatsappStoreActive?'Order on WhatsApp to confirm availability.':'Contact the school for availability.';
@@ -4348,7 +4424,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.press_pull_quote = c.press_pull_quote || '';
     extras.press_pull_source = c.press_pull_source || '';
 
-    const perfProducts = await getStoreProducts(env, site.id, c.products);
+    const perfProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const perfRawPhone = (c.phone || c.contact?.phone || '').replace(/\D/g, '');
     const perfWaNum = perfRawPhone.startsWith('263') ? perfRawPhone : perfRawPhone ? '263' + perfRawPhone.replace(/^0/, '') : '';
     const perfShopCtx = {
@@ -4416,7 +4492,7 @@ async function buildTemplateExtras(c, site, config, env) {
 
     // Prints -- Commerce SDK, same integration pattern as every other
     // shop-enabled template.
-    const photoProducts = await getStoreProducts(env, site.id, c.products);
+    const photoProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const photoRawPhone = (c.phone || c.contact?.phone || '').replace(/\D/g, '');
     const photoWaNum = photoRawPhone.startsWith('263') ? photoRawPhone : photoRawPhone ? '263' + photoRawPhone.replace(/^0/, '') : '';
     const photoShopCtx = {
@@ -4445,7 +4521,7 @@ async function buildTemplateExtras(c, site, config, env) {
   // back to the legacy array if that's empty. This is what makes "add a
   // product in the editor" and "see it on the live site" the same action.
   if (templateId === 'elite-bespoke') {
-    const eProducts = await getStoreProducts(env, site.id, c.products);
+    const eProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const rawPhone = (c.phone || c.contact?.phone || '').replace(/\D/g, '');
     const waNum = rawPhone.startsWith('263') ? rawPhone : rawPhone ? '263' + rawPhone.replace(/^0/, '') : '';
     const shopCtx = {
@@ -4514,7 +4590,7 @@ async function buildTemplateExtras(c, site, config, env) {
       extras.wa_href_order = '#';
     }
 
-    const bProducts = await getStoreProducts(env, site.id, c.products);
+    const bProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const bServices = fashionGroups(c,bProducts);
     const bTestimonials = Array.isArray(c.testimonials) ? c.testimonials : [];
     extras.has_services = bServices.length ? 'true' : '';
@@ -4642,7 +4718,7 @@ async function buildTemplateExtras(c, site, config, env) {
     const frGal0 = frGallery[0];
     extras.gallery_0_url = typeof frGal0 === 'string' ? frGal0 : (frGal0?.url || frGal0?.src || '');
 
-    const frProducts = await getStoreProducts(env, site.id, c.products);
+    const frProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const retailGroups=fashionGroups(c,frProducts);
     if(c.theme?.fashion?.collections!==false)c.retailGroups=retailGroups;
     const shopCtx = { waNum, bizName: c.business_name || c.name || '', addonActive: whatsappStoreActive, storePaymentsEnabled, siteId: site.id, checkoutApiBase };
@@ -4696,7 +4772,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.hero_headline = c.hero_headline || 'Fresh today. Family priced.';
     extras.hero_subtext = c.hero_subtext || c.about || 'Vegetables, groceries and household essentials, stocked daily.';
 
-    const products = await getStoreProducts(env, site.id, c.products);
+    const products = await getStoreProducts(env, site.id, c.products,c.theme);
     const cats = Array.isArray(c.categories) && c.categories.length ?
       c.categories :
       [...new Set(products.map(p => (p.category || '').trim()).filter(Boolean))];
@@ -4819,7 +4895,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.has_specials = (Array.isArray(c.specials) && c.specials.length) ? 'true' : '';
     extras.has_hero = (c.images?.hero || c.hero_image_url || c.hero_image) ? 'true' : '';
 
-    const products = await getStoreProducts(env, site.id, c.products);
+    const products = await getStoreProducts(env, site.id, c.products,c.theme);
     console.log('📦 Hardware products count:', products.length);
 
     const shopCtx = { waNum, bizName, addonActive: whatsappStoreActive, storePaymentsEnabled, siteId: site.id, checkoutApiBase };
@@ -5031,7 +5107,7 @@ async function buildTemplateExtras(c, site, config, env) {
       </div>`;
     }).join('');
 
-    const brProducts = await getStoreProducts(env, site.id, c.products);
+    const brProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const hasProducts = brProducts.length > 0;
     extras.has_products = hasProducts ? 'true' : '';
 
@@ -5711,7 +5787,7 @@ async function buildTemplateExtras(c, site, config, env) {
       return `<div class="g-item"><img src="${esc(src)}" alt="${esc(alt)}" loading="lazy"></div>`;
     }).filter(Boolean).join('');
 
-    const brProducts = await getStoreProducts(env, site.id, c.products);
+    const brProducts = await getStoreProducts(env, site.id, c.products,c.theme);
     const hasProducts = brProducts.length > 0;
     extras.has_products = hasProducts ? 'true' : '';
 

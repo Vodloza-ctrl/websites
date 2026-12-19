@@ -25,6 +25,11 @@
       "field": "logo_url"
     },
     {
+      "flag": "about_image",
+      "type": "computed",
+      "token": "about_image"
+    },
+    {
       "flag": "has_specials",
       "type": "list_present",
       "field": "specials"

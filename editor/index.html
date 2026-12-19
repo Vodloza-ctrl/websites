@@ -348,7 +348,54 @@ body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.sc
 <style>
 .studio-editor #storeOrdersPanel,.studio-editor #storePaymentsPanel,.studio-editor #whatsappStoreUpsell,.studio-editor #tab-products option[value=digital],.studio-editor .ai-steps{display:none!important}
 .studio-editor .ai-box{display:block!important}
-</style></head>
+</style><style>
+
+#tab-images,#tab-products{container-type:inline-size;min-width:0}
+#tab-images .panel{border:1px solid #dde5e3;box-shadow:0 3px 12px #19352a08;border-radius:16px;overflow:hidden}
+#tab-images .panel-head{padding:16px 18px;background:#fbfcfc;gap:10px;flex-wrap:wrap}
+#tab-images .panel-head h2{font-size:15px;letter-spacing:-.35px}
+#tab-images .panel-body{padding:18px}
+#tab-images .two>*{min-width:0}
+#tab-images .fld-input,#tab-images input{min-width:0;max-width:100%;box-sizing:border-box}
+#tab-images input[type=file]::file-selector-button,.studio-upload{border:none;border-radius:9px;background:#116346;color:white;font-size:13px;font-weight:600;padding:10px 14px;cursor:pointer;margin-right:10px}
+#logoPreview img{object-fit:contain;padding:14px;background-color:#e2e7ea;background-image:conic-gradient(#c6cdd2 25%,transparent 0 50%,#c6cdd2 0 75%,transparent 0);background-size:18px 18px}
+#heroPreview img{object-fit:contain;background:#eff3f3}
+#fashionPanel .panel-head{background:#153d34;color:#fff;border:none}
+#fashionPanel .panel-head h2{color:white}
+#fashionPanel .fld-group{font-size:13px;font-weight:600;line-height:1.5;margin:0 0 14px}
+#fashionPanel .fld-input{margin-top:6px;font-weight:400}
+.portrait-layout{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center;gap:16px;padding:16px 0;margin-bottom:12px;border-block:1px solid var(--line);font-size:13px}
+.portrait-frame{border-radius:12px;background:#f1f4f4;color:#50615d;aspect-ratio:4/5;display:grid;place-items:center;overflow:hidden}
+.portrait-frame img{width:100%;height:100%;object-fit:cover;min-height:0}
+.portrait-layout strong{display:block;margin-bottom:10px}
+.portrait-layout summary{cursor:pointer;color:#376b5a;font-weight:600;margin:10px 0}
+.studio-upload{display:inline-block;position:relative;overflow:hidden;vertical-align:middle;font-weight:600}
+.studio-upload input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.studio-upload:focus-within{outline:3px solid #7fbea3}
+.studio-remove{color:#ac423c;font-size:12px;padding:6px;background:none;border:0;cursor:pointer}
+.studio-switch{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;font-weight:600;cursor:pointer;padding:9px 0}
+.studio-switch input{appearance:none;border-radius:20px;width:42px;height:24px;background:#a5b4b0;cursor:pointer;padding:3px;flex:none}
+.studio-switch input:before{content:"";display:block;width:18px;height:18px;border-radius:100%;background:white}
+.studio-switch input:checked{background:#149662}.studio-switch input:checked:before{transform:translateX(18px)}
+.studio-music{background:linear-gradient(125deg,#172e28,#23473e);color:white;border-radius:14px;padding:10px 16px 15px;margin-top:12px}
+.studio-music small{line-height:1.5;color:#cfe5dd}.studio-music .fld-group{color:#eef8f4}
+#galleryGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,154px),1fr));gap:12px;align-items:start}
+.gallery-tile{min-width:0;border:1px solid var(--line);border-radius:13px;overflow:hidden;background:white;cursor:grab}
+.gallery-tile .img-thumb-wrap{border:0;border-radius:0;aspect-ratio:1}.gallery-tile .img-thumb-remove{width:32px;height:32px;font-size:19px}
+#galleryGrid .img-thumb-add{font-size:14px;font-weight:600;border-radius:12px;color:#17664c;background:#f4faf7}
+#galleryGrid .look-select{width:calc(100% - 12px);font-size:12px;padding:8px 4px;margin:0 6px 8px;text-overflow:ellipsis}
+#galleryGrid.no-links .look-select{display:none}
+.order-tools{display:flex;align-items:center;gap:4px;padding:4px 6px;background:#fbfcfc;font-size:12px;cursor:grab}
+.order-tools span{margin-right:auto;color:#5c7068;font-variant-numeric:tabular-nums;font-weight:600}
+.order-tools button{border:1px solid #dce4e1;border-radius:8px;background:white;min-width:36px;min-height:36px;font-size:18px;color:#173c31;cursor:pointer}
+.order-tools button:disabled{opacity:.38;cursor:default}
+.order-tools .feature-choice{margin-left:5px;font-size:13px;padding:0 10px;font-weight:600}
+.order-tools .feature-choice[aria-pressed=true]{background:#fff3cf;color:#795000;border-color:#eccd78}
+.drop-target{outline:3px solid #26a675}
+@container(max-width:460px){#tab-images .two{grid-template-columns:minmax(0,1fr)}#tab-images .panel-body{padding:12px}#galleryGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.portrait-layout{grid-template-columns:82px minmax(0,1fr);gap:10px}}
+
+</style>
+</head>
 <body>
 <header class="topbar">
   <div class="topbar-logo">websites<span class="tld">.co.zw</span><span class="flag"><i></i><i></i><i></i></span></div>
@@ -522,7 +569,7 @@ body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.sc
       <div class="panel" id="fashionPanel" hidden><div class="panel-head"><h2>Brand story &amp; campaign</h2></div><div class="panel-body"></div></div>
       <div class="panel" id="gallery-plain-panel">
         <div class="panel-head"><h2>Gallery photos</h2><span class="fld-hint" style="font-size:12px">Up to 8 photos</span></div>
-        <div class="panel-body"><div class="img-grid" id="galleryGrid"></div>
+        <div class="panel-body"><small>Drag photos or use the arrows to change their order. Save to update your site.</small><div class="img-grid" id="galleryGrid"></div>
           <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><input type="url" aria-label="Gallery photo URL" id="galleryUrl" class="fld-input" style="flex:1;min-width:130px" placeholder="Direct HTTPS image link"><button type="button" id="addGalleryUrl" class="btn btn-sm">Add photo</button></div>
           <small id="galleryFeedback" role="status"></small></div>
       </div>
@@ -699,7 +746,7 @@ body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.sc
             <strong>Couldn't load your products.</strong> <span id="productLoadErrorDetail"></span>
             <button type="button" class="btn btn-ghost btn-sm" style="margin-left:8px" onclick="loadProducts()">Retry</button>
           </div>
-          <div class="product-list" id="productList"><div class="empty-state" id="productEmpty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></span><p>No products yet.<br>Add items with photos, prices, variants and stock status.</p></div></div>
+          <p style="font-size:13px;color:var(--ink2);line-height:1.5">Drag or use the arrows to reorder. Feature one product to show it first. Save to update your storefront.</p><div class="product-list" id="productList"><div class="empty-state" id="productEmpty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></span><p>No products yet.<br>Add items with photos, prices, variants and stock status.</p></div></div>
           <div id="productLimitMsg" style="display:none;margin-top:12px"><div class="upsell-pro upsell"><div class="upsell-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" style="display:inline-block;vertical-align:-3px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></div><div class="upsell-body"><strong>Website includes 6 products</strong><p>Choose the <b>.com upgrade</b> for unlimited products.</p><button class="btn btn-pro btn-sm" style="margin-top:8px" onclick="switchTab('publish',null)">Choose the .com upgrade</button></div></div></div>
           <div id="whatsappStoreUpsell" style="display:none;margin-top:12px"><div class="upsell"><div class="upsell-ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></div><div class="upsell-body"><strong>Your store is ready</strong><p>Customers can already browse, add to cart, and order via WhatsApp — free, no upgrade needed. Want to accept payments online too? Connect Paynow above.</p></div></div></div>
         </div>
@@ -1903,14 +1950,16 @@ function renderProducts() {
   var limitMsg = document.getElementById("productLimitMsg");
   var waUpsell = document.getElementById("whatsappStoreUpsell");
   var isPro = (window.state && window.state.site && window.state.site.plan === 'pro');
-  var products = state.productsV2 || [];
+  const order=state.content?.theme?.productOrder;
+  const rank=new Map((Array.isArray(order)?order:[]).map((id,i)=>[id,i]));
+  const products=[...(state.productsV2||[])].sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
   window.syncGroups?.();window.drawBrand?.();
   empty.style.display = products.length === 0 ? '' : 'none';
   limitMsg.style.display = (!isPro && products.length >= STARTER_PRODUCT_LIMIT) ? 'block' : 'none';
   if (waUpsell) waUpsell.style.display = (products.length > 0) ? 'block' : 'none';
   list.querySelectorAll('.product-card').forEach(function(c) { c.remove(); });
 
-  products.forEach(function(p) {
+  products.forEach(function(p,index) {
     var card = document.createElement("div");
     card.className = "product-card";
     card.dataset.pid = p.id;
@@ -2010,6 +2059,7 @@ function renderProducts() {
       }
       label.append(field);card.querySelector('.product-card-body').prepend(label);
     }
+    productTools(card,products,index);
     list.insertBefore(card, empty);
   });
 }
@@ -2292,7 +2342,68 @@ function showProgress(type,show){var p=document.getElementById(type+"Progress");
 window.removeImage=function(type){delete state.images[type];renderImagePreviews();updateImgCount();markDirty();};
 function renderImagePreviews(){["logo","hero","schoolStory","schoolPortrait"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
 function updateImgCount(){document.getElementById("imgCount").textContent=countImages()+" / "+STARTER_IMAGE_LIMIT+" uploaded";}
-function renderGallery(){window.drawBrand?.();var grid=document.getElementById("galleryGrid");grid.innerHTML="";state.gallery.forEach(function(url,i){var wrap=document.createElement("div");wrap.className="img-thumb-wrap";wrap.innerHTML='<img src="'+esc(url)+'" loading="lazy"><button class="img-thumb-remove" onclick="removeGalleryImg('+i+')">×</button>';grid.appendChild(wrap);});if(state.gallery.length<8){var add=document.createElement("div");add.className="img-thumb-add";add.innerHTML='<input type="file" accept="image/*" onchange="handleGalleryUpload(this)"><span>+</span>';grid.appendChild(add);}}
+
+function orderBar(node,kind,index,length,onMove){
+  const bar=document.createElement('div');bar.className='order-tools';
+  const number=document.createElement('span');number.textContent=String(index+1).padStart(2,'0');bar.append(number);
+  for(const [offset,glyph] of [[-1,'←'],[1,'→']]){
+    const button=document.createElement('button');button.type='button';button.textContent=glyph;
+    button.disabled=index+offset<0||index+offset>=length;
+    button.title='Move '+kind+' '+(index+1)+(offset<0?' earlier':' later');
+    button.setAttribute('aria-label',button.title);
+    button.onclick=e=>{e.stopPropagation();onMove(index,index+offset)};
+    bar.append(button);
+  }
+  node.draggable=true;
+  node.addEventListener('dragstart',e=>{
+    if(e.target.closest('input,textarea,select,button'))return e.preventDefault();
+    e.dataTransfer.setData('application/x-site-'+kind,String(index));e.dataTransfer.effectAllowed='move';
+  });
+  node.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-site-'+kind)){e.preventDefault();node.classList.add('drop-target')}});
+  node.addEventListener('dragleave',()=>node.classList.remove('drop-target'));
+  node.addEventListener('drop',e=>{
+    node.classList.remove('drop-target');
+    const from=e.dataTransfer.getData('application/x-site-'+kind);if(!from)return;
+    e.preventDefault();if(Number(from)!==index)onMove(Number(from),index);
+  });
+  return bar;
+}
+window.orderBar=orderBar;
+function movePhoto(from,to){
+  state.gallery.splice(to,0,state.gallery.splice(from,1)[0]);
+  renderGallery();markDirty();
+}
+function renderGallery(){
+  const grid=document.getElementById('galleryGrid');grid.replaceChildren();
+  state.gallery.forEach((url,i)=>{
+    const tile=document.createElement('div');tile.className='gallery-tile';
+    const wrap=document.createElement('div');wrap.className='img-thumb-wrap';
+    const img=new Image();img.src=url;img.alt='Photo '+(i+1);img.loading='lazy';img.draggable=false;
+    const remove=document.createElement('button');remove.type='button';remove.className='img-thumb-remove';remove.textContent='×';
+    remove.setAttribute('aria-label','Remove photo '+(i+1));remove.onclick=()=>window.removeGalleryImg(i);
+    wrap.append(img,remove);tile.append(wrap,orderBar(tile,'photo',i,state.gallery.length,movePhoto));grid.append(tile);
+  });
+  if(state.gallery.length<8){
+    const add=document.createElement('div');add.className='img-thumb-add';
+    add.innerHTML='<input type="file" aria-label="Add gallery photo" accept="image/*" onchange="handleGalleryUpload(this)"><span>＋ Add photo</span>';grid.append(add);
+  }
+  window.drawBrand?.();
+}
+function productTools(card,products,index){
+  const theme=state.content.theme??={},id=products[index].id;
+  const bar=orderBar(card,'product',index,products.length,(from,to)=>{
+    const ids=products.map(p=>p.id);ids.splice(to,0,ids.splice(from,1)[0]);
+    theme.productOrder=ids;renderProducts();markDirty();
+  });
+  const star=document.createElement('button');star.type='button';star.className='feature-choice';
+  const main=theme.featuredProduct===id;star.setAttribute('aria-pressed',String(main));
+  star.textContent=main?'★ Featured':'☆ Feature';star.title=main?'Remove as main product':'Show first on the storefront';
+  star.onclick=()=>{theme.featuredProduct=main?'':id;renderProducts();markDirty()};
+  if(products[index].status==='draft'&&!main){star.disabled=true;star.title='Activate this product first'}
+  bar.append(star);card.querySelector('.product-card-head').after(bar);
+}
+
+
 window.handleGalleryUpload=async function(input){var file=input.files[0];if(!file)return;if(countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}var url=await uploadToR2(file,"gallery");if(!url){toast("Upload failed","err");return;}addGalleryPhoto(url);};
 function addGalleryPhoto(url){
   if(state.gallery.includes(url))return toast('That photo is already in your gallery');
@@ -3838,6 +3949,8 @@ function refreshRepPhotos(section, idx, item) {
 function isFashion(){return ['boutique-fashion','fashion-retail'].includes(g('f_template'))}
 function brandSettings(){return ((window.state.content.theme??={}).fashion??={})}
 function drawBrand(){
+ document.getElementById('lookOptions')?.remove();
+ document.querySelectorAll('#galleryGrid .look-select').forEach(el=>el.remove());
  const panel=document.getElementById('fashionPanel');
  if(!panel||!window.state?.content)return;
  panel.hidden=!isFashion();if(panel.hidden)return;
@@ -3852,43 +3965,61 @@ function drawBrand(){
    label.append(el);box.append(label);return el;
  }
  field('style','Store appearance',retail?['','Modern Retail','Luxury Boutique','Bold Streetwear']:['','Minimal','Heritage','Urban']);
- const portrait=field('portrait','Founder photo URL · independent of the gallery');
+
+ const picker=document.createElement('div');picker.className='portrait-layout';
+ const preview=document.createElement('div');preview.className='portrait-frame';
+ const tools=document.createElement('div');picker.append(preview,tools);box.append(picker);
+ const portrait=field('portrait','Paste an image link');
+ const source=document.createElement('details');source.innerHTML='<summary>Use a photo URL</summary>';source.append(portrait.parentElement);
  const file=document.createElement('input');file.type='file';file.accept='image/jpeg,image/png,image/webp';file.setAttribute('aria-label','Upload founder portrait');
+ const upload=document.createElement('label');upload.className='studio-upload';upload.append('Upload portrait',file);
+ const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.className='studio-remove';
+ const name=document.createElement('strong');name.textContent='Founder portrait';
+ tools.append(name,upload,remove,source);
+ const refresh=()=>{
+   preview.replaceChildren();remove.hidden=!/^https:\/\//i.test(portrait.value);
+   if(!remove.hidden){const img=new Image();img.src=portrait.value;img.alt='Founder';preview.append(img)}
+   else preview.textContent='Portrait';
+ };
+ refresh();portrait.addEventListener('input',refresh);
+ remove.onclick=()=>{portrait.value='';portrait.oninput();refresh()};
  file.onchange=async()=>{if(!file.files.length)return;file.disabled=true;
-   try{const url=await window.uploadToR2(file.files[0],'services');if(!url)throw Error();portrait.value=url;portrait.oninput();drawBrand()}
-   catch{toast('Founder upload failed. Please try again.','err')}finally{file.disabled=false}};
- box.append(file);
- if(/^https:\/\//i.test(f.portrait)){const img=new Image();img.src=f.portrait;img.width=92;img.alt='Founder';box.append(img)}
- field('caption','Portrait caption · founder name and role');
+   try{const url=await window.uploadToR2(file.files[0],'services');if(!url)throw Error();portrait.value=url;portrait.oninput();refresh()}
+   catch{toast('Founder upload failed. Please try again.','err')}finally{file.disabled=false;file.value=''}};
+ field('caption','Name and role');
  field('quote','Founder quote');
- const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=f.film!==false;
- toggle.onchange=()=>{f.film=toggle.checked;window.markDirty()};
- const lab=document.createElement('label');lab.append(toggle,' Show campaign film · add the video below');box.append(lab);
- field('track','Optional soundtrack · HTTPS audio URL');
- field('trackName','Track title');
- const title=document.createElement('h3');title.textContent='Link photos to products';box.append(title);
- const hint=document.createElement('p');hint.style.cssText='font-size:13px;line-height:1.55;color:var(--ink2);margin:6px 0 12px';
- hint.textContent='Optional. Choose the item shown in each photo. Shoppers can tap “Shop item” on that photo to see the price and options. Leave other photos unlinked.';
- const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=f.shopLooks!==false;
- const shopLabel=document.createElement('label');shopLabel.append(enabled,' Show shopping buttons on linked photos');
- const rows=document.createElement('div');rows.hidden=!enabled.checked;
- enabled.onchange=()=>{rows.hidden=!enabled.checked;f.shopLooks=enabled.checked;window.markDirty()};
- box.append(hint,shopLabel,rows);
- if(!window.state.gallery.length)rows.textContent='Add a photo to your gallery below to get started.';
+ function switcher(parent,key,text,change){
+   const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=f[key]!==false;
+   toggle.onchange=()=>{f[key]=toggle.checked;change?.(toggle.checked);window.markDirty()};
+   const lab=document.createElement('label');lab.className='studio-switch';lab.append(text,toggle);parent.append(lab);
+ }
+ switcher(box,'film','Show campaign film');
+ const music=document.createElement('div');music.className='studio-music';box.append(music);
+ const settings=document.createElement('div');
+ switcher(music,'musicEnabled','♫  Floating music player',v=>settings.hidden=!v);
+ settings.hidden=f.musicEnabled===false;
+ const track=field('track','SoundCloud track or direct audio URL');track.maxLength=2048;track.placeholder='https://soundcloud.com/artist/track';
+ const trackName=field('trackName','Track title');trackName.placeholder='Song · Artist';
+ const info=document.createElement('small');info.textContent='Visitors choose when to play. Use a public, embeddable track or an HTTPS audio file.';
+ settings.append(track.parentElement,trackName.parentElement,info);music.append(settings);
+ const grid=document.getElementById('galleryGrid');
+ const opts=document.createElement('div');opts.id='lookOptions';
+ switcher(opts,'shopLooks','Link photos to products',v=>grid.classList.toggle('no-links',!v));
+ grid.classList.toggle('no-links',f.shopLooks===false);
+ grid.before(opts);
  f.looks??={};
- window.state.gallery.forEach((url,i)=>{
-   const select=document.createElement('select');select.className='fld-input';select.setAttribute('aria-label','Product for photo '+(i+1));
-   select.add(new Option('No product · photo only',''));
+ grid.querySelectorAll('.gallery-tile').forEach((tile,i)=>{
+   const url=window.state.gallery[i];
+   const select=document.createElement('select');select.className='fld-input look-select';select.setAttribute('aria-label','Product for photo '+(i+1));
+   select.add(new Option('Photo only',''));
    for(const p of window.state.productsV2)select.add(new Option(p.name,p.id));
-   if(f.looks[url]&&!Array.from(select.options).some(o=>o.value===f.looks[url]))select.add(new Option('Unavailable item · choose another',f.looks[url]));
+   if(f.looks[url]&&!Array.from(select.options).some(o=>o.value===f.looks[url]))select.add(new Option('Unavailable item',f.looks[url]));
    select.value=f.looks[url]||'';
    select.onchange=()=>{if(select.value)f.looks[url]=select.value;else delete f.looks[url];window.markDirty()};
-   const row=document.createElement('div');row.style.cssText='display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)';
-   const thumb=new Image();thumb.src=url;thumb.loading='lazy';thumb.alt='Photo '+(i+1);thumb.style.cssText='width:72px;height:84px;object-fit:cover;border-radius:8px';
-   const label=document.createElement('label');label.className='fld-label';label.textContent='Photo '+(i+1);
-   select.style.cssText='display:block;width:100%;min-width:0;text-overflow:ellipsis;margin-top:5px';
-   label.append(select);row.append(thumb,label);rows.append(row);
+   tile.append(select);
  });
+
+
 }
 function syncGroups(){
  if(!isFashion()||!window.state?.content)return;
@@ -4026,7 +4157,12 @@ function renderGalleryItemV3(item, idx) {
         '<div class="fld-group"><label class="fld-label">Media type</label><label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);padding:9px 0;cursor:pointer"><input type="checkbox" ' + (isVideo ? "checked" : "") + ' onchange="toggleGalleryItemVideoV3(' + idx + ',this.checked)"> This is a video</label></div>'
       )
     + (isVideo ? fldV3("Video URL", "", item.video_url, "Direct .mp4 link, or a hosted video URL", "updateGalleryItemV3(" + idx + ",'video_url',this.value)") : "");
-  return makeRepItemV3(item.caption || (isVideo ? "Video" : "Photo"), body, "removeGalleryItemV3(" + idx + ")");
+  const node=makeRepItemV3(item.caption || (isVideo ? "Video" : "Photo"), body, "removeGalleryItemV3(" + idx + ")");
+  node.append(window.orderBar(node,'portfolio',idx,v3state.richGallery.length,(from,to)=>{
+    const items=v3state.richGallery;items.splice(to,0,items.splice(from,1)[0]);
+    renderRepListV3("gallery-rich-rep-list",items,renderGalleryItemV3,"gallery-rich-rep-empty");window.markDirty();
+  }));
+  return node;
 }
 window.updateRoomFeaturesV3=function(idx,val){if(v3state.rooms[idx]){v3state.rooms[idx].features=val.split("\n").map(function(s){return s.trim();}).filter(Boolean);window.markDirty();}};
 

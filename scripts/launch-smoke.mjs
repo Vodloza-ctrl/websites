@@ -1359,6 +1359,29 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    const editorPage=await (await render.fetch(new Request(demo.demo_url.split('?')[0]+'?preview_token=fixture_editor'),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
    assert.ok(editorPage.includes('WCZ_PROMPT_REF = "'+ref+'"'));
    assert.ok(editorPage.includes('WCZ_CLAIM_REF = "'+ref+'"'));
+
+   sqlite.exec('SAVEPOINT merchandise');
+   const draft=JSON.parse(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(demo.id).content);
+   draft.theme.productOrder=[simple.product.id,created.product.id,second.product.id];
+   draft.theme.featuredProduct=second.product.id;
+   draft.theme.fashion={track:'https://soundcloud.com/example/title',trackName:'Studio preview'};
+   for(const template of ['boutique-fashion','fashion-retail','bold-retail','grocery-fmcg','hardware-store','school-institution']){
+     sqlite.prepare('UPDATE sites SET template_id=?,content=? WHERE id=?').run(template,JSON.stringify(draft),demo.id);
+     const html=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+     assert.deepEqual([...html.matchAll(/class="wcz-prod-card" data-cat="[^"]*" data-id="([^"]+)"/g)].map(m=>m[1]),[second.product.id,simple.product.id,created.product.id],template);
+     assert.equal(html.split('class="wcz-main-label"').length,2,template);
+     if(template.includes('fashion')){
+       assert.ok(html.includes('data-src="https://w.soundcloud.com/player/'));
+       if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.sound.'+template,html);
+     }
+   }
+   draft.theme.fashion.musicEnabled=false;draft.theme.featuredProduct='missing';
+   sqlite.prepare("UPDATE sites SET template_id='boutique-fashion',content=? WHERE id=?").run(JSON.stringify(draft),demo.id);
+   const disabled=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+   assert.ok(!disabled.includes('id="store-sound"')&&!disabled.includes('class="wcz-main-label"'));
+   sqlite.exec('ROLLBACK TO merchandise; RELEASE merchandise');
+   console.log('Product order, featured placement, stale ID, SoundCloud and music disable passed');
+
    sqlite.exec('SAVEPOINT offline');
    sqlite.prepare('DELETE FROM demo_prompt_access WHERE site_id=?').run(demo.id);
    const offline=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
