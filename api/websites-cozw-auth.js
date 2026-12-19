@@ -3212,6 +3212,12 @@ async function merchantDashboard(request,env,origin){
        WHERE owner_id=?1 AND link_id=?2 AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}`:
       'DELETE FROM merchant_copy WHERE owner_id=?1 AND link_id=?2';
     if(!(await db.prepare(query).bind(owner,String(body.id||'')).run()).meta.changes)return conflict();
+  }else if(action==='enableOrders'||action==='disableOrders'){
+    const query=action==='enableOrders'?
+      `INSERT OR REPLACE INTO merchant_order_access(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links
+       WHERE owner_id=?1 AND link_id=?2 AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}`:
+      'DELETE FROM merchant_order_access WHERE owner_id=?1 AND link_id=?2';
+    if(!(await db.prepare(query).bind(owner,String(body.id||'')).run()).meta.changes)return conflict();
   }else if(action==='enableProducts'||action==='disableProducts'){
     const query=action==='enableProducts'?
       `INSERT OR REPLACE INTO merchant_products(owner_id,link_id) SELECT owner_id,link_id FROM merchant_links
@@ -3229,6 +3235,7 @@ async function merchantDashboard(request,env,origin){
     await db.prepare("DELETE FROM merchant_links WHERE owner_id=?1 AND link_id=?2").bind(owner,String(body.id||'')).run();
   }else if(action!=='status')return reply({},400);
   const row=await db.prepare(`SELECT link_id id,site_id site,ending,expires,activated,verified,unixepoch() serverTime,
+    EXISTS(SELECT 1 FROM merchant_order_access g WHERE g.link_id=merchant_links.link_id) orderAccess,
     EXISTS(SELECT 1 FROM merchant_images g WHERE g.link_id=merchant_links.link_id) imagesEnabled,
     EXISTS(SELECT 1 FROM merchant_copy g WHERE g.link_id=merchant_links.link_id) copyEnabled,
     EXISTS(SELECT 1 FROM merchant_products g WHERE g.link_id=merchant_links.link_id) products FROM merchant_links
@@ -3248,15 +3255,16 @@ export class MerchantDirectory extends WorkerEntrypoint {
     const data=form?JSON.parse(form.get('data')):await req.json();
     const {phone,action,proof,ts}=data;
     const env=this.env,db=env.DB;
-    if(action==='sales-stages'&&env.SESSION_SECRET&&Array.isArray(data.ids)&&data.ids.length<=150&&data.ids.every(i=>/^[0-9a-f]{32}$/.test(i))){
+    if(action==='sales-stages'&&env.SESSION_SECRET&&Array.isArray(data.ids)&&data.ids.length<=150&&data.ids.every(i=>/^(?:[0-9a-f]{32}|site_[a-f0-9]{16,24})$/.test(i))){
       const rows=await Promise.all(data.ids.map(async id=>{
+        if(id.startsWith('site_'))return {id,site:id};
         const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('whatsapp-draft-v1:'+id));
         return {id,site:'site_'+Array.from(new Uint8Array(hash).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('')};
       }));
       const stages=await db.prepare(`SELECT json_extract(j.value,'$.id') demo,
         CASE WHEN EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.purpose='publish' AND p.status='paid') THEN 'verified purchase'
           WHEN EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.status='pending') THEN 'awaiting payment'
-          WHEN c.created<unixepoch()-3600 THEN 'checkout incomplete' ELSE 'claimed' END stage
+          WHEN EXISTS(SELECT 1 FROM payments p WHERE p.site_id=c.site_id AND p.kind='site_plan' AND p.status IN ('failed','cancelled')) THEN 'payment review' WHEN c.created<unixepoch()-3600 THEN 'checkout incomplete' ELSE 'claimed' END stage
         FROM json_each(?1) j JOIN direct_claim c ON c.site_id=json_extract(j.value,'$.site')`).bind(JSON.stringify(rows)).all();
       return Response.json(Object.fromEntries(stages.results.map(r=>[r.demo,r.stage])));
     }
@@ -3268,11 +3276,38 @@ export class MerchantDirectory extends WorkerEntrypoint {
     // Only reachable through MerchantDirectory on the gateway's private service binding.
     if(action==='domain-search'&&Number.isInteger(ts)&&Math.abs(nowSec()-ts)<900){
       const config=await db.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
-      if(!data.query)return Response.json(config);
+      if(!data.query)return Response.json({...config,rates:chatRates});
       if(!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(data.query)||!['co.zw','com'].includes(data.tld))return Response.json({error:'invalid'});
       const r=await searchNames({query:data.query,tld:data.tld},env,'https://www.websites.co.zw');
       if(!r.ok)return Response.json({error:'unknown'});
       return Response.json({...config,...await r.json()});
+    }
+    if(action==='shop-orders'&&Number.isInteger(ts)&&Math.abs(ts-nowSec())<900){
+      const access=`FROM merchant_links m JOIN merchant_order_access g ON g.link_id=m.link_id AND g.owner_id=m.owner_id
+        JOIN sites s ON s.id=m.site_id AND s.owner_id=m.owner_id JOIN owners o ON o.id=m.owner_id
+        WHERE m.phone_hash=?1 AND m.activated<=?2 AND g.enabled_at<=?2 AND m.expires>unixepoch() AND o.is_demo=0 AND coalesce(s.is_prospect_demo,0)=0`;
+      const scope=await db.prepare('SELECT m.link_id,s.id,substr(s.site_name,1,60) title '+access).bind(identity,ts).first();
+      if(!scope)return Response.json({disabled:true});
+      const {op,link,id,state}=data;
+      const stale=()=>Response.json({stale:true});
+      if(op==='list'){
+        const rows=await db.prepare(`SELECT id,status,total_usd FROM orders WHERE site_id=?3
+          AND EXISTS(SELECT 1 ${access} AND m.link_id=?4 AND m.site_id=?3)
+          ORDER BY created_epoch DESC,rowid DESC LIMIT 10`).bind(identity,ts,scope.id,scope.link_id).all();
+        return Response.json({title:scope.title,link:scope.link_id,rows:rows.results});
+      }
+      if(link!==scope.link_id||typeof id!=='string'||!['new','paid'].includes(state))return stale();
+      const next=state==='new'?'confirmed':'delivered';
+      const condition=`site_id=?3 AND id=?4 AND status=?5 AND coalesce(needs_review,0)=0 AND EXISTS(SELECT 1 ${access} AND m.link_id=?6 AND m.site_id=?3)`;
+      const args=[identity,ts,scope.id,id,state,link];
+      if(op==='preview'){
+        const order=await db.prepare('SELECT total_usd FROM orders WHERE '+condition).bind(...args).first();
+        return order?Response.json({title:scope.title,next,total:order.total_usd}):stale();
+      }
+      if(op!=='apply'||!Number.isFinite(data.total))return stale();
+      const result=await db.prepare('UPDATE orders SET status=?7,updated_at=?8 WHERE '+condition+' AND total_usd=?9')
+        .bind(...args,next,new Date().toISOString(),data.total).run();
+      return result.meta.changes===1?Response.json({next,title:scope.title}):stale();
     }
     if(action==='editing'&&Number.isInteger(ts)){
       const row=await db.prepare(`SELECT m.link_id link,substr(s.site_name,1,70) title,s.template_id='school-institution' school,
@@ -3817,6 +3852,7 @@ async function merchantImages(env,identity,data,photo){
 }
 
 // Available only on the existing private MerchantDirectory service binding.
+const chatRates=Object.freeze({annual:30,upgrade:50,discount:5});
 async function nativeCheckout(env,data,sender){
  const db=env.DB,{phone,op,secret,site}=data,now=nowSec(),origin='https://www.websites.co.zw';
  const q=(s,...v)=>db.prepare(s).bind(...v);
@@ -3911,7 +3947,7 @@ async function nativeCheckout(env,data,sender){
  const active=order.status==='published'&&['starter','pro'].includes(order.plan);
  const renewal=data.renew===true;
  const tier=renewal?order.plan:order.tier;
- const annual=tier==='pro'?50:30,amount=annual-(!renewal&&order.promo?5:0);
+ const annual=tier==='pro'?chatRates.upgrade:chatRates.annual,amount=annual-(!renewal&&order.promo?chatRates.discount:0);
  const payer=String(data.payer||'');
  const session=async fn=>{
   const token=uid(48);

@@ -151,6 +151,9 @@ export function mount(root,sites){
 
       }else if(state==='linked'){
         add('div','Send MY SITE to see your status or UNLINK WEBSITE to disconnect. Access expires '+new Date(expires*1000).toLocaleDateString()+'.');
+        add('h3','Shop orders','margin:18px 0 6px;font-size:17px');
+        add('div',data.orderAccess?'Send “Show my orders” from this number. Choose a new enquiry to confirm or a paid order to mark delivered.':'Allow this number to see order totals and status, confirm new enquiries and mark paid orders delivered. Switching websites requires fresh permission. Payment status is protected.');
+        button(data.orderAccess?'Disable order access':'Enable order access',()=>refresh({action:data.orderAccess?'disableOrders':'enableOrders',id}));
         add('h3','Photos and brand colour','margin:18px 0 6px;font-size:17px');
         if(imagesEnabled){
           add('div','Send a photo and choose Logo, Banner or Gallery. You can also add a caption like “Use this as my website banner”.');

@@ -1,0 +1,24 @@
+name: WhatsApp conversation checks
+on:
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  conversations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: codex/whatsapp-direct-pilot
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --no-audit --no-fund miniflare@4.20260730.0
+      - run: node test.mjs
+        working-directory: api/whatsapp-assistant

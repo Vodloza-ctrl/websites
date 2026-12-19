@@ -748,6 +748,28 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal((await lookup()).status,'linked');
   assert.equal((await call({action:'switch',id,site:'other-site'})).status,409);
   assert.equal((await rotate(id)).status,409);
+  const shop=(op='list',extra={})=>lookup('shop-orders',{op,...extra});
+  assert.ok((await shop()).disabled);
+  assert.equal((await call({action:'enableOrders',id})).status,200);
+  assert.equal((await (await call()).json()).orderAccess,1);
+  sqlite.exec(`INSERT INTO orders(id,site_id,status,items_json,total_usd,wa_message,created_at,updated_at,created_epoch)
+    VALUES ('seven-test','site','new','[]',25,'','now','now',unixepoch())`);
+  const scoped=await shop();
+  assert.ok(scoped.rows.some(r=>r.id==='seven-test'));
+  const change={id:'seven-test',link:scoped.link,state:'new',total:25};
+  assert.ok((await shop('list',{phone:'263772345678'})).disabled);
+  assert.ok((await shop('apply',{...change,link:'old'})).stale);
+  assert.ok((await shop('apply',{...change,state:'confirmed'})).stale);
+  assert.equal((await shop('preview',change)).next,'confirmed');
+  assert.ok((await shop('apply',{...change,total:19})).stale);
+  assert.equal((await shop('apply',change)).next,'confirmed');
+  assert.ok((await shop('apply',change)).stale);
+  sqlite.exec("UPDATE orders SET status='paid' WHERE id='seven-test'");
+  assert.equal((await shop('apply',{...change,state:'paid'})).next,'delivered');
+  assert.equal((await call({action:'disableOrders',id})).status,200);
+  assert.ok((await shop()).disabled);
+  sqlite.exec("DELETE FROM orders WHERE id='seven-test'");
+  console.log('Order scope, explicit permission, stale price, protected payment status, fulfilment and revoke passed');
   const product=async(command,media)=>lookup('products',{command,media});
   const approve=async preview=>{
     assert.match(preview.text,/CONFIRM [a-f0-9]{10}/);

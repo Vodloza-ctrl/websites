@@ -475,7 +475,7 @@
       jump.style.cssText="display:inline-block;color:#126052;font-weight:600;margin:0 0 16px;padding:6px 0";
       grid.before(jump);
     }
-    import("/dashboard/merchant.js?v=chat1").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
+    import("/dashboard/merchant.js?v=orders2").then(m=>m.mount(merchant,sites)).catch(()=>{merchant.textContent="WhatsApp site access unavailable. Refresh to retry.";});
     sites = tagDemoSites(sites);
     sub.textContent = sites.length===0 ? "No sites yet" : sites.length+" site"+(sites.length===1?"":"s");
     grid.innerHTML = "";
