@@ -581,9 +581,16 @@ async function handlePublic(request, env, slug, customDomain) {
   try {
     const { html: templateHtml, config } = await getTemplate(templateId, env);
     const simulation=!!(isPreview&&site.status==='draft'&&site.is_prospect_demo&&!site.demo_claimed_at&&(STORE_TEMPLATE_IDS.has(templateId)||templateId==='bold-retail'));
-    const allowTest=simulation&&isDemo&&content.phone&&await env.DB.prepare('SELECT 1 FROM demo_prompt_access WHERE site_id=? AND expires>unixepoch()').bind(site.id).first().catch(()=>null);
+    // Editor previews use a separate, short-lived token. Authorise the test
+    // against the saved Outreach revision only. Never expose its preview token.
+    const enabled=simulation&&await env.DB.prepare(`SELECT s.id,s.owner_id,s.site_name,s.template_id,s.content,pt.token
+      FROM sites s JOIN demo_prompt_access a ON a.site_id=s.id AND a.expires>unixepoch()
+      JOIN preview_tokens pt ON pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo'
+      WHERE s.id=? AND pt.expires_at>unixepoch() AND s.is_prospect_demo=1 AND s.status='draft' AND s.demo_claimed_at IS NULL
+      ORDER BY pt.created_at DESC LIMIT 1`).bind(site.id).first().catch(()=>null);
+    const testRef=enabled?await outreachRevision(enabled,enabled.token):null;
     const extraTokens = await buildTemplateExtras(content,site,config,simulation?
-      {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{promptRef:allowTest?demoToken:null,simulation:true}}:env);
+      {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{promptRef:testRef,simulation:true}}:env);
     const resolved = renderEngine(templateHtml, { ...site, content }, config, extraTokens);
 
     const _docHead = resolved.replace(/^\s*(?:<!--[\s\S]*?-->\s*)*/, '').toLowerCase();
@@ -1368,6 +1375,7 @@ function retailSections(html,c,tpl,simulation,preview){
       link.addEventListener('click',()=>Array.from(document.querySelectorAll('#wcz-cat-filters .fr-cat'))
         .find(b=>b.dataset.cat===link.dataset.shopCollection.trim())?.click());
     });</script></body>`);
+    if(!html.includes('id="drops"'))html=html.replace('Shop now</a>','Get in touch</a>');
     if(!html.includes('id="drops"'))html=html.replace(/<a href="#drops">Drops<\/a>/g,'').replace(/href="#drops"/g,'href="#contact"').replace('Shop the drops','Get in touch');
     if(!html.includes('id="collections"'))html=html.replace(/<a href="#collections">Collections<\/a>/g,'');
   }
@@ -4300,15 +4308,13 @@ async function buildTemplateExtras(c, site, config, env) {
     // Contact always shown regardless of whether there was content),
     // Testimonials/Reviews/Press never linked at all.
     const bfNavItems = [
-      { on: extras.has_services === 'true', href: '#collections', label: 'Collections' },
-      { on: extras.has_products === 'true', href: '#drops', label: 'Drops' },
-      { on: extras.has_gallery === 'true', href: '#gallery', label: 'Gallery' },
-      { on: extras.has_testimonials === 'true', href: '#testimonials', label: 'Testimonials' },
-      { on: extras.show_reviews_section === 'true', href: '#reviews', label: 'Reviews' },
-      { on: extras.show_press_section === 'true', href: '#press', label: 'Press' },
-      { on: extras.has_blog === 'true', href: '/blog', label: 'Blog' },
-      { on: true, href: '#contact', label: 'Contact' },
+      {on:extras.has_products==='true',href:'#drops',label:'Shop now'},
+      {on:extras.has_services==='true',href:'#collections',label:'Collections'},
+      {on:extras.has_gallery==='true',href:'#gallery',label:'Lookbook'},
+      {on:!!c.about,href:'#about',label:'Our story'},
+      {on:true,href:'#contact',label:'Get in touch'}
     ];
+    extras.bf_bag = extras.has_products==='true'&&(env.demoShop||whatsappStoreActive)?'true':'';
     extras.nav_links_html = bfNavItems.filter(i => i.on)
       .map(i => `<a href="${esc(i.href)}">${esc(i.label)}</a>`).join('\n    ');
     extras.mobile_nav_links_html = bfNavItems.filter(i => i.on)

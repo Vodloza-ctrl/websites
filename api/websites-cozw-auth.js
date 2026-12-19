@@ -691,7 +691,7 @@ async function outreachRevision(site, token) {
   return hex.replace(/[0-9a-f]/g,c=>String.fromCharCode(97+parseInt(c,16)));
 }
 
-async function findOutreach(env,ref,phone) {
+async function findOutreach(env,ref,phone,testing=false) {
   if(!/^[a-p]{16}-[a-p]{32}$/.test(ref||''))return null;
   const id='site_'+ref.slice(0,16).replace(/[a-p]/g,c=>(c.charCodeAt(0)-97).toString(16));
   const row=await env.DB.prepare(`SELECT s.*,pt.token FROM sites s JOIN preview_tokens pt
@@ -701,7 +701,12 @@ async function findOutreach(env,ref,phone) {
     ORDER BY pt.created_at DESC LIMIT 1`).bind(id).first();
   if(!row||await outreachRevision(row,row.token)!==ref)return null;
   const contact=JSON.parse(row.content)?.content?.contact;
-  if(!phone||normalizePhone(contact?.phone)!==phone)return null;
+  if(!phone)return null;
+  if(normalizePhone(contact?.phone)!==phone){
+    // Never use the additional tester for claims, purchases or edits.
+    if(!testing||!await env.DB.prepare('SELECT 1 FROM demo_prompt_tester WHERE site_id=? AND digest=? AND expires>unixepoch()')
+      .bind(row.id,await editorDigest('demo-tester:'+row.id+':'+phone)).first())return null;
+  }
   row.expectedEmail=String(contact.email||'').trim().toLowerCase();
   return row;
 }
@@ -3774,7 +3779,7 @@ async function nativeCheckout(env,data,sender){
  const sign=s=>hmac(env.SESSION_SECRET,'native-v1:'+sender+':'+s);
  const req=(body,token='')=>new Request(origin+'/internal',{method:'POST',headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
  if(op==='prompt-demo'){
-  const row=await findOutreach(env,data.ref,phone);
+  const row=await findOutreach(env,data.ref,phone,true);
   if(!row||!/^2637\d{8}$/.test(phone)||!env.PAYMENTS_WORKER)return fail('review');
   if(!await q("SELECT 1 FROM demo_prompt_access WHERE site_id=? AND expires>unixepoch()",row.id).first())return fail('disabled');
   if(!data.confirm)return {brand:row.site_name};

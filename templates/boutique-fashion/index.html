@@ -76,16 +76,20 @@ ul{list-style:none}
 .nav-wa:hover,.nav-wa.wcz-nav-cart-active{background:var(--gold);color:var(--ink)}
 .nav-ham{display:none;flex-direction:column;gap:5px;padding:4px;cursor:pointer}
 .nav-ham span{display:block;width:22px;height:1.5px;background:var(--paper);transition:transform .25s,opacity .25s}
-#nav-mob{
-  display:none;position:fixed;inset:0;z-index:99;
-  background:var(--ink2);
-  flex-direction:column;align-items:center;justify-content:center;gap:32px;
-}
-#nav-mob.open{display:flex}
-#nav-mob a,#nav-mob button{font-family:var(--mono);font-size:1.4rem;letter-spacing:.08em;text-transform:uppercase;opacity:.8}
-#nav-mob a:hover,#nav-mob button:hover{opacity:1;color:var(--gold)}
-.mob-close{position:absolute;top:24px;right:28px;font-size:1.5rem;opacity:.5;cursor:pointer}
-.mob-close:hover{opacity:1}
+#nav-mob{display:none;position:fixed;inset:0;z-index:10001;background:#10101070;backdrop-filter:blur(6px)}
+#nav-mob.open{display:block}
+#nav-mob .shop-menu{margin-left:auto;width:min(90vw,420px);height:100%;overflow:auto;background:var(--ink2);color:var(--paper);padding:clamp(20px,6vw,36px);display:flex;flex-direction:column}
+.menu-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:28px;font:600 .9rem var(--mono);letter-spacing:.08em;text-transform:uppercase;overflow-wrap:anywhere}
+.mob-close{border:1px solid var(--line);border-radius:50%;font-size:1.1rem;width:44px;height:44px;flex:none}
+#nav-mob .mob-link{display:flex;align-items:center;justify-content:space-between;font-size:clamp(1.3rem,5.5vw,1.7rem);font-weight:500;letter-spacing:-.025em;padding:17px 0;border-bottom:1px solid var(--line)}
+#nav-mob .mob-link:after{content:'↗';font-size:1rem;color:var(--gold)}
+#nav-mob .mob-link:first-of-type{border-top:1px solid var(--line)}
+#nav-mob .mob-link:hover{color:var(--gold)}
+.menu-space{flex:1;min-height:30px}
+.bag-link{background:var(--paper);color:var(--ink);padding:17px;border-radius:6px;font-weight:600;margin-bottom:env(safe-area-inset-bottom)}
+body.bf-menu-open{overflow:hidden}
+#nav-ham{min-width:44px;min-height:44px;align-items:center;justify-content:center}
+@media(max-width:1050px){#nav .nav-links{display:none}#nav .nav-ham{display:flex}}
 
 /* ── HERO ────────────────────────────────────────────── */
 #hero{
@@ -312,22 +316,25 @@ footer{
   </a>
   <div class="nav-links">
     {{nav_links_html}}
-    <button class="nav-wa" id="wcz-nav-cart" onclick="wczNavCta()">
+    {{#if bf_bag}}<button class="nav-wa" id="wcz-nav-cart" onclick="wczNavCta()">
       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
       <span id="wcz-nav-cart-label">Order online</span>
       <span class="wcz-nav-cart-count" id="wcz-nav-cart-count" style="display:none">0</span>
-    </button>
+    </button>{{/if}}
   </div>
-  <div class="nav-ham" id="nav-ham" aria-label="Open menu">
+  <button class="nav-ham" id="nav-ham" aria-label="Open menu" aria-controls="nav-mob" aria-expanded="false">
     <span></span><span></span><span></span>
-  </div>
+  </button>
 </nav>
 
 <!-- MOBILE NAV -->
-<div id="nav-mob">
-  <span class="mob-close" id="mob-close">&#x2715;</span>
-  {{mobile_nav_links_html}}
-  <button onclick="wczCartToggle();document.getElementById('nav-mob').classList.remove('open')" style="color:var(--gold);background:none;border:none;font-family:var(--mono);font-size:1.4rem;letter-spacing:.08em;text-transform:uppercase;cursor:pointer">My cart</button>
+<div id="nav-mob" role="dialog" aria-modal="true" aria-label="Shop menu">
+  <div class="shop-menu">
+    <div class="menu-top">{{business_name}}<button class="mob-close" id="mob-close" aria-label="Close menu">&#x2715;</button></div>
+    {{mobile_nav_links_html}}
+    <div class="menu-space"></div>
+    {{#if bf_bag}}<button class="bag-link" id="bf-open-bag">Shopping bag<span id="bf-bag-count"></span></button>{{/if}}
+  </div>
 </div>
 
 <!-- HERO -->
@@ -341,7 +348,7 @@ footer{
       <h1 class="hero-h1">{{bf_hero_headline_html}}</h1>
       <p class="hero-sub">{{tagline}}</p>
       <div class="hero-actions">
-        <a href="#drops" class="btn-primary">Shop the drops</a>
+        <a href="#drops" class="btn-primary">Shop now</a>
         <a href="{{wa_href_general}}" class="btn-ghost" target="_blank" rel="noopener">WhatsApp us</a>
       </div>
     </div>
@@ -404,7 +411,7 @@ footer{
   <div class="wrap">
     <div class="sec-head reveal">
       <div class="sec-eyebrow">Available now</div>
-      <h2 class="sec-h2">The drops</h2>
+      <h2 class="sec-h2">Shop the collection</h2>
       <p class="sec-sub">Order on WhatsApp — we confirm same day.</p>
     </div>
     <div class="drops-filter-bar" id="wcz-cat-filters">
@@ -423,7 +430,7 @@ footer{
   <div class="wrap">
     <div class="sec-head reveal">
       <div class="sec-eyebrow">The culture</div>
-      <h2 class="sec-h2">Gallery</h2>
+      <h2 class="sec-h2">Lookbook</h2>
     </div>
   </div>
   <div style="max-width:1160px;margin:0 auto;padding:0 24px">
@@ -522,10 +529,7 @@ footer{
     <div class="footer-inner">
       <div class="footer-brand">{{business_name}}</div>
       <div class="footer-links">
-        <a href="#collections">Collections</a>
-        <a href="#drops">Drops</a>
-        <a href="#gallery">Gallery</a>
-        <a href="#contact">Contact</a>
+        {{nav_links_html}}
       </div>
     </div>
     <div class="footer-copy">&#169; {{current_year}} {{business_name}} &#8212; powered by websites.co.zw</div>
@@ -555,11 +559,22 @@ var ham  = document.getElementById('nav-ham');
 var mob  = document.getElementById('nav-mob');
 var mcls = document.getElementById('mob-close');
 if(ham && mob){
-  ham.addEventListener('click', function(){ mob.classList.add('open'); });
-  if(mcls) mcls.addEventListener('click', function(){ mob.classList.remove('open'); });
-  mob.querySelectorAll('a').forEach(function(a){
-    a.addEventListener('click', function(){ mob.classList.remove('open'); });
-  });
+  function menu(on){
+    mob.classList.toggle('open',on);document.body.classList.toggle('bf-menu-open',on);
+    ham.setAttribute('aria-expanded',String(on));(on?mcls:ham).focus({preventScroll:true});
+  }
+  ham.onclick=function(){menu(true)};
+  mob.onclick=function(e){
+    if(e.target.closest('#bf-open-bag')){menu(false);window.wczCartToggle?.();return}
+    if(e.target===mob||e.target.closest('a,#mob-close'))menu(false);
+  };
+  mob.onkeydown=function(e){
+    if(e.key==='Escape')menu(false);
+    if(e.key!=='Tab')return;
+    var nodes=mob.querySelectorAll('a,button'),last=nodes[nodes.length-1];
+    if(e.shiftKey&&document.activeElement===mcls){e.preventDefault();last.focus()}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();mcls.focus()}
+  };
 }
 
 // ── REVEAL ─────────────────────────────────────────────

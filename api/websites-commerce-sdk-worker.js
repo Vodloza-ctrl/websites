@@ -844,6 +844,8 @@ function cartRender() {
   if (fab) fab.style.display = cnt > 0 ? 'flex' : 'none';
   if (fabCount) fabCount.textContent = cnt;
 
+  var bag=document.getElementById('bf-bag-count');
+  if(bag)bag.textContent=cnt?' ('+cnt+')':'';
   var navBtn   = document.getElementById('wcz-nav-cart');
   var navLabel = document.getElementById('wcz-nav-cart-label');
   var navBadge = document.getElementById('wcz-nav-cart-count');
@@ -1419,8 +1421,8 @@ function openDemoCheckout(items,physical,fromCart){
   };
   const close=()=>dialog.close();
   document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();
-  line('strong','DEMO SHOP · Simulation');
-  line('p','No order, money transfer or phone request in this simulation.');
+  line('strong','Preview checkout');
+  line('small','Try your bag without placing an order.');
   let cents=0;
   const counts=new Map();
   for(const item of items){
@@ -1429,9 +1431,14 @@ function openDemoCheckout(items,physical,fromCart){
     const price=cartParsePrice(sku?.price||p?.price||'');
     const key=item.product_id+':'+(item.variant_id||'');
     const units=(counts.get(key)||0)+item.qty;counts.set(key,units);
-    if(!p||p.stock==='out'||(p._variantMatrix?.length&&!sku)||price==null||!Number.isInteger(item.qty)||item.qty<1||units>(sku?.stock??p._available??Infinity)){
-      line('p','Check the quantity and available sizes in your bag.');button('Back',close);return;
+    if(!p||p.stock==='out'||(p._variantMatrix?.length&&!sku)||!Number.isFinite(price)||!Number.isInteger(item.qty)||item.qty<1||units>(sku?.stock??p._available??Infinity)){
+      const available=sku?.stock??p?._available;
+      const reason=!p?'This item is no longer listed.':p._variantMatrix?.length&&!sku?'Select a size and colour.':
+        !Number.isFinite(price)?'This item needs a price.':available===0||p.stock==='out'?'This option is sold out. Choose another.':
+        'Only '+available+' available. Reduce the quantity in your bag.';
+      line('p',(p?.name?p.name+' · ':'')+reason);button('Back to bag',close);return;
     }
+    if(p._sampleStock)line('small','Sample stock for the demo only');
     cents+=Math.round(price*100)*item.qty;
     line('div',item.qty+' × '+p.name+' '+Object.values(sku?.option_values||{}).join(' / ')+' · US$'+(price*item.qty).toFixed(2));
   }
@@ -1443,6 +1450,14 @@ function openDemoCheckout(items,physical,fromCart){
   for(const v of physical?['Collection','Delivery']:['Digital delivery'])method.add(new Option(v,v));
   const note=line('small','');
   method.onchange=()=>note.textContent=method.value==='Delivery'?'Sample delivery. Delivery fees excluded.':'';
+  if(WCZ_PROMPT_REF){
+    line('hr','');line('strong','Real US$1 EcoCash test');
+    line('small','Confirm in WhatsApp, then DECLINE the phone prompt. Approval pays Websites Zimbabwe US$1. It does not buy these items.');
+    const a=line('a','Request US$1 prompt via WhatsApp ↗');
+    a.style.cssText='display:block;background:#123e35;color:#fff;padding:14px 10px;border-radius:10px;text-align:center;font-weight:700;margin:14px 0';
+    a.target='_blank';a.rel='noopener noreferrer';a.href='https://wa.me/263791121374?text='+encodeURIComponent('Test EcoCash '+WCZ_PROMPT_REF);
+    line('hr','');
+  }
   button('Simulate EcoCash prompt',()=>{
     const chosen=method.value;
     dialog.replaceChildren();line('strong','SIMULATED PROMPT');line('h2',total);
@@ -1455,12 +1470,7 @@ function openDemoCheckout(items,physical,fromCart){
     button('Decline simulation',close);
   });
   button('Back to shop',close);
-  if(WCZ_PROMPT_REF){
-    line('hr','');line('strong','Separate live EcoCash test');
-    line('small','Only the invited prospect can request a real US$1 prompt from Websites Zimbabwe. Decline on your phone. Approving will debit your wallet. This cannot buy the items.');
-    const a=line('a','Review live test on WhatsApp ↗');
-    a.target='_blank';a.rel='noopener noreferrer';a.href='https://wa.me/263791121374?text='+encodeURIComponent('Test EcoCash '+WCZ_PROMPT_REF);
-  }
+
 }
 
 function wczOpenCheckout(items, hasPhysical, isCartCheckout, summaryText) {
@@ -1973,6 +1983,11 @@ cartRender();
 // through to all four builders. Defaults to true (unaffected) when the
 // caller doesn't pass it, so older render-worker versions see no change.
 function buildCommerceModule(products, templateId, contentTheme, ctx) {
+  // Simulate unconfigured stock only in an authorised prospect preview.
+  // Do not change persisted stock, live orders or individual SKU availability.
+  if(ctx?.simulation===true)products=products.map(p=>
+    p.product_type==='physical'&&!p._variantMatrix&&p._available===0
+      ?{...p,stock:'in',_available:null,_sampleStock:true}:p);
   const renderer = resolveRenderer(templateId, contentTheme);
   const addonActive = (ctx && ctx.addonActive === false) ? false : true;
   const storePaymentsEnabled = !!(ctx && ctx.storePaymentsEnabled);

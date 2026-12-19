@@ -133,7 +133,21 @@ export default {
     try {
       const demoAccess=url.pathname.match(/^\/api\/demos\/(site_[a-f0-9]{16})\/prompt-access$/);
       if(demoAccess&&request.method==='POST'){
-        const {enable}=await request.json();
+        const {enable,tester}=await request.json();
+        if(typeof tester==='string'){
+          const phone=normalizeZimPhone(tester),id=demoAccess[1];
+          if(!tester.trim()){
+            await env.DB.prepare('DELETE FROM demo_prompt_tester WHERE site_id=?').bind(id).run();
+            return json({ok:true});
+          }
+          if(!/^2637\d{8}$/.test(phone))return json({error:'Check your number'},400);
+          const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('demo-tester:'+id+':'+phone));
+          const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+          const grant=await env.DB.prepare(`INSERT OR REPLACE INTO demo_prompt_tester(site_id,digest,expires)
+            SELECT site_id,?1,expires FROM demo_prompt_access WHERE site_id=?2 AND expires>unixepoch()`).bind(digest,id).run();
+          return grant.meta.changes?json({ok:true}):json({error:'Enable test first'},409);
+        }
+        if(enable===false)await env.DB.prepare('DELETE FROM demo_prompt_tester WHERE site_id=?').bind(demoAccess[1]).run();
         if(typeof enable!=='boolean')return json({error:'invalid'},400);
         const result=await env.DB.prepare(`INSERT INTO demo_prompt_access(site_id,expires)
           SELECT id,?1 FROM sites WHERE id=?2 AND status='draft' AND is_prospect_demo=1 AND demo_claimed_at IS NULL
@@ -1074,6 +1088,13 @@ async function createDemo() {
 // makes "edit photos in the real editor, then come back later and send"
 // actually work, instead of depending on the original create-tab still
 // being open in your browser.
+async function setTester(id){
+  const tester=prompt('Enter your own WhatsApp number linked to EcoCash to try this checkout. You will confirm the US$1 request in WhatsApp. Leave blank to remove the extra tester.');
+  if(tester===null)return;
+  try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({tester})});
+    alert(tester.trim()?'Open the preview and choose Request US$1 prompt via WhatsApp. Decline on your phone.':'Extra tester removed.')}
+  catch{alert('Check your number and enable the test first.')}
+}
 async function allowPrompt(id,enable){
   if(enable&&!confirm('Allow this prospect to request a real US$1 EcoCash prompt for 24 hours? They must confirm in WhatsApp and decline on their phone. If approved, the money goes to Websites Zimbabwe and requires refund review.'))return;
   try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({enable})});await loadDemos()}
@@ -1103,7 +1124,7 @@ async function loadDemos() {
         '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
         '<td>' + sentDate + '</td>' +
         '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a>' +
-        (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>':'')+'</td>' +
+        (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>'+(d.live?'<button type="button" onclick="setTester(&#39;'+d.id+'&#39;)">Test my number</button>':''):'')+'</td>' +
         '</tr>';
     }).join('');
   } catch (e) {

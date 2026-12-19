@@ -1266,9 +1266,28 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  const ref=page.match(/WCZ_PROMPT_REF = "([a-p-]+)"/)?.[1];
  assert.ok(ref);
  if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE,page);
+ // The editor preview also supports US$1 tests, independent of real inventory.
+ const simple=await (await product('/products',{...item,name:'Sweat',base_price:25})).json();
+ const second=await (await product('/products',{...item,name:'Premium Knit Shirt',base_price:40})).json();
+ sqlite.prepare("INSERT INTO preview_tokens(token,site_id,owner_id,expires_at,created_at) VALUES('fixture_editor',?,'owner',unixepoch()+300,unixepoch())").run(demo.id);
+ try{
+   globalThis.fetch=async u=>new Response(await readFile(new URL('..'+new URL(u).pathname,import.meta.url)));
+   const editorPage=await (await render.fetch(new Request(demo.demo_url.split('?')[0]+'?preview_token=fixture_editor'),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+   assert.ok(editorPage.includes('WCZ_PROMPT_REF = "'+ref+'"'));
+   assert.ok(editorPage.includes('"_sampleStock":true'));
+   if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.simple.html',editorPage);
+   for(const id of [simple.product.id,second.product.id])assert.equal(sqlite.prepare('SELECT stock FROM products WHERE id=?').get(id).stock,0);
+ }finally{globalThis.fetch=old}
  let pushes=0;
  const direct=new MerchantDirectory({}, {...staff,PAYMENTS_WORKER:{fetch:req=>{pushes++;return payments.fetch(req,staff)}}});
  const check=async(phone,confirm=false)=>(await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone,ts:Math.floor(Date.now()/1000),action:'checkout',op:'prompt-demo',ref,confirm})}))).json();
+ assert.equal((await check('263772111223',true)).error,'review');
+ const tester=phone=>admin('/api/demos/'+demo.id+'/prompt-access',{tester:phone});
+ assert.ok((await tester('0772111223')).ok);
+ assert.equal((await check('263772111223')).brand,'Cotton Test');
+ const notOwner=await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:'263772111223',ts:Math.floor(Date.now()/1000),action:'checkout',op:'outreach',ref})}));
+ assert.equal((await notOwner.json()).error,'review');
+ assert.ok((await tester('')).ok);
  assert.equal((await check('263772111223',true)).error,'review');
  assert.equal((await check('263772111222')).brand,'Cotton Test');assert.equal(pushes,0);
  const result=await check('263772111222',true);
