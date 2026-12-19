@@ -788,6 +788,7 @@ async function handlePublic(request, env, slug, customDomain) {
     const override = isPreview && !isDemo ? previewParams.get('appearance') : null;
     html = addOwnerGallery(html,content,templateId);
     html = retailSections(html,content,templateId,simulation,isPreview);
+    html = mountMusic(html,content,templateId);
     html = applyAppearance(html, templateId, override || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,content,isPreview&&!isDemo);
   } catch (err) {
@@ -1043,6 +1044,7 @@ async function handleLivePreview(request, env) {
 
     html = addOwnerGallery(html,renamed,templateId);
     if(['boutique-fashion','fashion-retail'].includes(templateId))html=retailSections(html,renamed,templateId,false,true);
+    html = mountMusic(html,renamed,templateId);
     html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,renamed,false);
     return new Response(html, {
@@ -1391,100 +1393,166 @@ function buildNewsletterSignupHtml(siteId, businessName) {
 </script>`;
 }
 
-// Generalizes hospVideoInfo's URL-detection pattern to music streaming
-// platforms. Deliberately embed-widget-only, same reasoning as the video
-// system: Spotify and Apple Music both provide official iframe embeds,
-// which sidesteps hosting/streaming licensed audio directly -- no DRM,
-// no bandwidth cost, no copyright liability for content the platform
-// never touches. Checked real professional artist sites (Karina
-// Canellakis, Rene Barbera) before building this -- neither self-hosts
-// playable audio either, both link to Spotify/Apple Music/YouTube. This
-// matches that pattern rather than inventing something riskier.
-function parseTrackEmbed(url) {
-  url = String(url || '').trim();
-  if (!url) return { type: '', embedUrl: '', height: 0 };
 
-  let m = url.match(/open\.spotify\.com\/(track|album|artist|playlist|episode|show)\/([A-Za-z0-9]+)/);
-  if (m) {
-    const kind = m[1], id = m[2];
-    const height = (kind === 'track' || kind === 'episode') ? 152 : 352;
-    return { type: 'spotify', embedUrl: `https://open.spotify.com/embed/${kind}/${id}`, height };
+// Music URLs are data. Build each iframe from a fixed provider origin.
+function musicLink(value){
+  let u;
+  try{u=new URL(String(value||'').trim())}catch{return null}
+  if(u.protocol!=='https:'||u.username||u.password||u.port||u.href.length>2048)return null;
+  const host=u.hostname.replace(/^www\./,''),path=u.pathname.replace(/\/$/,'');
+  const entry=(provider,url,src,height)=>({provider,url,src,height});
+  let m;
+  if(host==='open.spotify.com'&&(m=path.match(/^\/(?:intl-[a-z]{2}\/)?(?:embed\/)?(track|album|playlist|episode|show|artist)\/([a-zA-Z0-9]{22})$/))){
+    const key=m[1]+'/'+m[2];
+    return entry('Spotify','https://open.spotify.com/'+key,'https://open.spotify.com/embed/'+key,['track','episode'].includes(m[1])?152:352);
   }
-
-  m = url.match(/music\.apple\.com\/([a-z]{2})\/(album|song|playlist)\/[^/]+\/([\w.]+)/);
-  if (m) {
-    return { type: 'apple-music', embedUrl: `https://embed.music.apple.com/${m[1]}/${m[2]}/${m[3]}`, height: 175 };
+  if(['youtube.com','music.youtube.com','m.youtube.com','youtube-nocookie.com','youtu.be'].includes(host)){
+    const id=host==='youtu.be'?path.slice(1):path==='/watch'?u.searchParams.get('v'):path.match(/^\/(?:embed|live|shorts)\/([\w-]+)$/)?.[1];
+    if(/^[\w-]{11}$/.test(id||''))return entry('YouTube','https://www.youtube.com/watch?v='+id,'https://www.youtube-nocookie.com/embed/'+id+'?playsinline=1',204);
+    const list=u.searchParams.get('list');
+    if(/^[\w-]{10,100}$/.test(list||''))return entry('YouTube','https://www.youtube.com/playlist?list='+list,'https://www.youtube-nocookie.com/embed/videoseries?list='+list,204);
   }
-
-  if (/soundcloud\.com\//.test(url) && !/w\.soundcloud\.com\/player/.test(url)) {
-    return {
-      type: 'soundcloud',
-      embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(url)}&color=%23c9a961&auto_play=false&show_teaser=false`,
-      height: 166,
-    };
+  if(host==='audiomack.com'&&(m=path.match(/^\/(?:embed\/(song|album)\/([\w.-]+)|([\w.-]+)\/(song|album))\/([\w.-]+)$/))){
+    const kind=m[1]||m[4],artist=m[2]||m[3],slug=m[5];
+    return entry('Audiomack','https://audiomack.com/'+artist+'/'+kind+'/'+slug,'https://audiomack.com/embed/'+kind+'/'+artist+'/'+slug,kind==='song'?252:360);
   }
-  if (/w\.soundcloud\.com\/player/.test(url)) {
-    return { type: 'soundcloud', embedUrl: url, height: 166 };
+  if(['music.apple.com','embed.music.apple.com'].includes(host)&&/^\/[a-z]{2}\/(?:album|playlist|song)\/(?:[^/]+\/)?[\w.-]+$/.test(path)){
+    const suffix=path+(/^\d+$/.test(u.searchParams.get('i')||'')?'?i='+u.searchParams.get('i'):'');
+    return entry('Apple Music','https://music.apple.com'+suffix,'https://embed.music.apple.com'+suffix,175);
   }
-
-  // Already-a-video-platform URL (YouTube Music links resolve through
-  // regular YouTube) -- reuse the existing video detector rather than
-  // duplicate its logic.
-  const videoInfo = hospVideoInfo(url);
-  if (videoInfo.type && videoInfo.type !== 'unknown') {
-    return { type: videoInfo.type, embedUrl: videoInfo.embedUrl, height: 200 };
+  if(host==='w.soundcloud.com'&&path==='/player'){
+    const nested=u.searchParams.get('url')||'';
+    return /^https:\/\/(?:api\.|www\.)?soundcloud\.com\//i.test(nested)?musicLink(nested):null;
   }
-
-  return { type: 'unknown', embedUrl: url, height: 152 };
+  if((['soundcloud.com','m.soundcloud.com'].includes(host)&&/^\/[\w.-]+\/(?:sets\/)?[\w.-]+$/.test(path))||
+     (host==='api.soundcloud.com'&&/^\/(?:tracks|playlists)\/\d+$/.test(path))||
+     (host==='on.soundcloud.com'&&/^\/[\w-]+$/.test(path))){
+    const url='https://'+host.replace(/^m\./,'')+path;
+    return entry('SoundCloud',url,'https://w.soundcloud.com/player/?url='+encodeURIComponent(url)+'&auto_play=false&show_comments=false&show_teaser=false',166);
+  }
+  return null;
 }
 
-function normalizeTrackObj(t) {
-  if (!t) return null;
-  const raw = (typeof t === 'string') ? { url: t } : (typeof t === 'object' ? t : null);
-  if (!raw) return null;
-  const url = raw.url || '';
-  if (!url) return null;
-  const info = parseTrackEmbed(url);
-  return {
-    url,
-    embedUrl: info.embedUrl,
-    embedType: info.type,
-    height: info.height,
-    title: raw.title || '',
-    subtitle: raw.subtitle || '',
-  };
+
+async function musicMetadata(item){
+  const endpoint={'SoundCloud':'https://soundcloud.com/oembed?format=json&url=','Spotify':'https://open.spotify.com/oembed?url=','YouTube':'https://www.youtube.com/oembed?format=json&url='}[item.provider];
+  if(!endpoint)return item;
+  try{
+    const r=await fetch(endpoint+encodeURIComponent(item.url),{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4000)});
+    if(!r.ok)return item;
+    const data=await r.json();
+    let src=item.src;
+    if(item.provider==='SoundCloud'){
+      const id=decodeURIComponent(String(data.html||'').match(/[?&]url=([^&"']+)/)?.[1]||'').match(/https:\/\/api\.soundcloud\.com\/(tracks|playlists)\/(\d+)/);
+      if(id)src='https://w.soundcloud.com/player/?url='+encodeURIComponent(id[0])+'&auto_play=false&show_comments=false&show_teaser=false';
+    }
+    const art=String(data.thumbnail_url||'');
+    return {...item,src,title:String(data.title||'').slice(0,150),art:/^https:\/\/(?:[\w-]+\.sndcdn\.com|i\.ytimg\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com)\//.test(art)?art:''};
+  }catch{return item}
 }
 
-// --- MUSIC / "LISTEN" SECTION -------------------------------------------------
-function buildTracksSectionHtml(tracks) {
-  const normalized = (tracks || []).map(normalizeTrackObj).filter(Boolean);
-  if (!normalized.length) return '';
 
-  const itemsHtml = normalized.map(t => {
-    const titleHtml = t.title
-      ? `<div class="wcz-tracks-title">${esc(t.title)}${t.subtitle ? `<span>${esc(t.subtitle)}</span>` : ''}</div>`
-      : '';
-    return `<div class="wcz-tracks-item">
-      ${titleHtml}
-      <iframe src="${esc(t.embedUrl)}" height="${t.height}" frameborder="0" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
-    </div>`;
-  }).join('');
-
-  return `<div class="wcz-tracks-section">
-<style>
-.wcz-tracks-section{max-width:760px;margin:0 auto}
-.wcz-tracks-eyebrow{font-size:.72rem;letter-spacing:.2em;text-transform:uppercase;font-weight:600;color:var(--gold,#c9a961);margin-bottom:8px;text-align:center}
-.wcz-tracks-heading{font-size:clamp(1.7rem,3vw,2.3rem);font-weight:700;margin:0 0 32px;text-align:center}
-.wcz-tracks-item{margin-bottom:24px}
-.wcz-tracks-item iframe{width:100%;border-radius:10px;display:block}
-.wcz-tracks-title{font-size:.85rem;font-weight:700;margin-bottom:8px}
-.wcz-tracks-title span{display:block;font-weight:500;opacity:.6;font-size:.8rem;margin-top:2px}
-</style>
-<div class="wcz-tracks-eyebrow">Listen</div>
-<h2 class="wcz-tracks-heading">Music</h2>
-${itemsHtml}
-</div>`;
+function musicItems(c){
+  const list=(Array.isArray(c.tracks)?c.tracks:[]).map(raw=>{
+    const obj=typeof raw==='string'?{url:raw}:raw;
+    const item=musicLink(obj?.url);
+    if(!item||obj.authorized===false)return null;
+    return {...item,title:String(obj.title||'').trim(),subtitle:String(obj.subtitle||''),featured:obj.featured===true};
+  }).filter(Boolean);
+  return list.sort((a,b)=>Number(b.featured)-Number(a.featured));
 }
+function buildTracksSectionHtml(tracks,artist){
+  if(!tracks.length)return '';
+  const rows=tracks.map((t,i)=>`<article class="release-row">
+    <div><small>${i===0&&artist?'Featured · ':''}${esc(t.provider)}</small>
+      <h3>${esc(t.title||'Listen on '+t.provider)}</h3>${t.subtitle?`<p>${esc(t.subtitle)}</p>`:''}</div>
+    ${artist?`<button type="button" data-release="${i}">Listen ↗</button>`:`<iframe loading="lazy" title="${esc(t.provider)} music" src="${esc(t.src)}" height="${t.height}" allow="encrypted-media; fullscreen; picture-in-picture"></iframe>`}
+    <a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(t.provider)} ↗</a>
+  </article>`).join('');
+  return `<div class="wcz-tracks-section"><style>
+  .wcz-tracks-section{width:min(100%,820px);margin:0 auto}.wcz-tracks-section h2{font-size:clamp(28px,5vw,54px);margin:0 0 22px}
+  .release-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:22px 0;border-top:1px solid #8886;align-items:center}
+  .release-row h3,.release-row p{margin:6px 0;overflow-wrap:anywhere}.release-row small{text-transform:uppercase;letter-spacing:.12em}
+  .release-row a,.release-row iframe{grid-column:1/-1}.release-row iframe{border:0;width:100%;border-radius:12px}
+  .release-row a{color:inherit;text-decoration:underline;font-size:14px;width:fit-content}
+  .release-row button{cursor:pointer;border:0;border-radius:28px;padding:14px 18px;background:var(--gold,#efd092);color:#171712;font-weight:700}
+  </style><h2>Music</h2>${rows}</div>`;
+}
+
+const musicCss=`<style>body:has(#store-sound){padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+body:has(#store-sound):has(#wcz-order-fab[style*="display: flex"]){padding-bottom:calc(160px + env(safe-area-inset-bottom))}
+#store-sound{position:fixed;z-index:85;left:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:min(322px,calc(100vw - 100px));padding:7px;border-radius:30px;color:#fff;background:#161816f2;box-shadow:0 8px 30px #0004;backdrop-filter:blur(18px);border:1px solid #ffffff35;box-sizing:border-box;font:14px/1.3 var(--sans,system-ui)}
+#store-sound .sound-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;align-items:center;gap:10px}
+#store-sound button{display:grid;place-items:center;border:none;background:none;color:white;font-size:22px;width:40px;height:44px;cursor:pointer}
+#store-sound #sound-toggle{background:#efd092;color:#161712;border-radius:50%;font:700 17px system-ui!important;width:44px}
+#store-sound .sound-meta{min-width:0}#store-sound strong,#store-sound span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#store-sound span{color:#d4cbb9;font-size:11px;margin-top:3px}
+#store-sound input{width:100%;height:14px;accent-color:#efd092;cursor:pointer;display:block;margin:3px 0 0;padding:0}
+#store-sound.mini{width:60px}#store-sound.mini .sound-meta,#store-sound.mini #sound-close,#store-sound [hidden]{display:none}
+#store-sound .sound-widget{margin:10px 4px 5px;max-height:60vh;overflow:auto}#store-sound iframe{width:100%;border:none;border-radius:12px}#store-sound a{display:block;padding:7px;color:white}
+body:has(#wcz-order-fab[style*="display: flex"]) #store-sound{bottom:calc(80px + env(safe-area-inset-bottom))}
+body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{visibility:hidden}
+@media(max-width:520px){#store-sound{left:10px;bottom:calc(12px + env(safe-area-inset-bottom));width:calc(100vw - 88px)}#store-sound:has(.sound-widget:not([hidden])){width:calc(100vw - 20px)}}
+
+
+#store-sound:has(.sound-widget:not([hidden])){width:min(400px,calc(100vw - 24px));border-radius:22px}
+#store-sound .sound-widget img{width:34px;height:34px;border-radius:6px;float:left;margin-right:8px}
+#store-sound .sound-widget iframe{display:block;clear:both}
+#store-sound .sound-widget a{font-size:13px;text-decoration:underline}
+#store-sound .sound-meta span{font-size:12px}
+</style>`;
+function setupSound(items,metadata){
+  const dock=document.getElementById('store-sound');
+  if(!dock)return;
+  const play=dock.querySelector('#sound-toggle'),close=dock.querySelector('#sound-close'),widget=dock.querySelector('.sound-widget'),frame=widget.querySelector('iframe');
+  const title=dock.querySelector('strong'),subtitle=dock.querySelector('span'),source=widget.querySelector('a'),art=dock.querySelector('img');
+  let request=0,current=0;
+  function stop(){
+    request++;frame.removeAttribute('src');widget.hidden=true;art.hidden=true;play.textContent='♫';play.setAttribute('aria-expanded','false');play.setAttribute('aria-label','Open music player');
+  }
+  async function open(i){
+    const item=items[i];if(!item)return;
+    stop();current=i;const seq=request;
+    dock.classList.remove('mini');widget.hidden=false;source.href=item.url;source.textContent='Open on '+item.provider+' ↗';
+    title.textContent=item.title||item.provider;subtitle.textContent='Opening '+item.provider+'…';
+    play.textContent='−';play.setAttribute('aria-expanded','true');play.setAttribute('aria-label','Close music player');
+    document.querySelector('#brand-film video')?.pause();
+    frame.title=item.provider+' player';frame.style.height=item.height+'px';
+    const result=await metadata(item);
+    if(seq!==request)return;
+    if(result.art){art.src=result.art;art.hidden=false}
+    title.textContent=item.title||result.title||item.provider;
+    subtitle.textContent='Listen on '+item.provider;
+    frame.src=result.src;
+  }
+  play.onclick=()=>{if(dock.classList.contains('mini')){dock.classList.remove('mini');play.setAttribute('aria-label','Open music player');return}
+    if(widget.hidden)open(current);else stop()};
+  close.onclick=()=>{stop();dock.classList.add('mini');play.setAttribute('aria-label','Show music player');play.focus()};
+  document.querySelectorAll('button[data-release]').forEach(b=>b.onclick=()=>{open(Number(b.dataset.release));play.focus({preventScroll:true})});
+  document.querySelector('#brand-film video')?.addEventListener('play',stop);
+  window.addEventListener('blur',()=>{if(document.activeElement===document.querySelector('#brand-film iframe'))stop()});
+  dock.onkeydown=e=>{if(e.key==='Escape'){stop();play.focus()}};
+}
+function mountMusic(html,c,tpl){
+  const artist=tpl==='creative-performer',f=c.theme?.fashion||{};
+  if(!artist&&!['boutique-fashion','fashion-retail'].includes(tpl))return html;
+  const track=f.musicEnabled!==false&&f.musicAuthorized!==false&&musicLink(f.track);
+  const items=artist?(c.theme?.musicEnabled===false?[]:musicItems(c)):track?[{...track,title:String(f.trackName||'').trim()}]:[];
+  if(!items.length)return artist?html.replace(/<a href="#listen"[^>]*>[^<]*<\/a>/g,''):html;
+  const first=items[0];
+  const bar=`<aside id="store-sound" aria-label="Music player">
+    <div class="sound-row">
+      <button type="button" id="sound-toggle" aria-label="Open music player" aria-expanded="false">♫</button>
+      <div class="sound-meta"><strong>${esc(first.title||'Music')}</strong><span>Listen on ${esc(first.provider)}</span></div>
+      <button type="button" id="sound-close" aria-label="Stop and minimise music">×</button>
+    </div>
+    <div class="sound-widget" hidden><img alt="" hidden><a href="${esc(first.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(first.provider)} ↗</a>
+      <iframe title="Music player" data-src="${esc(first.src)}" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>
+  </aside><script>(${setupSound.toString()})(${JSON.stringify(items).replace(/</g,'\\u003c')},${musicMetadata.toString()})</script>`;
+  return html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient')
+    .replace('</head>',()=>musicCss+'</head>').replace('</body>',()=>bar+'</body>');
+}
+
 
 // --- SHARED FEATURED ITEM HELPER ---------------------------------------------
 
@@ -1584,58 +1652,6 @@ function mountFashion(looks){
 }
 
 
-// The remote widget is only requested when a visitor opens it.
-function soundtrack(f,safe){
-  const src=safe(f.track);
-  if(!src||f.musicEnabled===false)return '';
-  const url=new URL(f.track),cloud=/^(?:www\.|m\.|on\.|w\.)?soundcloud\.com$/i.test(url.hostname);
-  const track=url.hostname==='w.soundcloud.com'?url.searchParams.get('url'):url.href;
-  if(cloud&&!/^https:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\/[^?]+/i.test(track||''))return '';
-  const title=esc(f.trackName||'Brand soundtrack');
-  const widget=cloud?'https://w.soundcloud.com/player/?url='+encodeURIComponent(track)+'&auto_play=false&show_comments=false&show_teaser=false&color=%23bf863c':'';
-  return `<aside id="store-sound" aria-label="Store music">
-    <div class="sound-row">
-      <button type="button" id="sound-toggle" aria-label="${cloud?'Open SoundCloud player':'Play music'}">${cloud?'♫':'▶'}</button>
-      <div class="sound-meta"><strong>${title}</strong>${cloud?'<span>Listen on SoundCloud</span>':'<input id="sound-seek" type="range" min="0" max="100" value="0" aria-label="Track position" disabled>'}</div>
-      <button type="button" id="sound-close" aria-label="Stop and minimise music">×</button>
-    </div>
-    ${cloud?`<div class="sound-widget" hidden><iframe title="SoundCloud" data-src="${esc(widget)}" allow="autoplay"></iframe><a href="${esc(track)}" target="_blank" rel="noopener noreferrer">Open on SoundCloud ↗</a></div>`:`<audio id="brand-track" preload="none" src="${src}"></audio>`}
-  </aside>`;
-}
-
-function setupSound(){
-  const dock=document.getElementById('store-sound');
-  if(!dock)return;
-  const play=dock.querySelector('#sound-toggle'),close=dock.querySelector('#sound-close'),widget=dock.querySelector('.sound-widget'),frame=dock.querySelector('iframe');
-  const audio=dock.querySelector('audio'),seek=dock.querySelector('input'),film=document.querySelector('#brand-film video');
-  const label=(text,name)=>{play.textContent=text;play.setAttribute('aria-label',name)};
-  function stop(){
-    audio?.pause();
-    if(widget){frame.removeAttribute('src');widget.hidden=true;play.setAttribute('aria-expanded','false');label('♫','Open SoundCloud player')}
-  }
-  if(audio){
-    audio.onplay=()=>{film?.pause();label('Ⅱ','Pause music')};
-    audio.onpause=()=>label('▶','Play music');
-    audio.ontimeupdate=()=>{if(Number.isFinite(audio.duration)&&audio.duration){seek.disabled=false;seek.value=100*audio.currentTime/audio.duration}};
-    seek.oninput=()=>{if(Number.isFinite(audio.duration))audio.currentTime=audio.duration*seek.value/100};
-  }else play.setAttribute('aria-expanded','false');
-  play.onclick=async()=>{
-    if(dock.classList.contains('mini')){
-      dock.classList.remove('mini');label(widget?'♫':'▶',widget?'Open SoundCloud player':'Play music');return;
-    }
-    if(widget){
-      if(!widget.hidden)return stop();
-      film?.pause();widget.hidden=false;frame.src=frame.dataset.src;label('−','Close SoundCloud player');play.setAttribute('aria-expanded','true');return;
-    }
-    if(!audio.paused)return audio.pause();
-    try{await audio.play()}catch{dock.querySelector('strong').textContent='Track unavailable';label('▶','Retry music')}
-  };
-  close.onclick=()=>{stop();dock.classList.add('mini');label('♫','Show music player');play.focus()};
-  film?.addEventListener('play',stop);
-  window.addEventListener('blur',()=>{if(document.activeElement===document.querySelector('#brand-film iframe'))stop()});
-}
-
-
 function fashionLayout(html,c,tpl,safe){
   const f=c.theme?.fashion||{}, retail=tpl==='fashion-retail';
   const presets=new Map([
@@ -1647,20 +1663,6 @@ function fashionLayout(html,c,tpl,safe){
     ['Bold Streetwear','--sand:#bb4013;--off:#f4f4f4;--text:#101010;--serif:Impact,system-ui,sans-serif']
   ]);
   const style=`<style>:root{${presets.get(f.style)||''}}
-
-body:has(#store-sound){padding-bottom:calc(100px + env(safe-area-inset-bottom))}
-body:has(#store-sound):has(#wcz-order-fab[style*="display: flex"]){padding-bottom:calc(160px + env(safe-area-inset-bottom))}
-#store-sound{position:fixed;z-index:85;left:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:min(322px,calc(100vw - 100px));padding:7px;border-radius:30px;color:#fff;background:#161816f2;box-shadow:0 8px 30px #0004;backdrop-filter:blur(18px);border:1px solid #ffffff35;box-sizing:border-box;font:14px/1.3 var(--sans,system-ui)}
-#store-sound .sound-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;align-items:center;gap:10px}
-#store-sound button{display:grid;place-items:center;border:none;background:none;color:white;font-size:22px;width:40px;height:44px;cursor:pointer}
-#store-sound #sound-toggle{background:#efd092;color:#161712;border-radius:50%;font:700 17px system-ui!important;width:44px}
-#store-sound .sound-meta{min-width:0}#store-sound strong,#store-sound span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#store-sound span{color:#d4cbb9;font-size:11px;margin-top:3px}
-#store-sound input{width:100%;height:14px;accent-color:#efd092;cursor:pointer;display:block;margin:3px 0 0;padding:0}
-#store-sound.mini{width:60px}#store-sound.mini .sound-meta,#store-sound.mini #sound-close,#store-sound [hidden]{display:none}
-#store-sound .sound-widget{margin:10px 4px 5px}#store-sound iframe{width:100%;height:166px;border:none;border-radius:12px}#store-sound a{display:block;padding:7px;color:white}
-body:has(#wcz-order-fab[style*="display: flex"]) #store-sound{bottom:calc(80px + env(safe-area-inset-bottom))}
-body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{visibility:hidden}
-@media(max-width:520px){#store-sound{left:10px;bottom:calc(12px + env(safe-area-inset-bottom));width:calc(100vw - 88px)}#store-sound:has(.sound-widget:not([hidden])){width:calc(100vw - 20px)}}
 
   .fashion-find{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0 22px;font:14px system-ui}
   .fashion-find input[type=search],.fashion-find select{min-height:44px;flex:1;min-width:min(135px,100%);max-width:100%;background:transparent;color:inherit;border:1px solid #8888;border-radius:6px;padding:8px}
@@ -1707,7 +1709,7 @@ body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{v
   else html=html.replace('<div class="menu-space">',m=>links.replaceAll('<a ','<a class="mob-link" ')+m);
   const looks=JSON.stringify(f.shopLooks===false?{}:f.looks||{}).replace(/</g,'\\u003c');
   return html.replace('</head>',()=>style+'</head>').replace(/<footer\b|<\/body>/i,m=>sections+m)
-    .replace('</body>',()=>`${soundtrack(f,safe)}<script>(${setupSound.toString()})();(${mountFashion.toString()})(${looks})</script></body>`);
+    .replace('</body>',()=>`<script>(${mountFashion.toString()})(${looks})</script></body>`);
 }
 
 
@@ -3323,9 +3325,9 @@ async function buildTemplateExtras(c, site, config, env) {
   // in the editor), gated on having at least one track since an empty
   // section has nothing to show. One flat token, same reasoning as
   // reviews_section_html above.
-  const tracks = Array.isArray(c.tracks) ? c.tracks : [];
+  const tracks = c.theme?.musicEnabled===false?[]:musicItems(c);
   extras.show_tracks_section = tracks.length > 0 ? 'true' : '';
-  extras.tracks_section_html = buildTracksSectionHtml(tracks);
+  extras.tracks_section_html = buildTracksSectionHtml(tracks,templateId==='creative-performer');
 
   // Newsletter signup — generic everywhere, defaults ON like reviews
   // (there's always a first subscriber to invite, unlike press/tracks
@@ -8668,6 +8670,7 @@ function normalizeContent(raw, templateId) {
     team: normalizeItemImages(inner.team),
     testimonials: inner.testimonials || [],
     reviews: Array.isArray(inner.reviews) ? inner.reviews : [],
+    tracks: templateId==='creative-performer'&&Array.isArray(inner.tracks)?inner.tracks:[],
     press_mentions: Array.isArray(inner.press_mentions) ? inner.press_mentions : [],
     articles: Array.isArray(inner.articles) ? inner.articles : [],
     schoolFields: templateId==='school-institution'?inner:null,

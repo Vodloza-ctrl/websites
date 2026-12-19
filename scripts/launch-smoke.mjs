@@ -1319,7 +1319,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
        sample.theme.sections.push('gallery','shop');
        sample.content.about='Founder story';sample.content.gallery=['https://example.test/look.jpg','https://example.test/second.jpg','https://example.test/third.jpg'];
        sample.theme.font_pair='school-classic';sample.theme.font_custom=true;
-       sample.theme.fashion={portrait:'https://example.test/founder.jpg',caption:'Founder',track:'https://example.test/song.mp3',looks:Object.fromEntries(sample.content.gallery.map(url=>[url,created.product.id]))};
+       sample.theme.fashion={portrait:'https://example.test/founder.jpg',caption:'Founder',track:'https://soundcloud.com/nomashawekazi-michelle-siqabuziwenkosi-damasane/thinking-about-the-way',looks:Object.fromEntries(sample.content.gallery.map(url=>[url,created.product.id]))};
        if(tpl==='fashion-retail')sample.content.services=[];
        sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(sample),demo.id);
        const draft=await auth.fetch(request('/api/sites/'+demo.id+'/generate',{fashionCopy:'product',name:'Tee',facts:'cotton'},header),{...staff,COPY_AI:{run:async()=>({response:'Shop the cotton tee.'})}});
@@ -1336,7 +1336,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      }
      if(['fashion-retail','boutique-fashion'].includes(tpl)){
        if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.'+tpl,testPage);
-       for(const needle of ['id="site-typography"','Merriweather','data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="brand-track"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
+       for(const needle of ['id="site-typography"','Merriweather','data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="store-sound"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
      }
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
    }
@@ -1379,6 +1379,34 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    sqlite.prepare("UPDATE sites SET template_id='boutique-fashion',content=? WHERE id=?").run(JSON.stringify(draft),demo.id);
    const disabled=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
    assert.ok(!disabled.includes('id="store-sound"')&&!disabled.includes('class="wcz-main-label"'));
+
+   const releases=[
+     {title:'Single',url:'https://open.spotify.com/track/1234567890123456789012'},
+     {title:'Film',url:'https://music.youtube.com/watch?v=Abc123deF45',featured:true},
+     {title:'Mix',url:'https://audiomack.com/example/song/one'},
+     {title:'Sound',url:'https://soundcloud.com/example/title'},
+     {title:'Legacy',url:'https://music.apple.com/zw/album/demo/123456'},
+     {title:'Rejected',url:'https://example.org/song.mp3'},
+     {title:'Rejected',url:'https://soundcloud.com.example.org/song/name'},
+     {title:'Rejected',url:'https://example.org/embed/stuff'},
+     {title:'Rejected',url:'https://soundcloud.com/demo/track',authorized:false}
+   ];
+   draft.content.tracks=releases;
+   const performer=async()=>{
+     sqlite.prepare("UPDATE sites SET template_id='creative-performer',content=? WHERE id=?").run(JSON.stringify(draft),demo.id);
+     return (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+   };
+   const artist=await performer();
+   assert.ok(artist.includes('id="listen"')&&artist.includes('id="store-sound"')&&!artist.includes('Rejected'));
+   assert.equal(artist.match(/class="release-row"/g)?.length,5);
+   for(const domain of ['open.spotify.com/embed/track','www.youtube-nocookie.com/embed','audiomack.com/embed/song/example/one','w.soundcloud.com/player','embed.music.apple.com'])assert.ok(artist.includes(domain),domain);
+   assert.ok(artist.indexOf('<h3>Film</h3>')<artist.indexOf('<h3>Single</h3>'));
+   if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.artist',artist);
+   draft.theme.musicEnabled=false;
+   const quiet=await performer();
+   assert.ok(!quiet.includes('id="store-sound"')&&!quiet.includes('href="#listen"'));
+   console.log('Artist release order, allowlisted embeds, direct file rejection and off switch passed');
+
    sqlite.exec('ROLLBACK TO merchandise; RELEASE merchandise');
    console.log('Product order, featured placement, stale ID, SoundCloud and music disable passed');
 

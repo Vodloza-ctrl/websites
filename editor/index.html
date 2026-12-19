@@ -901,7 +901,7 @@ body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.sc
     <div class="tab-section" id="tab-booking-services"><div class="panel"><div class="panel-head"><div><h2>Bookable Services</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">What clients can actually book online — separate from the price list shown on your site</div></div><button class="btn btn-green btn-sm" onclick="addBookingService()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="booking-services-rep-list"><div class="empty-state" id="booking-services-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span><p>No bookable services yet. Add one so clients can book real appointments online.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-reviews"><div class="panel"><div class="panel-head"><div><h2>Reviews</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Visitors submit these directly on your site — approve the ones you want to show, hide or delete the rest</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="reviewsEnabledToggle" checked onchange="window.reviewsEnabledV3=this.checked;if(isFashion())window.toggleSectionV3('reviews',this.checked);window.markDirty()"> Show reviews section on my site</label><div class="rep-list" id="reviews-rep-list"><div class="empty-state" id="reviews-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg></span><p>No reviews yet. They'll show up here as visitors submit them on your live site.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-press"><div class="panel"><div class="panel-head"><div><h2>Press</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Add links to articles, blog posts, or other places you've been featured</div></div><button class="btn btn-green btn-sm" onclick="addPressMention()">+ Add</button></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="pressEnabledToggle" checked onchange="window.pressEnabledV3=this.checked;if(isFashion())window.toggleSectionV3('press',this.checked);window.markDirty()"> Show "As Featured In" section on my site</label><div class="rep-list" id="press-rep-list"><div class="empty-state" id="press-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h10M7 12h6"/></svg></span><p>No press mentions yet. Add articles or write-ups you've been featured in.</p></div></div></div></div></div>
-    <div class="tab-section" id="tab-music"><div class="panel"><div class="panel-head"><div><h2>Music</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Add Spotify, Apple Music, or SoundCloud links — shown as real playable embeds on your site</div></div><button class="btn btn-green btn-sm" onclick="addTrack()">+ Add track</button></div><div class="panel-body"><div class="rep-list" id="music-rep-list"><div class="empty-state" id="music-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><circle cx="8" cy="18" r="3"/><path d="M11 18V4l9-2v14"/><circle cx="17" cy="16" r="3"/></svg></span><p>No tracks yet. Add a link to your music and it'll show as a real player on your site.</p></div></div></div></div></div>
+    <div class="tab-section" id="tab-music"><div class="panel"><div class="panel-head"><div><h2>Music</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">YouTube, Spotify, SoundCloud, Audiomack or Apple Music. Use public links you have permission to share.</div></div><button class="btn btn-green btn-sm" onclick="addTrack()">+ Add release</button></div><div class="panel-body"><div class="rep-list" id="music-rep-list"><div class="empty-state" id="music-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><circle cx="8" cy="18" r="3"/><path d="M11 18V4l9-2v14"/><circle cx="17" cy="16" r="3"/></svg></span><p>No tracks yet. Add a link to your music and it'll show as a real player on your site.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-newsletter"><div class="panel" style="padding:18px"><label class="fld-label" for="newsletterLink">Newsletter signup link</label><input type="url" class="fld-input" id="newsletterLink" placeholder="https://…" oninput="markDirty()"><small>Use your hosted signup page. Only HTTPS links appear.</small></div><div class="panel"><div class="panel-head"><div><h2>Newsletter</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Collect email signups from visitors — export the list any time</div></div></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="newsletterEnabledToggle" checked onchange="window.newsletterEnabledV3=this.checked;window.markDirty()"> Show "Join the list" signup on my site</label><div style="display:flex;align-items:center;justify-content:space-between;padding:14px 0"><div><div style="font-size:24px;font-weight:800" id="newsletterSubCount">—</div><div style="font-size:12px;color:var(--ink3)">subscribers so far</div></div><button class="btn btn-ghost btn-sm" onclick="exportNewsletterSubscribers()">⬇ Export CSV</button></div></div></div></div>
     <div class="tab-section" id="tab-articles"><div class="panel"><div class="panel-head"><div><h2>Articles</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Write and publish blog posts — live at yoursite.websites.co.zw/blog</div></div><button class="btn btn-green btn-sm" onclick="addArticle()">+ Add</button></div><div class="panel-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 0;border-bottom:1px solid var(--line,#eee);margin-bottom:14px"><input type="checkbox" id="articlesEnabledToggle" checked onchange="window.articlesEnabledV3=this.checked;window.markDirty()"> Show blog on my site</label><div class="rep-list" id="articles-rep-list"><div class="empty-state" id="articles-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><p>No articles yet. Write your first post to start driving organic traffic.</p></div></div></div></div></div>
     <div class="tab-section" id="tab-workexp"><div class="panel"><div class="panel-head"><div><h2>Experience</h2><div style="font-size:12px;color:var(--ink3);margin-top:2px">Your work history — roles, companies, and what you did</div></div><button class="btn btn-green btn-sm" onclick="addWorkExperience()">+ Add</button></div><div class="panel-body"><div class="rep-list" id="workexp-rep-list"><div class="empty-state" id="workexp-rep-empty"><span class="es-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span><p>No experience added yet. Add your roles to build out your work history.</p></div></div></div></div></div>
@@ -1235,7 +1235,7 @@ function injectThemeIntoPreview() {
 }
 
 window.onSave = async function() {
-  if(!checkSchool())return;
+  if(!checkSchool()||window.musicReady?.()===false)return;
   clearTimeout(previewTimer);clearTimeout(draftTimer);checkpoint();
   var btn = document.getElementById("saveBtn");
   if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
@@ -3670,7 +3670,7 @@ window.switchTab=function(tab,el){var v3Tabs=["services","menu","listings","team
 window.reloadOwnerFields=function(tpl){applyTemplateConfigV3(tpl);loadV3DataFromSite()};
 function applyTemplateConfigV3(tpl){
   window.mountSchool(tpl);
-  const fashion=['boutique-fashion','fashion-retail'].includes(tpl);drawBrand();
+  const fashion=['boutique-fashion','fashion-retail'].includes(tpl);drawBrand();renderMusicPanelV3();
   for(const tab of document.querySelectorAll('[data-tab="products"],[data-tab="images"]')){
     const text=Array.from(tab.childNodes).find(n=>n.nodeType===3&&n.textContent.trim())||tab.querySelector('span');
     if(!text)continue;
@@ -3998,10 +3998,10 @@ function drawBrand(){
  const settings=document.createElement('div');
  switcher(music,'musicEnabled','♫  Floating music player',v=>settings.hidden=!v);
  settings.hidden=f.musicEnabled===false;
- const track=field('track','SoundCloud track or direct audio URL');track.maxLength=2048;track.placeholder='https://soundcloud.com/artist/track';
+ const track=field('track','Streaming link');track.maxLength=2048;track.placeholder='https://soundcloud.com/artist/track';
  const trackName=field('trackName','Track title');trackName.placeholder='Song · Artist';
- const info=document.createElement('small');info.textContent='Visitors choose when to play. Use a public, embeddable track or an HTTPS audio file.';
- settings.append(track.parentElement,trackName.parentElement,info);music.append(settings);
+ const info=document.createElement('small');info.textContent='YouTube, Spotify, SoundCloud, Audiomack or Apple Music. No music files are uploaded.';
+ settings.append(track.parentElement,trackName.parentElement,info,embedControls(track,trackName,f,'musicAuthorized'));music.append(settings);
  const grid=document.getElementById('galleryGrid');
  const opts=document.createElement('div');opts.id='lookOptions';
  switcher(opts,'shopLooks','Link photos to products',v=>grid.classList.toggle('no-links',!v));
@@ -4389,25 +4389,148 @@ function upgradePreviewDrawer(){ var bar=document.querySelector(".preview-bar");
 window.setPreviewDevice=function(d){v3state.previewDevice=d;var outer=document.getElementById("preview-frame-outer");if(outer)outer.className="preview-frame-outer dv-"+d;["desktop","tablet","mobile"].forEach(function(x){var btn=document.getElementById("dev-"+x);if(btn)btn.classList.toggle("active",x===d);});};
 function openPreviewInNewTab(){var frame=document.getElementById("previewFrame");if(frame&&frame.src&&frame.src!==window.location.href)window.open(frame.src,"_blank");}
 
+// Music URLs are data. Build each iframe from a fixed provider origin.
+function musicLink(value){
+  let u;
+  try{u=new URL(String(value||'').trim())}catch{return null}
+  if(u.protocol!=='https:'||u.username||u.password||u.port||u.href.length>2048)return null;
+  const host=u.hostname.replace(/^www\./,''),path=u.pathname.replace(/\/$/,'');
+  const entry=(provider,url,src,height)=>({provider,url,src,height});
+  let m;
+  if(host==='open.spotify.com'&&(m=path.match(/^\/(?:intl-[a-z]{2}\/)?(?:embed\/)?(track|album|playlist|episode|show|artist)\/([a-zA-Z0-9]{22})$/))){
+    const key=m[1]+'/'+m[2];
+    return entry('Spotify','https://open.spotify.com/'+key,'https://open.spotify.com/embed/'+key,['track','episode'].includes(m[1])?152:352);
+  }
+  if(['youtube.com','music.youtube.com','m.youtube.com','youtube-nocookie.com','youtu.be'].includes(host)){
+    const id=host==='youtu.be'?path.slice(1):path==='/watch'?u.searchParams.get('v'):path.match(/^\/(?:embed|live|shorts)\/([\w-]+)$/)?.[1];
+    if(/^[\w-]{11}$/.test(id||''))return entry('YouTube','https://www.youtube.com/watch?v='+id,'https://www.youtube-nocookie.com/embed/'+id+'?playsinline=1',204);
+    const list=u.searchParams.get('list');
+    if(/^[\w-]{10,100}$/.test(list||''))return entry('YouTube','https://www.youtube.com/playlist?list='+list,'https://www.youtube-nocookie.com/embed/videoseries?list='+list,204);
+  }
+  if(host==='audiomack.com'&&(m=path.match(/^\/(?:embed\/(song|album)\/([\w.-]+)|([\w.-]+)\/(song|album))\/([\w.-]+)$/))){
+    const kind=m[1]||m[4],artist=m[2]||m[3],slug=m[5];
+    return entry('Audiomack','https://audiomack.com/'+artist+'/'+kind+'/'+slug,'https://audiomack.com/embed/'+kind+'/'+artist+'/'+slug,kind==='song'?252:360);
+  }
+  if(['music.apple.com','embed.music.apple.com'].includes(host)&&/^\/[a-z]{2}\/(?:album|playlist|song)\/(?:[^/]+\/)?[\w.-]+$/.test(path)){
+    const suffix=path+(/^\d+$/.test(u.searchParams.get('i')||'')?'?i='+u.searchParams.get('i'):'');
+    return entry('Apple Music','https://music.apple.com'+suffix,'https://embed.music.apple.com'+suffix,175);
+  }
+  if(host==='w.soundcloud.com'&&path==='/player'){
+    const nested=u.searchParams.get('url')||'';
+    return /^https:\/\/(?:api\.|www\.)?soundcloud\.com\//i.test(nested)?musicLink(nested):null;
+  }
+  if((['soundcloud.com','m.soundcloud.com'].includes(host)&&/^\/[\w.-]+\/(?:sets\/)?[\w.-]+$/.test(path))||
+     (host==='api.soundcloud.com'&&/^\/(?:tracks|playlists)\/\d+$/.test(path))||
+     (host==='on.soundcloud.com'&&/^\/[\w-]+$/.test(path))){
+    const url='https://'+host.replace(/^m\./,'')+path;
+    return entry('SoundCloud',url,'https://w.soundcloud.com/player/?url='+encodeURIComponent(url)+'&auto_play=false&show_comments=false&show_teaser=false',166);
+  }
+  return null;
+}
+
+
+async function musicMetadata(item){
+  const endpoint={'SoundCloud':'https://soundcloud.com/oembed?format=json&url=','Spotify':'https://open.spotify.com/oembed?url=','YouTube':'https://www.youtube.com/oembed?format=json&url='}[item.provider];
+  if(!endpoint)return item;
+  try{
+    const r=await fetch(endpoint+encodeURIComponent(item.url),{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4000)});
+    if(!r.ok)return item;
+    const data=await r.json();
+    let src=item.src;
+    if(item.provider==='SoundCloud'){
+      const id=decodeURIComponent(String(data.html||'').match(/[?&]url=([^&"']+)/)?.[1]||'').match(/https:\/\/api\.soundcloud\.com\/(tracks|playlists)\/(\d+)/);
+      if(id)src='https://w.soundcloud.com/player/?url='+encodeURIComponent(id[0])+'&auto_play=false&show_comments=false&show_teaser=false';
+    }
+    const art=String(data.thumbnail_url||'');
+    return {...item,src,title:String(data.title||'').slice(0,150),art:/^https:\/\/(?:[\w-]+\.sndcdn\.com|i\.ytimg\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com)\//.test(art)?art:''};
+  }catch{return item}
+}
+
+
+function embedControls(urlInput,titleInput,item,permissionKey){
+  const box=document.createElement('div');box.className='embed-tools';
+  const status=document.createElement('small'),preview=document.createElement('button'),external=document.createElement('a');
+  const label=document.createElement('label'),rights=document.createElement('input'),view=document.createElement('div');
+  label.style.cssText='display:flex;gap:9px;align-items:center;font-size:13px;line-height:1.45';
+  rights.type='checkbox';rights.checked=item[permissionKey]===true;
+  rights.onchange=()=>{item[permissionKey]=rights.checked;window.markDirty()};
+  label.append(rights,'I have permission to feature this music on this website.');
+  preview.type='button';preview.className='btn btn-ghost btn-sm';preview.style.cssText='background:white;color:#163d34';
+  external.target='_blank';external.rel='noopener noreferrer';external.style.cssText='text-decoration:underline;color:inherit;font-size:13px';
+  box.style.cssText='display:grid;gap:12px;margin:12px 0;min-width:0';
+  let seq=0;
+  function refresh(){
+    seq++;view.replaceChildren();preview.textContent='Preview release';
+    const entry=musicLink(urlInput.value);preview.hidden=external.hidden=label.hidden=!entry;
+    status.textContent=entry?entry.provider+' · Playback depends on the provider.':urlInput.value?'Unsupported link. Paste a public release URL, not an audio file.':'Paste a public release link to preview it.';
+    if(entry){external.href=entry.url;external.textContent='Open on '+entry.provider+' ↗'}
+  }
+  urlInput.addEventListener('input',()=>{item[permissionKey]=false;rights.checked=false;refresh()});
+  preview.onclick=async()=>{
+    if(view.childNodes.length){refresh();return}
+    const item=musicLink(urlInput.value);if(!item)return;
+    const id=++seq;preview.textContent='Close preview';view.textContent='Loading player…';
+    const data=await musicMetadata(item);
+    if(!box.isConnected||seq!==id)return;
+    view.replaceChildren();
+    if(data.title&&!titleInput.value.trim()){titleInput.value=data.title;titleInput.dispatchEvent(new Event('input',{bubbles:true}))}
+    if(data.art){const art=new Image();art.alt='Release artwork';art.src=data.art;art.width=68;art.style.borderRadius='8px';view.append(art)}
+    const player=document.createElement('iframe');player.title=item.provider+' preview';player.src=data.src;
+    player.allow='encrypted-media; fullscreen; picture-in-picture';player.style.cssText='display:block;width:100%;border:0;border-radius:10px;margin-top:8px';player.height=item.height;
+    view.append(player);
+  };
+  box.append(status,preview,view,external,label);refresh();return box;
+}
+function renderMusicPanelV3(){
+  const list=document.getElementById('music-rep-list');if(!list)return;
+  document.getElementById('artistMusicToggle')?.remove();
+  if(g('f_template')==='creative-performer'&&window.state?.content){
+    const theme=window.state.content.theme??={};
+    const label=document.createElement('label');label.className='studio-switch';label.id='artistMusicToggle';
+    const active=document.createElement('input');active.type='checkbox';active.checked=theme.musicEnabled!==false;
+    active.onchange=()=>{theme.musicEnabled=active.checked;window.markDirty()};
+    label.append('Show releases and floating player',active);list.before(label);
+  }
+  renderRepListV3("music-rep-list",v3state.tracks,renderTrackRowV3,"music-rep-empty");
+}
+function renderTrackRowV3(t,idx){
+  const body=fldV3("Public release link","",t.url,"https://…","updateTrackV3("+idx+",'url',this.value)")
+    +fldV3('Release title','',t.title,'Preview to fill where available',"updateTrackV3("+idx+",'title',this.value)")
+    +fldV3('Artist or subtitle','',t.subtitle,'Optional',"updateTrackV3("+idx+",'subtitle',this.value)");
+  const node=makeRepItemV3(t.title||'Release',body,'removeTrackV3('+idx+')');
+  const [link,title]=node.querySelectorAll('input');
+  const controls=embedControls(link,title,t,'authorized');
+  if(g('f_template')==='creative-performer'){
+    const feature=document.createElement('button');feature.type='button';feature.className='btn btn-ghost btn-sm';
+    feature.textContent=t.featured?'★ Featured release':'Feature this release';
+    feature.onclick=()=>{v3state.tracks.forEach(x=>x.featured=x===t);renderMusicPanelV3();window.markDirty()};
+    controls.append(feature);
+  }
+  node.querySelector('.rep-item-body').append(controls);return node;
+}
+window.musicReady=function(){
+  const tpl=g('f_template'),theme=window.state?.content?.theme||{},f=theme.fashion||{};
+  const list=isFashion()?(f.musicEnabled!==false?[{url:f.track,authorized:f.musicAuthorized}]:[]):(tpl==='creative-performer'&&theme.musicEnabled===false?[]:v3state.tracks);
+  for(const entry of list){
+    if(entry.url&&entry.authorized===false){
+      toast(musicLink(entry.url)?'Confirm permission for the new music link before saving.':'Use a supported streaming link or clear the music field.','err');return false;
+    }
+  }
+  return true;
+};
+
+window.addTrack=function(){ v3state.tracks.push({ id:"track_"+Date.now()+"_"+Math.random().toString(36).slice(2,8), title:"", subtitle:"", url:"",authorized:false }); renderMusicPanelV3(); document.querySelectorAll("#music-rep-list .rep-item")[v3state.tracks.length-1]?.classList.add("open");window.markDirty(); };
+window.removeTrackV3=function(idx){ v3state.tracks.splice(idx,1); renderMusicPanelV3(); window.markDirty(); };
+window.updateTrackV3=function(idx,key,val){ if(v3state.tracks[idx]){ v3state.tracks[idx][key]=val; window.markDirty(); } if(key==="title"){ var items=document.querySelectorAll("#music-rep-list .rep-item"); if(items[idx]){ var t=items[idx].querySelector(".rep-item-title"); if(t) t.textContent=val||"Track"; } } };
+
 function loadV3DataFromSite(){ var raw=window.state&&window.state.content;if(!raw)return;var inner=raw.content||{}; var tplId=(window.state.site&&window.state.site.template_id)||g("f_template")||""; if(Array.isArray(inner.services))v3state.services=inner.services.map(function(s){return Object.assign({photo:"",category:"",description:"",body:""},s);}); syncGroups();drawBrand();if(Array.isArray(inner.menu))v3state.menu=inner.menu; if(Array.isArray(inner.listings))v3state.listings=inner.listings.map(function(l){if(!Array.isArray(l.photos))l.photos=l.photo?[l.photo]:[];return l;}); if(Array.isArray(inner.team))v3state.team=inner.team; if(Array.isArray(inner.stats))v3state.stats=inner.stats; if(Array.isArray(inner.events))v3state.events=inner.events; if(Array.isArray(inner.testimonials))v3state.testimonials=inner.testimonials;
 function ensureReviewLocalId(r){if(!r.id)r.id='rev_'+Date.now()+'_'+Math.random().toString(36).slice(2,8);return r;}
 if(Array.isArray(inner.reviews))v3state.reviews=inner.reviews.map(ensureReviewLocalId);
 window.reviewsEnabledV3 = inner.reviews_enabled !== false;
 var __revToggle = document.getElementById("reviewsEnabledToggle"); if (__revToggle) __revToggle.checked = window.reviewsEnabledV3;
 function ensurePressLocalId(m){if(!m.id)m.id="press_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return m;}
-function ensureTrackLocalId(t){if(!t.id)t.id="track_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return t;}
-function renderMusicPanelV3(){ renderRepListV3("music-rep-list",v3state.tracks,renderTrackRowV3,"music-rep-empty"); }
-function renderTrackRowV3(t,idx){
-  var body = row2V3(
-    fldV3("Title <span class='fld-hint'>optional</span>","",t.title,"e.g. Nocturne No. 2","updateTrackV3("+idx+",'title',this.value)"),
-    fldV3("Subtitle <span class='fld-hint'>optional</span>","",t.subtitle,"e.g. Live at Carnegie Hall","updateTrackV3("+idx+",'subtitle',this.value)")
-  ) + fldV3("Spotify / Apple Music / SoundCloud link","",t.url,"https://open.spotify.com/track/…","updateTrackV3("+idx+",'url',this.value)")
-    + '<div style="font-size:11.5px;color:var(--ink3);margin-top:-8px">Paste a link to a track, album, or playlist \u2014 shows as a real playable embed, not a download. Spotify, Apple Music, and SoundCloud links all work.</div>';
-  return makeRepItemV3(t.title||"Track",body,"removeTrackV3("+idx+")");
-}
-window.addTrack=function(){ v3state.tracks.push({ id:"track_"+Date.now()+"_"+Math.random().toString(36).slice(2,8), title:"", subtitle:"", url:"" }); renderMusicPanelV3(); window.markDirty(); };
-window.removeTrackV3=function(idx){ v3state.tracks.splice(idx,1); renderMusicPanelV3(); window.markDirty(); };
-window.updateTrackV3=function(idx,key,val){ if(v3state.tracks[idx]){ v3state.tracks[idx][key]=val; window.markDirty(); } if(key==="title"){ var items=document.querySelectorAll("#music-rep-list .rep-item"); if(items[idx]){ var t=items[idx].querySelector(".rep-item-title"); if(t) t.textContent=val||"Track"; } } };
+function ensureTrackLocalId(t){if(typeof t==='string')t={url:t};if(!t||typeof t!=='object')t={};if(!t.id)t.id="track_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);return t;}
+
 if(Array.isArray(inner.press_mentions))v3state.pressMentions=inner.press_mentions.map(ensurePressLocalId);
 if(Array.isArray(inner.tracks))v3state.tracks=inner.tracks.map(ensureTrackLocalId);
 window.pressEnabledV3 = inner.press_enabled !== false;
