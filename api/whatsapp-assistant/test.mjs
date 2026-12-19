@@ -15,6 +15,22 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {respond,catalog,redact,saveBrief} from './sales.mjs';
 import {origin,path} from './meta.mjs';
 import {inbox} from './staff.mjs';
+import {hear,voiceRoute} from './gallery.mjs';
+{
+ const original=globalThis.fetch,bytes=new Uint8Array(40),digest=createHash('sha256').update(bytes).digest('base64');
+ let calls=0;
+ const AI={run:async(model,data)=>{calls++;assert.match(model,/whisper/);assert.equal(data.audio,Buffer.from(bytes).toString('base64'));return {text:'Marii?'}}};
+ try{
+  globalThis.fetch=async u=>String(u).startsWith('https://graph.facebook.com/')?Response.json({id:'40',url:'https://lookaside.fbsbx.com/whatsapp_business/audio',mime_type:'audio/ogg; codecs=opus',file_size:40}):new Response(bytes);
+  assert.equal((await hear({AI},{media:'40',digest}))[1],'See prices');
+  await assert.rejects(hear({AI},{media:'40',digest:'0'.repeat(64)}),/digest/);
+  assert.equal(calls,1);
+  assert.equal(voiceRoute('my PIN is 1234'),null);
+  assert.equal(voiceRoute('confirm payment'),null);
+  assert.equal(voiceRoute('intengo')[1],'See prices');
+ }finally{globalThis.fetch=original}
+ console.log('Voice consent downstream adapter, integrity and limited routing passed');
+}
 const chat={state:'bot',category:'',brand:'',lang:'en',step:''};
 async function ask(input,c={...chat},ai=null){
  return (await respond({AI:ai},c,{kind:'text',input},[])).output
@@ -154,6 +170,8 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   const form=req.headers.get('content-type')?.startsWith('multipart/')?await req.formData():null;
   const data=form?JSON.parse(form.get('data')):await req.json();
   merchantCalls.push(data);
+  if(data.action==='sales-stages')return Response.json({['a'.repeat(32)]:'checkout incomplete',['b'.repeat(32)]:'verified purchase'});
+  if(data.action==='shop-orders')return Response.json({link:'test',title:'Shop',rows:[{id:'order123456',status:'paid',total_usd:19}],next:'delivered',total:19});
   if(data.action==='checkout'&&data.op==='prompt-demo')return Response.json(data.confirm?{status:'requested',reference:'test'}:{brand:'Demo Shop'});
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
   if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
@@ -503,8 +521,16 @@ try{
   await db.prepare('UPDATE chats SET last_in=unixepoch()-95000 WHERE phone=?').bind(phone).run();
   assert.equal((await staffCall('send','free text')).status,409);
   assert.equal((await staffCall('manual',{...tpl,template:{...tpl.template,name:'other'}})).status,409);
+  const simulateStage=id=>db.prepare("INSERT OR REPLACE INTO control VALUES(?,?)").bind('sales:'+phone,JSON.stringify({demo:id.repeat(32),stage:'checkout link',until:Math.floor(Date.now()/1000)+3600})).run();
+  await simulateStage('a');
+  const report=await (await staffCall('list')).json();
+  assert.ok(report.metrics.attempts>0);
+  assert.equal(report.rows.find(r=>r.phone===phone).follow,true);
+  await simulateStage('b');
+  assert.equal((await staffCall('manual',{...tpl,follow:true})).status,409);
+  await simulateStage('a');
   const request=randomUUID();
-  const batch=await Promise.all([staffCall('manual',tpl,request),staffCall('manual',tpl)]);
+  const batch=await Promise.all([staffCall('manual',{...tpl,follow:true},request),staffCall('manual',{...tpl,follow:true})]);
   assert.deepEqual(batch.map(r=>r.status).sort(),[200,409]);
   assert.equal(sent.at(-1).template.components[0].parameters[0].text,'Jane');
   const payload=sent.at(-1).template.components[1].parameters[0].payload;
@@ -658,6 +684,22 @@ try{
    await wait(n+1);
    return JSON.stringify(sent.at(-1));
   };
+  assert.match(await say('Show my orders'),/#123456/);
+  const choose=async i=>say('',{type:'interactive',interactive:{button_reply:sent.at(-1).interactive.action.buttons[i].reply}});
+  assert.match(await choose(0),/customer received/);
+  assert.match(await choose(1),/No change/);
+  assert.match(await say('Shona'),/Mitengo/);
+  assert.match(await choose(1),/Gore rokutanga/);
+  assert.match(await say('Ndebele'),/Intengo/);
+  assert.match(await choose(1),/Umnyaka/);
+  await say('English');
+  assert.match(await say('Feedback'),/helpful/);
+  await say('',{type:'interactive',interactive:{list_reply:sent.at(-1).interactive.action.sections[0].rows[4]}});
+  assert.equal(JSON.parse(await db.prepare("select value from control where key=?").bind('score:'+phone).first('value')).stars,5);
+  assert.match(await say('My progress'),/Choose where/);
+  assert.match(await choose(2),/Forget your/);
+  assert.match(await choose(0),/progress cleared/);
+  console.log('Shop review and cancel, language choices, satisfaction and memory passed');
   assert.match(await say('Christmas website',{referral:{source_type:'ad',source_id:'974'}}),/US\$25/);
   await say('I have a salon in Bulawayo');
   assert.match(await say('Demo: Bloom Studio'),/Review your preview/);

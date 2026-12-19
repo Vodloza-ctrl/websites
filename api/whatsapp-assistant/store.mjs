@@ -22,7 +22,8 @@ export async function ingest(e,ctx,data){
    if(v.contacts?.length&&!v.contacts.some(c=>c.wa_id===m.from))continue;
    const action=/^wcz:(demo|stop|lenni):[a-f0-9-]{36}$/.exec(m.button?.payload||'')?.[1];
    const body=({stop:'STOP',demo:'View my demo',lenni:'Talk to Lenni'})[action]||m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||m.button?.text;
-   const kind=body?'text':m.type==='image'?'image':'media';
+   const voice=m.type==='audio'&&/^\d{1,28}$/.test(m.audio?.id||'')&&/^(?:[A-Za-z0-9+/]{43}=|[a-f0-9]{64})$/i.test(m.audio?.sha256||'');
+   const kind=voice?'voice:'+JSON.stringify({media:String(m.audio.id),digest:m.audio.sha256}):body?'text':m.type==='image'?'image':'media';
    const link=String(body||'').trim().match(/^WEBSITE UPDATES ([a-f0-9]{32})$/i);
    if(link && await sql(e,'SELECT 1 FROM turns WHERE mid=?',m.id).first())continue;
    const command=m.type==='text'?String(body||'').trim().toUpperCase():'';
@@ -96,6 +97,10 @@ export async function drain(e,phone){
    const history=await sql(e,"SELECT input,output,kind FROM turns WHERE phone=? AND ts>unixepoch()-86400 AND source='customer' AND status='accepted' AND model NOT IN ('handoff','concept','merchant') ORDER BY seq DESC LIMIT 4",phone).all();
    let response;
    const creating=await sql(e,"SELECT 1 FROM control WHERE key=? AND json_extract(value,'$.until')>unixepoch() AND coalesce(json_extract(value,'$.stage'),'') NOT IN ('manage','paid')",'sales:'+phone).first();
+   if(m.kind.startsWith('voice:')){
+    m.voice=JSON.parse(m.kind.slice(6));m.kind='voice';
+    if(chat.state!=='bot')response={output:'',model:'media'};
+   }
    if(m.kind.startsWith('private:')){
     m.kindOriginal=m.kind;m.kind='text';
     if(chat.state==='bot')try{m.private=await privateInput(e,phone,m.mid,null,m.kindOriginal.slice(8))}catch{}
@@ -159,6 +164,7 @@ export async function drain(e,phone){
      created:active?previous.created:now,updated:now,status:active?previous.status:'Open',assigned:active?previous.assigned:'Unassigned',
      due:active?Math.min(previous.due,now+(urgent?900:14400)):now+(urgent?900:14400)};
    }
+   if(m.choice&&response.model==='merchant')m.input='[management choice]';
    const panel=response.follow||response;
    if(panel.options&&chat.state==='bot'){
     panel.nonce=crypto.randomUUID().replaceAll('-','');
@@ -216,6 +222,7 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'edit:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE (key LIKE 'case:%' OR key LIKE 'closed:%') AND json_extract(value,'$.status')='Resolved' AND json_extract(value,'$.updated')<unixepoch()-7776000"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'score:%' AND json_extract(value,'$.expires')<=unixepoch()"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
   sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),
@@ -399,16 +406,18 @@ async function naturalInput(e,m,text){
  if(pick)return {pick:pick[1],text:pick[2]};
  if(m.type==='interactive'||text.length>600||isStop(text)||/\b(?:demo|sample|preview|lenni|human|agent|otp|password|passcode|pin)\b|^(?:delete|clear|remove|forget) (?:my |all )?(?:photos?|images?|pictures?|pics?)[.! ]*$/i.test(text))return;
  if(m.type==='image')return {text,media:{media:m.image?.id,digest:m.image?.sha256}};
+ if(/^(ndiratidze|ngibonise) /i.test(text))return {text};
  if(naturalHint.test(text)||schoolWords.test(text))return {text};
  if(text&&await sql(e,"SELECT 1 FROM control WHERE key=? AND value LIKE '%\"school\":%' LIMIT 1",'edit:'+m.from).first())return {text};
 }
 const tidy=s=>s.trim().replace(/^(?:(?:please|kindly|hi|hello|hey|can you|could you|would you|i want to|i need to|i'd like to|i would like to)[, ]+)+/i,'').replace(/(?:,? please)?[.!? ]*$/i,'');
 export function ownerIntent(raw){
- const t=tidy(raw);
+ const t=tidy(raw).replace(/^(?:ngicela |ndapota )/i,'');
  const images=command=>({type:'images',command});
- const products=command=>({type:'products',command});
+ const products=command=>({type:'products',command:command.replace(/^(PRICE|SOLD|STOCK) (?:my|our|the) /i,'$1 ')});
  const copy=command=>({type:'copy',command});
  const film=/^(show|hide|enable|disable|turn on|turn off) (?:my |our |the )?(?:campaign )?(?:video|film)$/i.exec(t);
+ if(/^(?:show|view|list|ngibonise|ndiratidze) (?:izimpahla zami|zvigadzirwa zvangu|zvinhu zvangu)$/i.test(t))return products('MY PRODUCTS');
  if(film)return copy('Set campaign visibility to '+(/^(show|enable|turn on)$/i.test(film[1])?'visible':'hidden'));
  const fashion=/^(?:set|change|update|edit|make) (?:my |our |the )?(founder(?:'s)? (?:caption|quote)|(?:campaign )?(?:film|video) title|store style|collection .{1,80}?)\s*(?::| to | is )\s*(.+)$/i.exec(t);
  if(fashion)return copy('Set '+fashion[1].replace(/founder's/i,'founder').replace(/^(?:campaign )?(?:video|film) title$/i,'film title')+' to '+fashion[2]);

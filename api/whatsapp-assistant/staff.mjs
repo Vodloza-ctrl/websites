@@ -13,11 +13,14 @@ export async function staff(req,e,ctx){
  if(op==='list'){
   const {results}=await sql(e,`SELECT phone,last_in,category,brand,lang,state,step,
    (SELECT value FROM control WHERE key='case:'||chats.phone) ticket,
-   (SELECT json_extract(value,'$.demo') FROM control WHERE key='sales:'||chats.phone) saleDemo,
-   (SELECT json_extract(value,'$.stage')||' · '||coalesce(json_extract(value,'$.source'),'WhatsApp') FROM control WHERE key='sales:'||chats.phone) sales,
+   (SELECT json_extract(value,'$.stars') FROM control WHERE key='score:'||chats.phone AND json_extract(value,'$.expires')>unixepoch()) stars,
+   (SELECT max(ts) FROM turns WHERE phone=chats.phone AND source='staff' AND kind LIKE 'tpl:%') lastTemplate,
+   ${consentSQL} offers,
+   (SELECT coalesce(json_extract(value,'$.site'),json_extract(value,'$.demo')) FROM control WHERE key='sales:'||chats.phone AND json_extract(value,'$.until')>unixepoch()) saleDemo,
+   (SELECT json_extract(value,'$.stage')||' · '||coalesce(json_extract(value,'$.source'),'WhatsApp') FROM control WHERE key='sales:'||chats.phone AND json_extract(value,'$.until')>unixepoch()) sales,
    (SELECT count(*) FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone AND (t.status IN ('review','failed') OR r.status='failed')) failures,
    (SELECT t.source='staff' AND t.status='accepted' AND COALESCE(r.status,'')!='failed' FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id WHERE t.phone=chats.phone ORDER BY t.seq DESC LIMIT 1) answered
-   FROM chats ORDER BY (coalesce(json_extract(ticket,'$.status'),'Resolved')!='Resolved') DESC,(json_extract(ticket,'$.priority')='Urgent') DESC,(state='human') DESC,last_in DESC LIMIT 150`).all();
+   FROM chats ORDER BY (coalesce(json_extract(ticket,'$.status'),'Resolved')!='Resolved') DESC,(json_extract(ticket,'$.priority')='Urgent') DESC,(state='human') DESC,last_in DESC LIMIT 150`,'grant:MARKETING').all();
   const ids=results.map(r=>r.saleDemo).filter(Boolean);
   let stages={};
   if(ids.length)try{
@@ -27,11 +30,20 @@ export async function staff(req,e,ctx){
   const rows=results.map(({step,saleDemo,...row})=>{
    if(stages[saleDemo]&&row.sales)row.sales=row.sales.replace(/^[^·]+/,stages[saleDemo]+' ');
    if(row.ticket){row.ticket=JSON.parse(row.ticket);row.ref=row.ticket.ref;row.topic=row.ticket.topic}
+   row.stage=row.sales?.split(' · ')[0]||'enquiry';
+   row.incomplete=row.stage==='checkout incomplete'||(row.stage==='checkout link'&&row.last_in<Math.floor(Date.now()/1000)-3600);
+   row.follow=!!(row.incomplete&&row.offers&&row.state==='bot'&&(!row.ticket||row.ticket.status==='Resolved')&&(!row.lastTemplate||row.lastTemplate<Date.now()/1000-86400)&&stages[saleDemo]==='checkout incomplete');
    if(row.state!=='human')return row;
    const {brief}=loadBrief({step});
    return {...row,ref:row.ref||brief.ref||'',topic:row.topic||brief.topic||'Support',concept:!!brief.concept};
   });
-  return json({rows,mode:await mode(e)});
+  const metrics=await sql(e,`SELECT count(*) attempts,sum(t.status='accepted') accepted,
+   sum(r.status IN ('delivered','read')) delivered,sum(r.status='read') readCount,
+   sum(t.status IN ('review','failed') OR r.status='failed') failed,
+   round(avg(CASE WHEN t.finish>=t.ts AND t.source='customer' THEN t.finish-t.ts END),1) seconds
+   FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id
+   WHERE t.ts>unixepoch()-604800 AND t.status IN ('accepted','review','failed')`).first();
+  return json({rows,metrics,mode:await mode(e)});
  }
  if(op==='revoke'){await sql(e,'DELETE FROM staff WHERE digest=?',hash).run();return json({ok:true})}
  if(op==='sample' && typeof body==='string' && body.trim() && body.length<600){
@@ -40,6 +52,13 @@ export async function staff(req,e,ctx){
  }
  if(!/^[1-9]\d{7,14}$/.test(phone))return json({},400);
  if(op==='catalog'||op==='manual'){
+  if(op==='manual'&&body?.follow){
+   if(body.template?.category!=='MARKETING')return json({error:'Choose an approved marketing template.'},409);
+   const row=await sql(e,"SELECT coalesce(json_extract(value,'$.site'),json_extract(value,'$.demo')) id FROM control WHERE key=? AND json_extract(value,'$.until')>unixepoch()",'sales:'+phone).first();
+   if(!row?.id)return json({},409);
+   const check=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'sales-stages',ids:[row.id]})});
+   if(!check.ok||(await check.json())[row.id]!=='checkout incomplete')return json({error:'Order changed. Refresh before following up.'},409);
+  }
   try{return await manual(e,op,phone,body,requestId,hash)}
   catch{return json({error:'Could not confirm the request. Check history before retrying.'},503)}
  }
@@ -81,14 +100,16 @@ const page=String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta
 button,input,textarea{font:inherit;padding:10px 14px;border-radius:9px;border:1px solid #baccc1;max-width:100%}textarea{width:100%;resize:vertical}button{cursor:pointer;color:white;background:#13654e;border:0;margin:3px 0}button:disabled{opacity:.5;cursor:default}button.alt{background:#e2f1e9;color:#0f4333}#setup{max-width:640px;margin:auto}#sql{font:14px/1.6 monospace;background:#eef5f0}#board{display:grid;grid-template-columns:310px 1fr;gap:16px}#list{max-height:64vh;overflow:auto}#list button{display:block;width:100%;text-align:left;white-space:pre-wrap;font-size:14px}#messages{height:46vh;overflow:auto;background:#f5f8f6;border-radius:10px;padding:14px;margin:14px 0}article{background:white;border:1px solid #dfebe2;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:86%;padding:10px 14px;border-radius:12px;margin:8px 0}article.out{margin-left:auto;background:#d4f5e3}small{display:block;color:#46665b;font-size:12px}#notice{font-weight:600;color:#934004}#sample{margin-top:16px}#answer{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}@media(max-width:760px){#board{grid-template-columns:1fr}#list{max-height:20vh}main{margin:16px auto}section,aside{padding:15px}}
 #search{width:100%;margin:8px 0}#list button{overflow-wrap:anywhere}#board>*{min-width:0}#context{color:#315449;margin:0 0 8px}#title{overflow-wrap:anywhere}#list .waiting{border-left:4px solid #d98b21}
 dialog{border:0;padding:22px;border-radius:18px;width:min(92vw,490px);max-height:90vh;color:#173834}dialog::backdrop{background:#102a3277}dialog label,dialog strong,dialog small{display:block;margin:9px 0}dialog [hidden]{display:none}dialog select,dialog input{width:100%;padding:10px;border:1px solid #bdcfcb;border-radius:9px;background:white;font:inherit}#bubble{background:#dcf8c6;padding:15px;border-radius:14px;margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}#bubble img{max-width:100%;max-height:240px;border-radius:10px}#bubble .quick{border-top:1px solid #abd3b6;padding-top:8px;margin-top:9px;text-align:center;color:#00634c}#check{font-weight:600}dialog button{margin:4px 0}
+#summaryCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px;margin:12px 0}#summaryCards div{background:white;padding:12px 14px;border:1px solid #d7e5dd;border-top:3px solid #14825e;border-radius:8px;font-size:13px}#summaryCards strong{display:block;font-size:23px;letter-spacing:-.4px}#stats{margin-bottom:18px}#stats small{display:block;color:#445f56}#queue{width:100%;font:inherit;padding:10px;background:white;border:1px solid #b5c7bf;border-radius:8px}#insight{margin:10px 0;color:#174e43}#follow[hidden],#stats[hidden]{display:none!important}
 </style>
 <header><b>Websites Zimbabwe &nbsp; / &nbsp; WhatsApp</b><span id="mode">Staff inbox</span><button class="alt" id="logout" hidden>Disconnect</button></header>
 <main><p id="notice" role="status"></p>
 <section id="setup"><h1>Connect this browser</h1><p>Authorise your own session for 8 hours. In Cloudflare, open D1 → websites-whatsapp-assistant → Console. Run the statement below, then select Connect.</p><textarea id="sql" readonly rows="5" aria-label="Pairing statement"></textarea>
 <p>Only run a statement generated here on your own device. It grants access to client conversations and replies. Closing the tab removes the local key.</p>
 <button id="copy" class="alt">Copy statement</button> <button id="connect">Connect</button></section>
-<div id="board" hidden><aside><h2>Conversations</h2><div id="summary" role="status"></div><input type="search" id="search" aria-label="Search inbox" placeholder="Reference, business or phone"><button class="alt" id="refresh">Refresh</button><div id="list"></div></aside>
-<section><h2 id="title">Choose a conversation</h2><p id="context"></p><button id="take" class="alt" disabled>Take over</button> <button id="resume" class="alt" disabled>Resume assistant</button><div id="casePanel" hidden><p id="caseInfo" role="status"></p><button id="investigate">Assign to me</button> <button id="waiting">Waiting for customer</button> <button id="resolve">Resolve ticket</button> <button id="reopen">Reopen</button></div>
+<div id="stats" hidden><div id="summaryCards"></div><small id="delivery"></small><small>Pipeline and ratings cover the current inbox, up to 150 conversations. The delivery summary covers the last seven days.</small></div>
+<div id="board" hidden><aside><h2>Conversations</h2><div id="summary" role="status"></div><select id="queue" aria-label="Conversation queue"><option value="all">All conversations</option><option value="support">Open tickets</option><option value="leads">Enquiries and demos</option><option value="checkout">Incomplete checkout</option><option value="follow">Consented follow-ups</option><option value="review">Payment or delivery review</option><option value="won">Verified purchases</option><option value="low">Low ratings</option></select><input type="search" id="search"  aria-label="Search inbox" placeholder="Reference, business or phone"><button class="alt" id="refresh">Refresh</button><div id="list"></div></aside>
+<section><h2 id="title">Choose a conversation</h2><div id="insight"></div><button id="follow" hidden>Review checkout follow-up</button><p id="context"></p><button id="take" class="alt" disabled>Take over</button> <button id="resume" class="alt" disabled>Resume assistant</button><div id="casePanel" hidden><p id="caseInfo" role="status"></p><button id="investigate">Assign to me</button> <button id="waiting">Waiting for customer</button> <button id="resolve">Resolve ticket</button> <button id="reopen">Reopen</button></div>
 <div id="messages"></div><textarea rows="3" maxlength="1400" id="reply" placeholder="Write a staff reply" aria-label="Reply"></textarea><button id="send" disabled>Send WhatsApp reply</button> <button class="alt" id="template" disabled>Send template</button>
 <dialog id="composer" aria-labelledby="composeLabel"><h2 id="composeLabel">Send template</h2><p id="destination"></p>
 <label>Approved by Meta<select id="templates"></select></label><div id="variables"></div>
@@ -103,16 +124,32 @@ const key=sessionStorage.getItem('wa')||hex(crypto.getRandomValues(new Uint8Arra
 let selected='',online=false,rows=[],pending=false;
 async function call(op,body='',requestId=''){
  const r=await fetch(location.pathname+'/api',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({op,phone:selected,body,requestId})});
- if(!r.ok){if(r.status===401){online=false;$('board').hidden=$('sample').hidden=$('logout').hidden=true;$('setup').hidden=false}
+ if(!r.ok){if(r.status===401){online=false;$('stats').hidden=$('board').hidden=$('sample').hidden=$('logout').hidden=true;$('setup').hidden=false}
  const info=await r.json().catch(()=>({}));if(info.error)throw Error(info.error);
  throw Error(r.status===401?'This browser needs approval in Cloudflare.':r.status===409?'Conversation busy, paused, expired or already submitted. Refresh before retrying.':'Request failed. Refresh to check delivery.')}
  return r.json();
 }
 const on=(id,fn)=>$(id).onclick=async()=>{$('notice').textContent='';try{await fn()}catch(e){$('notice').textContent=e.message}};
+let following=false;
+function queues(r){
+ return {all:true,support:r.ticket&&r.ticket.status!=='Resolved',leads:['review','enquiry','design approved','confirm domain','creating'].includes(r.stage),checkout:r.incomplete,follow:r.follow,review:r.failures||['payment review','awaiting payment'].includes(r.stage),won:r.stage==='verified purchase',low:r.stars&&r.stars<=2};
+}
+$('queue').onchange=()=>renderList();
+function stats(metrics){
+ $('stats').hidden=false;
+ const ratings=rows.filter(r=>r.stars).map(r=>r.stars);
+ const count=k=>rows.filter(r=>queues(r)[k]).length;
+ const cards=$('summaryCards');cards.replaceChildren();
+ for(const [label,value] of [['Enquiries & demos',count('leads')],['Incomplete',count('checkout')],['Follow up',count('follow')],['Payment or delivery review',count('review')],['Verified purchases',count('won')],['Open tickets',count('support')],['Rating · '+ratings.length+' replies',ratings.length?(ratings.reduce((a,b)=>a+b,0)/ratings.length).toFixed(1)+' / 5':'—']]){
+  const tile=document.createElement('div'),strong=document.createElement('strong');strong.textContent=value;tile.append(strong,label);cards.append(tile);
+ }
+ $('delivery').textContent='7 days · '+[metrics.attempts+' sends', (metrics.accepted||0)+' accepted', (metrics.delivered||0)+' delivered or read', (metrics.readCount||0)+' read', (metrics.failed||0)+' failed or uncertain', (metrics.seconds??'—')+' s average to prepare a reply'].join(' · ');
+}
 function renderList(){
  const filter=$('search').value.trim().toLowerCase();
  $('list').replaceChildren();
  for(const r of rows){
+  if(!queues(r)[$('queue').value])continue;
   if(![r.sales,r.ref,r.brand,r.topic,'+'+r.phone].some(v=>v?.toLowerCase().includes(filter)))continue;
   const b=document.createElement('button');b.className=selected===r.phone?'':'alt';
   const open=r.state==='human'||(r.ticket&&r.ticket.status!=='Resolved');
@@ -130,11 +167,13 @@ async function refresh(){
  const data=await call('list');
  if(online&&data.rows.some(r=>r.ticket?.priority==='Urgent'&&r.ticket.status!=='Resolved'&&!rows.some(x=>x.ticket?.ref===r.ticket.ref&&x.ticket?.status!=='Resolved')))$('notice').textContent='Urgent payment case. Check the highlighted conversation before requesting payment.';
  document.title=(data.rows.filter(r=>r.ticket&&r.ticket.status!=='Resolved').length||'No')+' open tickets · Websites Zimbabwe';
- online=true;rows=data.rows;$('setup').hidden=true;$('board').hidden=$('logout').hidden=$('sample').hidden=false;
+ online=true;rows=data.rows;stats(data.metrics||{});$('setup').hidden=true;$('board').hidden=$('logout').hidden=$('sample').hidden=false;
  $('mode').textContent=data.mode==='inbound'?'Inbound replies enabled':'Replies off';
  $('summary').textContent=rows.filter(r=>r.state==='human'&&!r.answered).length+' awaiting a staff reply';
  renderList();
  const r=rows.find(x=>x.phone===selected);
+ $('follow').hidden=!r?.follow;
+ $('insight').textContent=r?[r.stage,r.stars?'Feedback '+r.stars+'/5':'',r.follow?'Review an approved offer. Check the latest messages first.':r.incomplete?'Check consent and payment status before any follow-up.':'',r.stage==='awaiting payment'?'Do not ask them to pay again.':''].filter(Boolean).join(' · '):'';
  $('casePanel').hidden=!r?.ticket;
  if(r?.ticket){
   const t=r.ticket,done=t.status==='Resolved';
@@ -195,12 +234,15 @@ file.onchange=()=>{
  reader.onload=()=>{if(file.files[0]===img){picture=reader.result;previewTemplate()}};
  reader.readAsDataURL(img);
 };
-on('template',async()=>{
+on('follow',()=>compose(true));
+on('template',()=>compose(false));
+async function compose(follow){
  if(pending||!selected)return;
- recipient=selected;draftId=crypto.randomUUID();
+ following=follow;recipient=selected;draftId=crypto.randomUUID();
  $('template').disabled=true;
  try{
   catalog=await call('catalog');
+  if(following)catalog.list=catalog.list.filter(t=>t.category==='MARKETING'&&t.supported);
   if(selected!==recipient)return;
   $('destination').textContent=$('title').textContent;
   $('budget').textContent='Reserve '+money(catalog.cost)+' per attempt · '+money(Math.max(0,catalog.limit-catalog.spent))+' of '+money(catalog.limit)+' left today (Harare). Meta charges may differ.';
@@ -209,7 +251,7 @@ on('template',async()=>{
   $('check').textContent=catalog.list.length?'':'No approved templates found.';
   changeTemplate();modal.showModal();
  }finally{$('template').disabled=false}
-});
+}
 modal.oncancel=e=>{if(busy)e.preventDefault()};
 $('closeTemplate').onclick=()=>modal.close();
 $('consentDraft').onclick=()=>{
@@ -224,7 +266,7 @@ sendTemplate.onclick=async()=>{
  busy=pending=true;sendTemplate.disabled=true;
  for(const el of modal.querySelectorAll('button,select,input'))el.disabled=true;
  try{
-  const r=await call('manual',{template,values:[...$('variables').querySelectorAll('input')].map(x=>x.value),image:picture,cost:catalog.cost},draftId);
+  const r=await call('manual',{template,follow:following,values:[...$('variables').querySelectorAll('input')].map(x=>x.value),image:picture,cost:catalog.cost},draftId);
   $('notice').textContent=r.status==='accepted'?'Accepted by Meta. Check delivery below.':r.status==='failed'?'Meta rejected this message. Check the error below.':'Delivery uncertain. Check history before taking further action.';
  }catch(e){$('notice').textContent=e.message}
  finally{
@@ -349,6 +391,8 @@ async function manual(e,op,phone,body,requestId,hash){
  const claim=await sql(e,`INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind,output,source,status,finish,model)
  SELECT ?,phone,unixepoch(),'',?,?,'staff','sending',unixepoch(),? FROM chats
  WHERE phone=? AND state!='stopped' AND until_at<unixepoch() AND ${consentSQL}
+ ${body.follow?`AND state='bot' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.phone=chats.phone AND t.source='staff' AND t.kind LIKE 'tpl:%' AND t.ts>unixepoch()-86400)
+ AND NOT EXISTS(SELECT 1 FROM control WHERE key='case:'||chats.phone AND json_extract(value,'$.status')!='Resolved')`:''}
  AND EXISTS(SELECT 1 FROM staff WHERE digest=? AND expires>unixepoch())
  AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')
  AND ${budgetSQL}=? AND ${spentSQL}+?<=?

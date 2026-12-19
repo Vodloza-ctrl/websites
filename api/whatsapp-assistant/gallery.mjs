@@ -73,10 +73,10 @@ export function sanitize(a,png){
  }
  throw Error('incomplete');
 }
-export async function download(e,row,key,signal){
+export async function download(e,row,key,signal,voice=false){
  const info=await meta(e,row.media+'?phone_number_id='+e.PHONE_ID,undefined,undefined,signal);
- if(String(info.id)!==row.media||!['image/jpeg','image/png'].includes(info.mime_type)||
-  !Number.isInteger(info.file_size)||info.file_size<10||info.file_size>bytesLimit)throw Error('metadata');
+ if(String(info.id)!==row.media||(voice?!/^audio\/(?:ogg|mpeg|mp4|aac|amr)(?:;.*)?$/i.test(info.mime_type):!['image/jpeg','image/png'].includes(info.mime_type))||
+  !Number.isInteger(info.file_size)||info.file_size<10||info.file_size>(voice?1048576:bytesLimit))throw Error('metadata');
  const url=new URL(info.url);
  if(url.origin!=='https://lookaside.fbsbx.com'||url.username||url.password||!url.pathname.startsWith('/whatsapp_business/'))throw Error('host');
  const r=await fetch(url,{headers:{Authorization:'Bearer '+e.WHATSAPP_ACCESS_TOKEN},redirect:'manual',signal});
@@ -85,6 +85,7 @@ export async function download(e,row,key,signal){
  for await(const chunk of r.body){a.set(chunk,i);i+=chunk.length}
  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',a));
  if(i!==a.length||!matches(hash,row.digest)||info.sha256&&!matches(hash,info.sha256))throw Error('digest');
+ if(voice)return a;
  const bytes=sanitize(a,info.mime_type==='image/png');
  if(key===null)return new Blob([bytes],{type:info.mime_type});
  await e.PHOTOS.put(key,bytes,{httpMetadata:{contentType:info.mime_type,cacheControl:'private, no-store'}});
@@ -238,9 +239,10 @@ async function salesFlow(e,c,m){
   await sql(e,'INSERT OR REPLACE INTO control(key,value) VALUES(?,?)',key,JSON.stringify(state)).run();
  };
  const config=await get();
- const price=t=>((t==='.com'?50:30)-(config.promo?5:0));
+ const rates=config.rates||{annual:30,upgrade:50,discount:5};
+ const price=t=>((t==='.com'?rates.upgrade:rates.annual)-(config.promo?rates.discount:0));
  const closing=config.promo?' Activate directly by '+new Date((config.closes+7199)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time. Publishing a free trial ends this offer.':'';
- const intro='If you can use WhatsApp, you can own a website. '+(config.promo?'Christmas offer':'Annual pricing')+' · US$'+price('local')+' including .co.zw or US$'+price('.com')+' with .com for year one. Renewals are US$30 or US$50.'+closing;
+ const intro='If you can use WhatsApp, you can own a website. '+(config.promo?'Christmas offer':'Annual pricing')+' · US$'+price('local')+' including .co.zw or US$'+price('.com')+' with .com for year one. Renewals are US$'+rates.annual+' or US$'+rates.upgrade+'.'+closing;
  const guide='Tell me your business name, type and town so I can prepare your preview.';
  if(priceQuestion&&c.brief.outreach)return options(intro,'Approve design','Request changes','Talk to Lenni');
  if((priceQuestion||start)&&!matches.length){
@@ -335,8 +337,122 @@ export async function draftIntro(e,brand,data,prior){
  }catch{return {}}finally{clearTimeout(timeout)}
 }
 
+// A voice note can suggest a route. Only a later, explicit choice enters a flow.
+export function voiceRoute(text){
+ const t=String(text||'').trim().toLowerCase();
+ if(!t||/\d{4}|password|pin\b|otp|@|secret|passcode/.test(t))return null;
+ if(/debited|refund|lost money|charged twice|paid twice|money taken/.test(t))return ['Payment issue','I have a payment complaint'];
+ if(complaint(t))return ['Report an issue','I have a complaint'];
+ if(/lenni|human|support|munhu|umuntu/.test(t))return ['Talk to Lenni','Talk to Lenni'];
+ if(/how much|price|pricing|cost|marii|mutengo|malini|intengo/.test(t))return ['Website prices','See prices'];
+ if(/receipt|invoice|risiti/.test(t))return ['Get my receipt','Get my receipt'];
+ if(/my orders|shop orders|ama.order/.test(t))return ['Shop orders','Show my orders'];
+ if(/manage|update|edit|products|stock|change my/.test(t))return ['Manage website','Manage website'];
+ if(/my sites|my websites/.test(t))return ['My websites','My websites'];
+ if(/demo|create|build|need a website|want a website|ndinoda|ngifuna/.test(t))return ['Create a website','Create my website'];
+ return null;
+}
+export async function hear(e,row){
+ const signal=AbortSignal.timeout(9000);
+ const bytes=await download(e,row,null,signal,true);
+ signal.throwIfAborted();
+ let raw='';
+ for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+ const result=await Promise.race([e.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:btoa(raw),task:'transcribe'}),
+  new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('timeout')),{once:true}))]);
+ return voiceRoute(result?.text);
+}
+function words(c,en,sn,nd){return c.lang==='sn'?sn:c.lang==='nd'?nd:en}
+async function shopChat(e,c,m){
+ const text=m.input.trim();
+ const list=/^(?:(?:can i see|can you show me|please show|show|view|check|list|see)(?: me)? )?(?:my |our |the )?(?:latest |recent |shop |store |new )?(?:orders|maodha angu|ama-oda ami)[?.! ]*$/i.test(text);
+ if(!list&&!(m.choice&&text.startsWith('shop:')))return;
+ const say=(body,...actions)=>({...options(body,...actions),model:'merchant'});
+ const again=()=>say('That order or your permissions changed. Please check the latest list.','Show my orders');
+ try{
+  const data=list?{op:'list'}:JSON.parse(text.slice(5));
+  const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({...data,action:'shop-orders',phone:c.phone,ts:m.ts})});
+  if(!r.ok)throw Error();
+  const result=await r.json();
+  if(result.disabled)return reply('Link your site and enable Shop orders for this number in the dashboard. https://www.websites.co.zw/dashboard/customer#merchant','merchant');
+  if(result.stale)return again();
+  if(list){
+   if(!result.rows.length)return reply(result.title+' · No orders yet.','merchant');
+   const labels=[],lines=result.rows.map((row,i)=>{
+    const code=String(row.id).slice(-6),line=(i+1)+'. #'+code+' · '+row.status.replaceAll('_',' ')+' · US$'+Number(row.total_usd).toFixed(2);
+    if(['new','paid'].includes(row.status))labels.push([(i+1)+'. #'+code,'shop:'+JSON.stringify({op:'preview',link:result.link,id:row.id,state:row.status})]);
+    return line;
+   });
+   const msg=result.title+' · Latest orders\n'+lines.join('\n')+(labels.length?'\nChoose a new or paid order to review.':'\nNo action needed here.');
+   return labels.length?say(msg,...labels):reply(msg,'merchant');
+  }
+  const label=result.title+' · #'+data.id.slice(-6);
+  if(data.op==='preview')return say(label+' · US$'+Number(result.total).toFixed(2)+'\n'+(result.next==='confirmed'?'Confirm this enquiry? This does not mark it paid.':'Has the customer received this paid order?'),
+   [result.next==='confirmed'?'Confirm enquiry':'Mark delivered','shop:'+JSON.stringify({...data,op:'apply',total:result.total})],['Cancel','shop:cancel']);
+  return reply(label+' is now '+result.next+'.','merchant');
+ }catch{return reply('I couldn’t verify the order. Check your dashboard before trying again.','merchant')}
+}
+async function assist(e,c,m){
+ const text=m.input.trim();
+ if(m.kind==='voice'){
+  if(!e.AI)return reply('Please type your question so I can help.');
+  return options(words(c,'Use Cloudflare AI to identify your request from this voice note? No audio or transcript is saved by our assistant. Leave out PINs and codes.','Toshandisa AI kunzwisisa meseji yenyu here? Musatumira PIN.','Sisebenzise i-AI ukuzwisisa ilizwi lenu? Lingathumeli i-PIN.'),['Use voice note','hear '+JSON.stringify(m.voice)],['No thanks','skip voice']);
+ }
+ if(m.choice&&text==='skip voice')return reply('Please type your question whenever you’re ready.');
+ if(m.choice&&text.startsWith('hear ')){
+  const payload=JSON.parse(text.slice(5));m.input='[voice choice]';
+  const n=await sql(e,"SELECT count(*) n FROM turns WHERE phone=? AND model='voice' AND ts>unixepoch()-3600",c.phone).first();
+  if(n.n>=6)return reply('Please type your next question.','voice');
+  const route=await hear(e,payload).catch(()=>null);
+  if(!route)return {...options(words(c,'I couldn’t make that out. Please type a short question or choose below.','Handina kunzwa zvakanaka. Nyorerai mubvunzo wenyu.','Angizwanga kuhle. Sicela libhale umbuzo.'),'Menu','Talk to Lenni'),model:'voice'};
+  return {...options(words(c,'Did you mean','Manga muchireva','Belisithi')+' “'+route[0]+'”?',['Yes, continue',route[1]],['No, show menu','Menu']),model:'voice'};
+ }
+ if(m.choice&&text==='shop:cancel')return reply('No change made.','merchant');
+ const shopping=await shopChat(e,c,m);
+ if(shopping){if(m.choice)m.input='[order choice]';return shopping}
+ if(/^(?:what do you remember|where (?:was i|did we stop)|my progress|continue my website)[?.! ]*$/i.test(text)){
+  const s=await getState(e,'sales:'+c.phone),n=await getState(e,'native:'+c.phone);
+  const stage=s?.until>clock()?s.stage:'';
+  return options((c.brand?'Last project · '+c.brand+'\n':'')+(stage?'Last step · '+stage+'. ':'')+'Choose where to continue.',n?.site||n?.secret?'Resume checkout':'Resume draft','My websites','Forget progress');
+ }
+ if(/^forget (?:my )?(?:progress|projects|memory)$/i.test(text))return options('Forget your chat progress and draft shortcuts? This keeps your websites, orders, tickets and existing shared links.',['Forget progress','erase progress'],['Keep progress','menu']);
+ if(m.choice&&text==='erase progress'){
+  await sql(e,"DELETE FROM control WHERE key IN (?,?,?) OR key LIKE ?",'sales:'+c.phone,'native:'+c.phone,'edit:'+c.phone,'draft:'+c.phone+':%').run();
+  c.brand='';c.category='';c.step='';c.brief={};
+  return reply('Chat progress cleared. Your account and websites are unchanged.','forgot');
+ }
+ if(/^(?:switch (?:my )?(?:site|website|business)|change website|my sites|amawebhusayithi ami|mawebsite angu)[.!? ]*$/i.test(text))m.input='My websites';
+ if(/^(?:manage my store|manage store|edit my website|manage my shop|edit my site)[.!? ]*$/i.test(text))m.input='Manage website';
+ if(/^(?:rate (?:support|service)|feedback|give feedback|how do i rate you)[?.! ]*$/i.test(text))return options('How helpful was your last support experience?',...['1 · Poor','2 · Fair','3 · OK','4 · Good','5 · Excellent'].map((v,i)=>[v,'score '+(i+1)]));
+ if(m.choice&&/^score [1-5]$/.test(text)){
+  await remember(e,'score:'+c.phone,{stars:Number(text.at(-1)),expires:clock()+2592000});
+  return Number(text.at(-1))<3?options('Thanks for telling us. Would you like help with the issue?','Talk to Lenni','Menu'):reply('Thanks for your feedback.');
+ }
+ if(/^(?:english|shona|chishona|ndebele|isindebele)$/i.test(text)){
+  c.lang=/shona/i.test(text)?'sn':/ndebele/i.test(text)?'nd':'en';
+  return options(words(c,'What would you like to do?','Munoda rubatsiro rwei?','Lingathanda ukwenzani?'),[words(c,'Create a website','Gadzira website','Yakha iwebsite'),'Create my website'],[words(c,'Prices','Mitengo','Intengo'),'See prices'],[words(c,'Get help','Rubatsiro','Thola uncedo'),'Talk to Lenni']);
+ }
+ if(/^(?:see prices|website prices|mitengo|marii|intengo|malini)[?.! ]*$/i.test(text)){
+  if(/mitengo|marii/i.test(text))c.lang='sn';
+  if(/intengo|malini/i.test(text))c.lang='nd';
+  try{
+   const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'domain-search',phone:c.phone,ts:m.ts})});
+   const cfg=await r.json();
+   if(!r.ok||typeof cfg.closes!=='number')throw Error();
+   const {annual,upgrade,discount:off}=cfg.rates||{annual:30,upgrade:50,discount:5};
+   const discount=cfg.promo&&clock()<cfg.closes?off:0;
+   return options('.co.zw US$'+(annual-discount)+' · .com US$'+(upgrade-discount)+'\n'+words(c,'First year for direct activation. Annual renewals are US$'+annual+' and US$'+upgrade+' respectively.','Gore rokutanga kana mabhadhara izvozvi. Kuvandudza pagore iUS$'+annual+' kana US$'+upgrade+'.','Umnyaka wokuqala nxa libhadala khathesi. Ukuvuselela ngomnyaka yiUS$'+annual+' kumbe US$'+upgrade+'.')+(discount?' '+words(c,'A published trial ends the discount.','Kana maburitsa trial mutengo unodzokera pane wakajairwa.','Nxa liqala nge-trial isaphulelo siyaphela.'):' '),'Create my website','Resume checkout','Talk to Lenni');
+  }catch{return reply('I couldn’t verify current prices. Please try again or ask Lenni.')}
+ }
+}
+
+
 export async function prepare(e,c,m,history){
  loadBrief(c);
+ if(c.state==='bot'&&!m.private&&(m.kind==='voice'||m.kind==='text')&&!isStop(m.input)){
+  const extra=await assist(e,c,m);
+  if(extra)return extra;
+ }
  if(c.state!=='stopped'&&m.kind==='text'&&!m.private&&!isStop(m.input)){
   const text=m.input.trim(), key='case:'+c.phone;
   const getCase=async()=>JSON.parse((await sql(e,'SELECT value FROM control WHERE key=?',key).first())?.value||'null');
@@ -839,7 +955,7 @@ async function orderAPI(e,c,m,op,fields={}){
  return r.json();
 }
 const safePayment=()=>options('I couldn’t confirm the transaction. Check its status before paying again.','Check payment status','Talk to Lenni');
-const helpMenu=()=>options('What would you like to do?','Create my website','Manage website','Resume checkout','Resume draft','See prices','Talk to Lenni');
+const helpMenu=()=>options('What would you like to do?','Create my website','Manage website','Resume checkout','Resume draft','See prices','My websites','Show my orders','My progress','Feedback','Talk to Lenni');
 async function rememberDraft(e,c){
  if(!c.brand)return;
  const order=await getState(e,'native:'+c.phone);
@@ -861,7 +977,14 @@ async function checkoutChat(e,c,m){
  const call=(op,fields)=>orderAPI(e,c,m,op,{site:n.site,...fields});
  const select=async()=>{
   const {sites}=await call('list');
-  if(!sites?.length)return reply('No current orders on this number. Send MY SITE to check your link or RECOVER MY WEBSITE to reconnect with your verified email.');
+  if(!sites?.length){
+   const active=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'editing',phone:c.phone,ts:m.ts})}).then(r=>r.json()).catch(()=>null);
+   if(active?.link){
+    await createMode(e,c,'manage');
+    return options('Linked website · '+active.title+'\nSend “Show my products”, “Show my photos” or “Show my text”. To select another dashboard website, sign in and open WhatsApp management. https://www.websites.co.zw/dashboard/customer#merchant','Show my orders','Restore orders','Talk to Lenni');
+   }
+   return reply('No current orders on this number. Send MY SITE to check your link or RECOVER MY WEBSITE to reconnect with your verified email.');
+  }
   return options('Which site would you like to open?\n'+sites.map((s,i)=>(i+1)+'. '+s.title).join('\n'),...sites.map((s,i)=>[(i+1)+'. '+s.title,'open order '+s.site]));
  };
  const status=async(manage=false)=>{
@@ -910,7 +1033,7 @@ async function checkoutChat(e,c,m){
  }
  if(/^(?:i (?:want|need) to )?(?:create|start|build|make) (?:a |another |my |new )*(?:website|business|site)$/.test(text)){
   await startProject(e,c);
-  return reply('Tell me your business name, what you do and your town. I’ll use those details for your preview.');
+  return reply(words(c,'Tell me your business name, what you do and your town. I’ll use those details for your preview.','Bhizinesi renyu rinonzi chii, munoitei uye muri muguta ripi?','Ibhizimusi lenu lithini, lenzani njalo likuliphi idolobho?'));
  }
  if(text==='resume draft'){
   const rows=(await sql(e,"SELECT value,key FROM control WHERE key LIKE ? AND json_extract(value,'$.expires')>unixepoch() ORDER BY rowid DESC LIMIT 10",'draft:'+c.phone+':%').all()).results;
@@ -929,6 +1052,7 @@ async function checkoutChat(e,c,m){
  if(text==='resume assistant')return helpMenu();
  if(m.choice&&text.startsWith('open order ')){
   await rememberDraft(e,c);
+  await sql(e,'DELETE FROM control WHERE key=?','edit:'+c.phone).run();
   n.site=m.input.slice(11);n.renew=false;delete n.secret;delete n.direct;delete n.payer;delete n.nonce;
   await save('selected');
   return status(true);
