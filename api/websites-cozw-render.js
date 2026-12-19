@@ -1466,7 +1466,7 @@ function buildTracksSectionHtml(tracks,artist){
   const rows=tracks.map((t,i)=>`<article class="release-row">
     <div><small>${i===0&&artist?'Featured · ':''}${esc(t.provider)}</small>
       <h3>${esc(t.title||'Listen on '+t.provider)}</h3>${t.subtitle?`<p>${esc(t.subtitle)}</p>`:''}</div>
-    ${artist?`<button type="button" data-release="${i}">Listen ↗</button>`:`<iframe loading="lazy" title="${esc(t.provider)} music" src="${esc(t.src)}" height="${t.height}" allow="encrypted-media; fullscreen; picture-in-picture"></iframe>`}
+    ${artist?`<button type="button" data-release="${i}">Show player</button>`:`<iframe loading="lazy" title="${esc(t.provider)} music" src="${esc(t.src)}" height="${t.height}" allow="encrypted-media; fullscreen; picture-in-picture"></iframe>`}
 
   </article>`).join('');
   return `<div class="wcz-tracks-section"><style>
@@ -1479,71 +1479,57 @@ function buildTracksSectionHtml(tracks,artist){
   </style><h2>Music</h2>${rows}</div>`;
 }
 
-const musicCss=`<style>body:has(#store-sound){padding-bottom:calc(100px + env(safe-area-inset-bottom))}
-body:has(#store-sound):has(#wcz-order-fab[style*="display: flex"]){padding-bottom:calc(160px + env(safe-area-inset-bottom))}
-#store-sound{position:fixed;z-index:85;left:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:min(322px,calc(100vw - 100px));padding:7px;border-radius:30px;color:#fff;background:#161816f2;box-shadow:0 8px 30px #0004;backdrop-filter:blur(18px);border:1px solid #ffffff35;box-sizing:border-box;font:14px/1.3 var(--sans,system-ui)}
-#store-sound .sound-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;align-items:center;gap:10px}
-#store-sound button{display:grid;place-items:center;border:none;background:none;color:white;font-size:22px;width:40px;height:44px;cursor:pointer}
-#store-sound #sound-toggle{background:#efd092;color:#161712;border-radius:50%;font:700 17px system-ui!important;width:44px}
-#store-sound .sound-meta{min-width:0}#store-sound strong,#store-sound span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#store-sound span{color:#d4cbb9;font-size:11px;margin-top:3px}
-#store-sound input{width:100%;height:14px;accent-color:#efd092;cursor:pointer;display:block;margin:3px 0 0;padding:0}
-#store-sound.mini{width:60px}#store-sound.mini .sound-meta,#store-sound.mini #sound-close,#store-sound [hidden]{display:none}
-#store-sound .sound-widget{margin:10px 4px 5px;max-height:60vh;overflow:auto}#store-sound iframe{width:100%;border:none;border-radius:12px}#store-sound a{display:block;padding:7px;color:white}
-body:has(#wcz-order-fab[style*="display: flex"]) #store-sound{bottom:calc(80px + env(safe-area-inset-bottom))}
-body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{visibility:hidden}
-@media(max-width:520px){#store-sound{left:10px;bottom:calc(12px + env(safe-area-inset-bottom));width:calc(100vw - 88px)}#store-sound:has(.sound-widget:not([hidden])){width:calc(100vw - 20px)}}
-
-
-#store-sound:has(.sound-widget:not([hidden])){width:min(400px,calc(100vw - 24px));border-radius:22px}
-#store-sound .sound-widget img{width:34px;height:34px;border-radius:6px;float:left;margin-right:8px}
-#store-sound .sound-widget iframe{display:block;clear:both}
-#store-sound .sound-widget a{font-size:13px;text-decoration:underline}
-#store-sound,#store-sound:has(.sound-widget:not([hidden])),#store-sound iframe,#store-sound #sound-toggle{border-radius:3px}
-#store-sound .sound-row .sound-meta{display:flex;flex-direction:column;align-items:stretch;justify-content:center;overflow:hidden;padding:0;width:100%;text-align:left;font:inherit;color:white}
-#store-sound.mini .sound-row .sound-meta{display:none}
-#store-sound .sound-meta span{font-size:11px;letter-spacing:.06em}
-#store-sound .sound-meta strong{font-size:14px}
-#store-sound .sound-row{gap:8px}
-#store-sound #sound-toggle{background:var(--gold,#efd092)}
+const musicCss=`<style>
+#store-sound{position:relative;box-sizing:border-box;width:min(680px,94%);margin:24px auto;scroll-margin-top:100px;flex:none;background:#171817;color:white;border:1px solid #ffffff20;border-radius:4px;padding:0 10px 10px}
+#store-sound .sound-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 4px}
+#store-sound strong{font-size:14px;line-height:1.4;overflow-wrap:anywhere;text-align:left}
+#store-sound button{display:block;min-height:44px;flex:none;background:transparent;border:0;color:white;font-size:13px;text-decoration:underline;text-underline-offset:4px;cursor:pointer}
+#store-sound iframe{display:block;width:100%;border:0}
+#store-sound [hidden]{display:none!important}
+#store-sound:has([hidden]){padding-bottom:0}
 </style>`;
 function setupSound(items,metadata){
   const dock=document.getElementById('store-sound');
   if(!dock)return;
-  const play=dock.querySelector('#sound-toggle'),close=dock.querySelector('#sound-close'),widget=dock.querySelector('.sound-widget'),frame=widget.querySelector('iframe');
-  const title=dock.querySelector('strong'),subtitle=dock.querySelector('span'),art=dock.querySelector('img');
-  let request=0,current=0;
+  const toggle=dock.querySelector('button'),title=dock.querySelector('strong'),frame=dock.querySelector('iframe');
+  const anchor=document.querySelector('#listen .wcz-tracks-section h2,#hero,#fr-filter');
+  if(anchor)anchor.insertAdjacentElement(anchor.id==='fr-filter'?'beforebegin':'afterend',dock);
+  let current=0,request=0;
   function stop(){
-    request++;frame.removeAttribute('src');widget.hidden=true;art.hidden=true;subtitle.textContent='Listen here';play.textContent='♫';play.setAttribute('aria-expanded','false');play.setAttribute('aria-label','Open music player');
+    request++;
+    frame.removeAttribute('src');
+    frame.hidden=true;
+    toggle.textContent='Show player';
+    toggle.setAttribute('aria-expanded','false');
   }
   async function open(i){
-    const item=items[i];if(!item)return;
-    stop();current=i;const seq=request;
-    dock.classList.remove('mini');widget.hidden=false;
-    title.textContent=item.title||item.provider;subtitle.textContent='Opening '+item.provider+'…';
-    play.textContent='−';play.setAttribute('aria-expanded','true');play.setAttribute('aria-label',item.provider==='SoundCloud'?'Collapse player':'Close music player');
-    document.querySelector('#brand-film video')?.pause();
-    frame.title=item.provider+' player';frame.style.height=item.height+'px';
-    const result=await metadata(item);
+    const item=items[i];
+    if(!item)return;
+    stop();current=i;
+    const seq=request;
+    title.textContent=item.title||item.provider;
+    toggle.textContent='Stop & hide';
+    toggle.setAttribute('aria-expanded','true');
+    frame.hidden=false;
+    frame.title=item.provider+' player';
+    frame.style.height=item.height+'px';
+    const result=item.provider==='SoundCloud'?await metadata(item):item;
     if(seq!==request)return;
-    if(result.art&&item.provider!=='SoundCloud'){art.src=result.art;art.hidden=false}
     title.textContent=item.title||result.title||item.provider;
-    subtitle.textContent='Playback controls';
     frame.src=result.src+(item.provider==='SoundCloud'?'&sharing=false&buying=false&download=false&show_reposts=false':'');
   }
-  play.onclick=()=>{if(dock.classList.contains('mini')){dock.classList.remove('mini');play.setAttribute('aria-label','Open music player');return}
-    if(items[current].provider==='SoundCloud'&&frame.hasAttribute('src')){
-      widget.hidden=!widget.hidden;
-      play.setAttribute('aria-expanded',String(!widget.hidden));
-      play.setAttribute('aria-label',widget.hidden?'Show player':'Collapse player');
-      play.textContent=widget.hidden?'♫':'−';subtitle.textContent=widget.hidden?'Show player':'Playback controls';
-    }else if(widget.hidden)open(current);else stop()};
-  dock.querySelector('.sound-meta').onclick=()=>play.click();
-  close.onclick=()=>{stop();dock.classList.add('mini');play.setAttribute('aria-label','Show music player');play.focus()};
-  document.querySelectorAll('button[data-release]').forEach(b=>b.onclick=()=>{open(Number(b.dataset.release));play.focus({preventScroll:true})});
+  toggle.onclick=()=>frame.hidden?open(current):stop();
+  document.querySelectorAll('button[data-release]').forEach(b=>b.onclick=()=>{
+    const index=Number(b.dataset.release);
+    if(index!==current||frame.hidden)open(index);
+    dock.scrollIntoView({block:'center'});frame.focus({preventScroll:true});
+  });
   document.querySelector('#brand-film video')?.addEventListener('play',stop);
   window.addEventListener('blur',()=>{if(document.activeElement===document.querySelector('#brand-film iframe'))stop()});
-  dock.onkeydown=e=>{if(e.key==='Escape'){stop();play.focus()}};
+  dock.onkeydown=e=>{if(e.key==='Escape'){stop();toggle.focus()}};
+  open(0);
 }
+
 function mountMusic(html,c,tpl){
   const artist=tpl==='creative-performer',f=c.theme?.fashion||{};
   if(!artist&&!['boutique-fashion','fashion-retail'].includes(tpl))return html;
@@ -1552,13 +1538,11 @@ function mountMusic(html,c,tpl){
   if(!items.length)return artist?html.replace(/<a href="#listen"[^>]*>[^<]*<\/a>/g,''):html;
   const first=items[0];
   const bar=`<aside id="store-sound" aria-label="Music player">
-    <div class="sound-row">
-      <button type="button" id="sound-toggle" aria-label="Open music player" aria-expanded="false">♫</button>
-      <button type="button" class="sound-meta"><strong>${esc(first.title||'Music')}</strong><span>Listen here</span></button>
-      <button type="button" id="sound-close" aria-label="Stop and minimise music">×</button>
+    <div class="sound-row"><strong>${esc(first.title||first.provider)}</strong>
+      <button type="button" id="sound-close" aria-expanded="true" aria-controls="sound-frame">Stop &amp; hide</button>
     </div>
-    <div class="sound-widget" hidden><img alt="" hidden>
-      <iframe title="Music player" data-src="${esc(first.src)}" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <div class="sound-widget">
+      <iframe id="sound-frame" title="Music player" data-src="${esc(first.src)}" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
     </div>
   </aside><script>(${setupSound.toString()})(${JSON.stringify(items).replace(/</g,'\\u003c')},${musicMetadata.toString()})</script>`;
   return html.replace('position:fixed;bottom:0;left:0;right:0;z-index:9999;background:linear-gradient','position:relative;z-index:2;background:linear-gradient')

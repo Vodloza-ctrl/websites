@@ -3996,11 +3996,11 @@ function drawBrand(){
  switcher(box,'film','Show campaign film');
  const music=document.createElement('div');music.className='studio-music';box.append(music);
  const settings=document.createElement('div');
- switcher(music,'musicEnabled','♫  Floating music player',v=>settings.hidden=!v);
+ switcher(music,'musicEnabled','Show music player on website',v=>settings.hidden=!v);
  settings.hidden=f.musicEnabled===false;
  const track=field('track','Streaming link');track.maxLength=2048;track.placeholder='https://soundcloud.com/artist/track';
  const trackName=field('trackName','Track title');trackName.placeholder='Song · Artist';
- const info=document.createElement('small');info.textContent='YouTube, Spotify, SoundCloud, Audiomack or Apple Music. No music files are uploaded.';
+ const info=document.createElement('small');info.textContent='YouTube, Spotify, SoundCloud, Audiomack or Apple Music. Clear the link to remove the player, or switch it off to keep the link for later. No music files are uploaded.';
  settings.append(track.parentElement,trackName.parentElement,info,embedControls(track,trackName,f,'musicAuthorized'));music.append(settings);
  const grid=document.getElementById('galleryGrid');
  const opts=document.createElement('div');opts.id='lookOptions';
@@ -4489,7 +4489,7 @@ function renderMusicPanelV3(){
     const label=document.createElement('label');label.className='studio-switch';label.id='artistMusicToggle';
     const active=document.createElement('input');active.type='checkbox';active.checked=theme.musicEnabled!==false;
     active.onchange=()=>{theme.musicEnabled=active.checked;window.markDirty()};
-    label.append('Show releases and floating player',active);list.before(label);
+    label.append('Show releases and music player',active);list.before(label);
   }
   renderRepListV3("music-rep-list",v3state.tracks,renderTrackRowV3,"music-rep-empty");
 }

@@ -1381,6 +1381,12 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    const disabled=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
    assert.ok(!disabled.includes('id="store-sound"')&&!disabled.includes('class="wcz-main-label"'));
 
+   draft.theme.fashion.musicEnabled=true;
+   draft.theme.fashion.track='  ';
+   sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(draft),demo.id);
+   const emptyMusic=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+   assert.ok(emptyMusic.includes('Cotton tee')&&!emptyMusic.includes('id="store-sound"'));
+
    const releases=[
      {title:'Single',url:'https://open.spotify.com/track/1234567890123456789012'},
      {title:'Film',url:'https://music.youtube.com/watch?v=Abc123deF45',featured:true},
