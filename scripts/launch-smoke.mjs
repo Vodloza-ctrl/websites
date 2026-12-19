@@ -1336,6 +1336,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      }
      if(['fashion-retail','boutique-fashion'].includes(tpl)){
        if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.'+tpl,testPage);
+       assert.ok(testPage.includes("look-viewer") && !testPage.includes("Open on SoundCloud") && !testPage.includes('id="lb"'),tpl+" inline music and gallery");
        for(const needle of ['id="site-typography"','Merriweather','data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="store-sound"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
      }
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));

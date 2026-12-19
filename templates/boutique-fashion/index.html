@@ -585,46 +585,6 @@ var obs = new IntersectionObserver(function(entries){
 }, {threshold:0.12});
 document.querySelectorAll('.reveal').forEach(function(el){ obs.observe(el); });
 
-// ── GALLERY LIGHTBOX (bespoke bf-gallery, separate from SDK wcz-lb) ────────
-var lbEl    = document.getElementById('lb');
-var lbImg   = document.getElementById('lb-img');
-var lbClose = document.getElementById('lb-close');
-var lbPrev  = document.getElementById('lb-prev');
-var lbNext  = document.getElementById('lb-next');
-var lbItems = [];
-var lbIdx   = 0;
-
-if (lbEl) {
-  function lbShow(idx){
-    lbIdx = ((idx % lbItems.length) + lbItems.length) % lbItems.length;
-    lbImg.src = lbItems[lbIdx];
-    lbImg.alt = 'Gallery photo '+(lbIdx+1);
-    lbEl.classList.add('open');
-    document.body.style.overflow = 'hidden';
-  }
-  function lbHide(){
-    lbEl.classList.remove('open');
-    document.body.style.overflow = '';
-  }
-
-  document.querySelectorAll('#bf-gallery .g-item').forEach(function(item, i){
-    var img = item.querySelector('img');
-    if(img) lbItems.push(img.src);
-    item.addEventListener('click', function(){ lbShow(i); });
-  });
-
-  if(lbClose) lbClose.addEventListener('click', lbHide);
-  if(lbPrev)  lbPrev.addEventListener('click', function(){ lbShow(lbIdx-1); });
-  if(lbNext)  lbNext.addEventListener('click', function(){ lbShow(lbIdx+1); });
-  lbEl.addEventListener('click', function(e){ if(e.target===lbEl) lbHide(); });
-  document.addEventListener('keydown', function(e){
-    if(!lbEl.classList.contains('open')) return;
-    if(e.key==='Escape') lbHide();
-    if(e.key==='ArrowLeft') lbShow(lbIdx-1);
-    if(e.key==='ArrowRight') lbShow(lbIdx+1);
-  });
-}
-
 // ── CATEGORY FILTER (SDK cards) ────────────────────────
 var filterBar = document.getElementById('wcz-cat-filters');
 if (filterBar) {
@@ -646,14 +606,6 @@ if (filterBar) {
 <!-- SDK product script injected by render worker -->
 {{wcz_products_script}}
 
-
-<!-- GALLERY LIGHTBOX ELEMENT (bespoke, for bf-gallery) -->
-<div id="lb" role="dialog" aria-modal="true" aria-label="Image viewer">
-  <span id="lb-close" aria-label="Close">&#x2715;</span>
-  <span id="lb-prev" aria-label="Previous">&#8249;</span>
-  <img id="lb-img" src="" alt="">
-  <span id="lb-next" aria-label="Next">&#8250;</span>
-</div>
 
 </body>
 </html>

@@ -219,7 +219,7 @@ async function getTemplate(templateId, env) {
   const base = `${origin}/templates/${templateId}`;
 
   const [htmlRes, configRes] = await Promise.all([
-    fetch(`${base}/index.html?v=${templateId==='school-institution'?6:4}`),
+    fetch(`${base}/index.html?v=${templateId==='school-institution'?6:templateId==='boutique-fashion'?5:4}`),
     fetch(`${base}/config.json?v=${templateId==="hardware-store"?5:4}`),
   ]);
 
@@ -1467,7 +1467,7 @@ function buildTracksSectionHtml(tracks,artist){
     <div><small>${i===0&&artist?'Featured · ':''}${esc(t.provider)}</small>
       <h3>${esc(t.title||'Listen on '+t.provider)}</h3>${t.subtitle?`<p>${esc(t.subtitle)}</p>`:''}</div>
     ${artist?`<button type="button" data-release="${i}">Listen ↗</button>`:`<iframe loading="lazy" title="${esc(t.provider)} music" src="${esc(t.src)}" height="${t.height}" allow="encrypted-media; fullscreen; picture-in-picture"></iframe>`}
-    <a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(t.provider)} ↗</a>
+
   </article>`).join('');
   return `<div class="wcz-tracks-section"><style>
   .wcz-tracks-section{width:min(100%,820px);margin:0 auto}.wcz-tracks-section h2{font-size:clamp(28px,5vw,54px);margin:0 0 22px}
@@ -1498,34 +1498,46 @@ body:has(#nav-mob.open,#wcz-qv-drawer.open,#wcz-order-panel.open) #store-sound{v
 #store-sound .sound-widget img{width:34px;height:34px;border-radius:6px;float:left;margin-right:8px}
 #store-sound .sound-widget iframe{display:block;clear:both}
 #store-sound .sound-widget a{font-size:13px;text-decoration:underline}
-#store-sound .sound-meta span{font-size:12px}
+#store-sound,#store-sound:has(.sound-widget:not([hidden])),#store-sound iframe,#store-sound #sound-toggle{border-radius:3px}
+#store-sound .sound-row .sound-meta{display:flex;flex-direction:column;align-items:stretch;justify-content:center;overflow:hidden;padding:0;width:100%;text-align:left;font:inherit;color:white}
+#store-sound.mini .sound-row .sound-meta{display:none}
+#store-sound .sound-meta span{font-size:11px;letter-spacing:.06em}
+#store-sound .sound-meta strong{font-size:14px}
+#store-sound .sound-row{gap:8px}
+#store-sound #sound-toggle{background:var(--gold,#efd092)}
 </style>`;
 function setupSound(items,metadata){
   const dock=document.getElementById('store-sound');
   if(!dock)return;
   const play=dock.querySelector('#sound-toggle'),close=dock.querySelector('#sound-close'),widget=dock.querySelector('.sound-widget'),frame=widget.querySelector('iframe');
-  const title=dock.querySelector('strong'),subtitle=dock.querySelector('span'),source=widget.querySelector('a'),art=dock.querySelector('img');
+  const title=dock.querySelector('strong'),subtitle=dock.querySelector('span'),art=dock.querySelector('img');
   let request=0,current=0;
   function stop(){
-    request++;frame.removeAttribute('src');widget.hidden=true;art.hidden=true;play.textContent='♫';play.setAttribute('aria-expanded','false');play.setAttribute('aria-label','Open music player');
+    request++;frame.removeAttribute('src');widget.hidden=true;art.hidden=true;subtitle.textContent='Listen here';play.textContent='♫';play.setAttribute('aria-expanded','false');play.setAttribute('aria-label','Open music player');
   }
   async function open(i){
     const item=items[i];if(!item)return;
     stop();current=i;const seq=request;
-    dock.classList.remove('mini');widget.hidden=false;source.href=item.url;source.textContent='Open on '+item.provider+' ↗';
+    dock.classList.remove('mini');widget.hidden=false;
     title.textContent=item.title||item.provider;subtitle.textContent='Opening '+item.provider+'…';
-    play.textContent='−';play.setAttribute('aria-expanded','true');play.setAttribute('aria-label','Close music player');
+    play.textContent='−';play.setAttribute('aria-expanded','true');play.setAttribute('aria-label',item.provider==='SoundCloud'?'Collapse player':'Close music player');
     document.querySelector('#brand-film video')?.pause();
     frame.title=item.provider+' player';frame.style.height=item.height+'px';
     const result=await metadata(item);
     if(seq!==request)return;
-    if(result.art){art.src=result.art;art.hidden=false}
+    if(result.art&&item.provider!=='SoundCloud'){art.src=result.art;art.hidden=false}
     title.textContent=item.title||result.title||item.provider;
-    subtitle.textContent='Listen on '+item.provider;
-    frame.src=result.src;
+    subtitle.textContent='Playback controls';
+    frame.src=result.src+(item.provider==='SoundCloud'?'&sharing=false&buying=false&download=false&show_reposts=false':'');
   }
   play.onclick=()=>{if(dock.classList.contains('mini')){dock.classList.remove('mini');play.setAttribute('aria-label','Open music player');return}
-    if(widget.hidden)open(current);else stop()};
+    if(items[current].provider==='SoundCloud'&&frame.hasAttribute('src')){
+      widget.hidden=!widget.hidden;
+      play.setAttribute('aria-expanded',String(!widget.hidden));
+      play.setAttribute('aria-label',widget.hidden?'Show player':'Collapse player');
+      play.textContent=widget.hidden?'♫':'−';subtitle.textContent=widget.hidden?'Show player':'Playback controls';
+    }else if(widget.hidden)open(current);else stop()};
+  dock.querySelector('.sound-meta').onclick=()=>play.click();
   close.onclick=()=>{stop();dock.classList.add('mini');play.setAttribute('aria-label','Show music player');play.focus()};
   document.querySelectorAll('button[data-release]').forEach(b=>b.onclick=()=>{open(Number(b.dataset.release));play.focus({preventScroll:true})});
   document.querySelector('#brand-film video')?.addEventListener('play',stop);
@@ -1542,10 +1554,10 @@ function mountMusic(html,c,tpl){
   const bar=`<aside id="store-sound" aria-label="Music player">
     <div class="sound-row">
       <button type="button" id="sound-toggle" aria-label="Open music player" aria-expanded="false">♫</button>
-      <div class="sound-meta"><strong>${esc(first.title||'Music')}</strong><span>Listen on ${esc(first.provider)}</span></div>
+      <button type="button" class="sound-meta"><strong>${esc(first.title||'Music')}</strong><span>Listen here</span></button>
       <button type="button" id="sound-close" aria-label="Stop and minimise music">×</button>
     </div>
-    <div class="sound-widget" hidden><img alt="" hidden><a href="${esc(first.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(first.provider)} ↗</a>
+    <div class="sound-widget" hidden><img alt="" hidden>
       <iframe title="Music player" data-src="${esc(first.src)}" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
     </div>
   </aside><script>(${setupSound.toString()})(${JSON.stringify(items).replace(/</g,'\\u003c')},${musicMetadata.toString()})</script>`;
@@ -1600,10 +1612,80 @@ function mountFashion(looks){
     update();new MutationObserver(update).observe(mob,{attributes:true,attributeFilter:['class']});
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mob.classList.contains('open')){close.click();menu.focus()}});
   }
+
+  // Use native horizontal scrolling for touch momentum and browser pinch zoom.
+  function lookbook(images){
+    if(!images.length)return;
+    const dialog=document.createElement('dialog');
+    dialog.id='look-viewer';dialog.setAttribute('aria-label','Lookbook');
+    dialog.innerHTML=`<header><span>Lookbook</span><output aria-live="polite"></output>
+      <button type="button" aria-label="Close lookbook" autofocus><svg viewBox="0 0 24 24"><path d="M5 5L19 19M5 19L19 5"/></svg></button></header>
+      <div class="look-stage"><div class="look-reel"></div>
+      <button class="look-prev" type="button" aria-label="Previous photo"><svg viewBox="0 0 24 24"><path d="M15 4L7 12L15 20"/></svg></button>
+      <button class="look-next" type="button" aria-label="Next photo"><svg viewBox="0 0 24 24"><path d="M9 4L17 12L9 20"/></svg></button></div>
+      <div class="look-detail"><span></span><button type="button" class="look-buy">Shop item</button></div>
+      <div class="look-thumbs" aria-label="Choose photo"></div>`;
+    document.body.append(dialog);
+    const reel=dialog.querySelector('.look-reel'),thumbs=dialog.querySelector('.look-thumbs'),detail=dialog.querySelector('.look-detail');
+    const shop=detail.querySelector('button'),counter=dialog.querySelector('output');
+    const motion=matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth';
+    let index=0,returnTo;
+    function select(i){
+      index=i;
+      const original=images[i],buy=original.parentElement.querySelector('.look-buy');
+      counter.textContent=String(i+1).padStart(2,'0')+' / '+String(images.length).padStart(2,'0');
+      detail.querySelector('span').textContent=original.alt||buy?.title||'';
+      shop.hidden=!buy;detail.hidden=!buy&&!original.alt;
+      shop.onclick=()=>{dialog.close();buy?.click()};
+      for(const btn of thumbs.children)btn.setAttribute('aria-current',String(btn===thumbs.children[i]));
+      const active=thumbs.children[i];
+      thumbs.scrollLeft=active.offsetLeft-(thumbs.clientWidth-active.offsetWidth)/2;
+    }
+    function go(i,instant=false){
+      const target=(i+images.length)%images.length;
+      select(target);
+      reel.scrollTo({left:target*reel.clientWidth,behavior:instant?'instant':motion});
+    }
+    images.forEach((img,i)=>{
+      const slide=new Image();slide.alt=img.alt||'Photo '+(i+1);slide.decoding='async';
+      reel.append(slide);
+      const btn=document.createElement('button');btn.type='button';btn.setAttribute('aria-label','Photo '+(i+1));
+      const thumb=new Image();thumb.alt='';btn.append(thumb);thumbs.append(btn);btn.onclick=()=>go(i);
+      img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label','Enlarge '+(img.alt||'photo '+(i+1)));
+      function show(){
+        returnTo=img;
+        if(!slide.hasAttribute('src'))images.forEach((item,n)=>{
+          const url=item.currentSrc||item.src;
+          reel.children[n].src=url;thumbs.children[n].firstChild.src=url;
+        });
+        dialog.showModal();go(i,true);
+      }
+      img.onclick=e=>{e.stopPropagation();show()};
+      img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();show()}};
+    });
+    dialog.querySelector('header button').onclick=()=>dialog.close();
+    dialog.onclose=()=>returnTo?.focus({preventScroll:true});
+    dialog.querySelector('.look-prev').onclick=()=>go(index-1);
+    dialog.querySelector('.look-next').onclick=()=>go(index+1);
+    dialog.onkeydown=e=>{
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();go(index+(e.key==='ArrowRight'?1:-1))}
+    };
+    if(images.length===1)dialog.classList.add('single');
+    reel.onscroll=()=>{
+      if(!dialog.open||!reel.clientWidth)return;
+      const i=Math.max(0,Math.min(images.length-1,Math.round(reel.scrollLeft/reel.clientWidth)));
+      if(index!==i)select(i);
+    };
+    new ResizeObserver(()=>{if(dialog.open)go(index,true)}).observe(reel);
+  }
+
+
+  const images=all('#gallery img');
+  lookbook(images);
   const cards=all('#wcz-products .wcz-prod-card');
   const cats=one('#wcz-filter-cats,#wcz-cat-filters');
   if(!cards.length)return;
-  for(const img of all('#gallery img')){
+  for(const img of images){
     const card=cards.find(el=>el.dataset.id&&el.dataset.id===looks[img.getAttribute('src')]);
     if(!card)continue;
     const buy=document.createElement('button');buy.className='look-buy';buy.type='button';
@@ -1673,8 +1755,45 @@ function fashionLayout(html,c,tpl,safe){
   .fashion-covers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:18px}
   .fashion-covers img{width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:var(--r)}.fashion-covers a{color:inherit}
   #gallery .linked-photo>img{height:100%}#gallery .g-item{position:relative;isolation:isolate}
-  #gallery .look-buy{position:absolute;inset:auto auto 8px 8px;max-width:calc(100% - 16px);min-height:44px;padding:8px 14px;background:#151515ed;color:#fff;border:1px solid #fff8;border-radius:24px;cursor:pointer;font:600 13px/1.2 var(--sans,system-ui);z-index:1;overflow-wrap:anywhere}
-  #gallery .look-buy:hover,#gallery .look-buy:focus-visible{background:white;color:#141414}
+
+  #lb{display:none}
+  #gallery img[role=button]{cursor:zoom-in}
+  #gallery .look-buy,#look-viewer .look-buy{
+    display:inline-flex;align-items:center;justify-content:center;gap:12px;min-height:44px;padding:10px 15px;
+    font-family:var(--sans,inherit);font-size:12px;font-weight:600;letter-spacing:.09em;line-height:1.2;text-transform:uppercase;
+    background:#fff;color:#111;border:0;border-radius:2px;cursor:pointer;box-shadow:0 2px 14px #0002}
+  #gallery .look-buy{position:absolute;inset:auto auto 12px 12px;max-width:calc(100% - 24px);z-index:1}
+  #gallery .look-buy:after,#look-viewer .look-buy:after{content:"";width:10px;height:10px;background:linear-gradient(currentColor,currentColor) center/100% 1.5px no-repeat,linear-gradient(currentColor,currentColor) center/1.5px 100% no-repeat}
+  #gallery .look-buy:is(:hover,:focus-visible),#look-viewer .look-buy:is(:hover,:focus-visible){background:var(--gold,#efd092);color:#141414}
+  .hero-actions :is(.btn-primary,.btn-ghost){font-family:var(--sans,inherit);border-radius:2px}
+  html:has(#look-viewer[open]),body:has(#look-viewer[open]){overflow:hidden;overscroll-behavior:none}
+  #look-viewer{position:fixed;inset:0;margin:0;width:100%;max-width:none;height:100vh;height:100dvh;max-height:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);border:0;background:#0e0e0f;color:#fff;box-sizing:border-box;overflow:hidden;font-family:inherit}
+  #look-viewer[open]{display:flex;flex-direction:column}
+  #look-viewer::backdrop{background:#0e0e0f}
+  #look-viewer [hidden],#look-viewer.single :is(.look-thumbs,.look-prev,.look-next){display:none!important}
+  #look-viewer button:not(.look-buy){background:none;border:0;color:white;display:grid;place-items:center;cursor:pointer;padding:0;width:44px;height:44px}
+  #look-viewer button.look-buy{width:auto;height:auto;flex:none;padding-inline:16px;background:white;color:#111}
+  #look-viewer header{display:grid;position:static;grid-template-columns:1fr auto 1fr;align-items:center;background:none;color:white;padding:6px 12px 6px 20px;text-transform:uppercase;font-size:11px;letter-spacing:.14em;flex:none}
+  #look-viewer output{font-variant-numeric:tabular-nums;color:#ddd}
+  #look-viewer header button{justify-self:end}
+  #look-viewer svg{width:23px;fill:none;stroke:currentColor;stroke-width:1.5}
+  #look-viewer .look-stage{flex:1;min-height:0;position:relative}
+  #look-viewer .look-reel,#look-viewer .look-thumbs{display:flex;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+  #look-viewer .look-reel{height:100%;scroll-snap-type:x mandatory}
+  #look-viewer .look-reel img{flex:0 0 100%;width:100%;height:100%;object-fit:contain;scroll-snap-align:start;border-radius:0;scroll-snap-stop:always}
+  #look-viewer :is(.look-prev,.look-next){position:absolute;top:50%;transform:translateY(-50%);background:#1119}
+  #look-viewer .look-prev{left:12px}#look-viewer .look-next{right:12px}
+  #look-viewer .look-detail{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;font-size:14px;width:min(100%,850px);margin:auto;box-sizing:border-box}
+  #look-viewer .look-detail span{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+  #look-viewer .look-thumbs{position:relative;gap:8px;padding:10px 16px 16px;flex:none}
+  #look-viewer .look-thumbs button{flex:none;width:48px;height:60px;opacity:.55;border:1px solid transparent;padding:2px}
+  #look-viewer .look-thumbs button:first-child{margin-left:auto}#look-viewer .look-thumbs button:last-child{margin-right:auto}
+  #look-viewer .look-thumbs button{display:block}
+  #look-viewer .look-thumbs img{width:100%;height:100%;min-height:0;object-fit:cover;border-radius:0}
+  #look-viewer .look-thumbs [aria-current=true]{opacity:1;border-color:white}
+  @media(max-height:480px){#look-viewer .look-thumbs{display:none}#look-viewer .look-detail{padding:5px 16px}}
+  @media(prefers-reduced-motion:no-preference){#look-viewer[open]{animation:look-in .2s ease-out}@keyframes look-in{from{opacity:0;transform:scale(.985)}}}
+
   .founder{margin:0;align-self:center}.founder img{width:100%;max-height:78vh;object-fit:contain}.founder figcaption{padding:12px 0}.founder blockquote{font:italic 1.3rem var(--serif)}
   #wcz-products .wcz-prod-card{min-width:0;overflow-wrap:anywhere}#nav-mob{overflow-y:auto}
   @media(max-width:700px){footer .footer-links{flex-wrap:wrap}footer .wrap,footer .footer-inner{min-width:0;max-width:100%}#nav{padding-inline:12px;gap:6px}#nav .nav-logo{min-width:0;max-width:46%;font-size:16px;overflow-wrap:anywhere}#nav .nav-cta{padding:10px;font-size:11px}
