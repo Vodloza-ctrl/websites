@@ -219,7 +219,7 @@ async function getTemplate(templateId, env) {
   const base = `${origin}/templates/${templateId}`;
 
   const [htmlRes, configRes] = await Promise.all([
-    fetch(`${base}/index.html?v=${templateId==='school-institution'?5:4}`),
+    fetch(`${base}/index.html?v=${templateId==='school-institution'?6:4}`),
     fetch(`${base}/config.json?v=4`),
   ]);
 
@@ -4052,6 +4052,8 @@ async function buildTemplateExtras(c, site, config, env) {
     // Shop / Products
     const shopProducts = await getStoreProducts(env, site.id, c.products);
     const hasShop = shopProducts.length > 0 && sections.includes('shop');
+    extras.school_shop_note = env.demoShop?'Preview the catalogue and try checkout without placing an order.':
+      storePaymentsEnabled?'Choose an item to see available payment options.':whatsappStoreActive?'Order on WhatsApp to confirm availability.':'Contact the school for availability.';
     extras.show_shop = hasShop ? 'true' : '';
 
     if (hasShop) {
@@ -4113,7 +4115,10 @@ async function buildTemplateExtras(c, site, config, env) {
     const programmesHtml = buildSchoolProgrammesHtml(c);
     const teamHtml = buildSchoolTeamHtml(c);
     const eventsHtml = buildSchoolEventsHtml(c);
-    const galleryHtml = buildSchoolGalleryHtml(c);
+    const photos=schoolPhotos(c,sections);
+    const galleryHtml = buildSchoolGalleryHtml({...c,gallery:photos.gallery});
+    extras.school_story_image=photos.story?`<div class="si-about__img"><img src="${esc(photos.story)}" alt="About ${esc(c.business_name)}" loading="lazy"></div>`:'';
+    extras.school_welcome_photo=photos.portrait?`<img class="school-portrait" alt="Head of school" src="${esc(photos.portrait)}" loading="lazy">`:'';
     const testiHtml = buildSchoolTestiHtml(c);
 
     // Render school sections directly. Reviews contain their own script tag,
@@ -5912,6 +5917,24 @@ async function buildTemplateExtras(c, site, config, env) {
 // --- SCHOOL HTML BUILDERS -----------------------------------------------------
 
 
+// Keep photos in their saved slots. A hidden gallery may supply an unused story photo.
+function schoolPhotos(c,sections){
+  const url=v=>typeof v==='string'&&/^https:\/\//i.test(v.trim())?v.trim():'';
+  const images=c.images||{},hero=url(images.hero||c.hero_image_url);
+  const seen=new Set([hero,url(images.logo)]);
+  const take=v=>{const src=url(v);if(!src||seen.has(src))return '';seen.add(src);return src};
+  const portrait=c.schoolFields?.welcome?take(images.schoolPortrait):'';
+  const team=sections.includes('team')&&Array.isArray(c.team)?c.team:[];
+  for(const m of team)if(m?.photo)seen.add(url(m.photo));
+  const gallery=Array.isArray(c.gallery)?c.gallery:[];
+  const src=item=>typeof item==='string'?item:item?.url||item?.src;
+  let story=take(images.schoolStory);
+  if(!story&&!sections.includes('gallery')&&!c.schoolFields?.storyTextOnly){
+    for(const item of gallery){story=take(src(item));if(story)break}
+  }
+  return {story,portrait,gallery:gallery.filter(item=>take(src(item)))};
+}
+
 // Only render owner-supplied facts. Older schools stored four numbered pairs.
 function schoolExtras(c, site, extras, sections){
   const s=c.schoolFields||{};
@@ -5929,7 +5952,12 @@ function schoolExtras(c, site, extras, sections){
   const docs=Array.isArray(s.schoolDocs)?s.schoolDocs.filter(d=>d&&/^[a-f0-9]{32}$/.test(d.key)&&d.title).slice(0,8):[];
   const details=[/^(open|closed|waiting list)$/i.test(s.status)?text('status'):'',text('intake')].filter(Boolean).join(' · ');
   const parts=(keys)=>keys.filter(k=>text(k)).map(k=>`<article><h3>${({welcome:'Welcome',mission:'Our values',activities:'Sports & clubs',achievements:'Achievements',facilities:'Facilities & boarding',fees:'Fees',notice:'Notice',admissions:'How to apply'})[k]}</h3><p>${text(k)}</p></article>`).join('');
-  const info=parts(['welcome','mission','facilities','activities','achievements']);
+  const info=parts(['welcome','mission','facilities','activities','achievements']).replace('<article>',()=>'<article>'+extras.school_welcome_photo);
+  const hours=buildHoursGridHtml(c.hours);
+  extras.school_hours=hours?'<div class="school-hours"><strong>Operating hours</strong>'+hours+'</div>':'';
+  const shopName=text('shopTitle')||'School shop';
+  extras.school_shop_title=shopName;
+  for(const field of ['nav_links_html','mobile_nav_links_html'])extras[field]=extras[field].replace('>Shop<',()=>'>'+shopName+'<');
   const admissions=parts(['admissions','fees']);
   const steps=text('steps').split('\n').filter(x=>x.trim()).map(x=>'<li>'+x+'</li>').join('');
   const hasAdmissions=details||admissions||steps;
@@ -5954,7 +5982,7 @@ function schoolExtras(c, site, extras, sections){
   extras.school_note=text('notice')?'<aside class="school-note"><strong>Notice</strong> '+text('notice')+'</aside>':'';
   for(const [k,label] of Object.entries({about:'Welcome to '+esc(c.business_name),services:modern?'Academics':'Our Programmes',team:'Leadership & staff',events:'Term dates & notices',gallery:'Campus life',testimonials:'What people say',contact:'Contact us'}))extras['school_'+k+'_title']=heading(k,label);
   const portal=safeUrl(s.portal);
-  const utility=[extras.phone?esc(extras.phone):'',esc(extras.email),extras.show_events?'<a href="#events">Term calendar</a>':'',portal?'<a href="'+portal+'">Parent portal</a>':''].filter(Boolean);
+  const utility=[extras.phone?'<span>'+esc(extras.phone)+'</span>':'',extras.email?'<span>'+esc(extras.email)+'</span>':'',extras.show_events?'<a href="#events">Term calendar</a>':'',portal?'<a href="'+portal+'">Parent portal</a>':''].filter(Boolean);
   extras.school_strip=modern&&utility.length?'<div class="school-strip">'+utility.join('')+'</div>':portal?'<div class="school-strip"><a href="'+portal+'">Parent portal</a></div>':'';
   const links=[hasAdmissions?'<a href="#admissions">Admissions</a>':'',docs.length?'<a href="#downloads">Downloads</a>':''].join('');
   extras.nav_links_html+=links;
@@ -5978,6 +6006,18 @@ function schoolStyle(html,c,editor){
   const header=s.header==='School colour';
   const css=`
   .si-mobile-menu{overflow-y:auto}
+  .si-about__text:only-child{grid-column:1/-1;max-width:800px;margin:auto;width:100%}
+  .si-about .si-about__img,.si-prog .si-prog__img{aspect-ratio:auto}
+  .si-about .si-about__img img,.si-prog .si-prog__img img{display:block;height:auto;object-fit:contain;transform:none}
+  .school-portrait{width:clamp(72px,20vw,116px);aspect-ratio:4/5;object-fit:cover;object-position:top;border-radius:12px;float:left;margin:0 18px 12px 0}
+  .si-member__photo img{object-position:top}
+  .school-hours{margin:16px 0}.school-hours .hours-row{display:flex;justify-content:space-between;border-bottom:1px solid #8995a540;padding:6px 0}
+  .school-hours .today-pill{display:none}
+  #siGallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));grid-auto-rows:auto;align-items:center}
+  #siGallery .si-gallery__item{grid-row:auto;grid-column:auto}
+  #siGallery .si-gallery__item img{height:auto;display:block;object-fit:contain;transform:none}
+  .si-prog__index{display:inline-block;font-size:.9rem;color:var(--gold);margin:20px 24px 0;font-weight:700}
+  .si-shop .si-section__head{overflow-wrap:anywhere}
   .si-nav__name{overflow-wrap:anywhere}.si-nav__logo{min-width:0}
   .si-nav__links{flex-wrap:wrap}
   .si-stats{grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr))}
@@ -6003,7 +6043,7 @@ function schoolStyle(html,c,editor){
   ${modern?`
   .si-hero#hero{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:5%;min-height:0;padding:6% 5%;background:var(--ap-page,#fff)}
   .si-hero__bg{position:relative;order:2;border-radius:24px;overflow:hidden;aspect-ratio:5/4;background:transparent}
-  .si-hero__bg img{opacity:1}.si-hero__bg::after,.si-hero__stripe{display:none}
+  .si-hero#hero .si-hero__bg{aspect-ratio:auto;width:100%}.si-hero#hero .si-hero__bg img{display:block;height:auto;object-fit:contain;opacity:1}.si-hero__bg::after,.si-hero__stripe{display:none}
   .si-hero__bg:not(:has(img)){display:none}.si-hero:not(:has(.si-hero__bg img)) .si-hero__content{grid-column:1/-1}
   .si-hero__content{padding:0;min-width:0;overflow-wrap:anywhere}
   .si-hero__title{font-size:clamp(2rem,4vw,4.5rem);color:var(--ap-fg,#172337)}
@@ -6031,7 +6071,7 @@ function buildSchoolProgrammesHtml(c) {
     const tag = (s.tag || s.badge || '').trim();
     const badge = isFeat && tag ? featBadgeHtml(tag) : '';
     const hlCls = isFeat ? ' highlighted' : '';
-    const photo = s.photo ? `<div class="si-prog__img"><img src="${esc(s.photo)}" alt="${esc(s.name || '')}" loading="lazy"></div>` : '';
+    const photo = s.photo ? `<div class="si-prog__img"><img src="${esc(s.photo)}" alt="${esc(s.name || '')}" loading="lazy"></div>` : `<span class="si-prog__index">${String(i+1).padStart(2,"0")}</span>`;
     const cat = s.category ? `<div class="si-prog__cat">${esc(s.category)}</div>` : '';
     const price = s.price ? `<div class="si-prog__price">${esc(s.price)}</div>` : '';
     return `<div class="si-prog${hlCls}" style="position:relative">${badge}${photo}<div class="si-prog__body">${cat}<div class="si-prog__name">${esc(s.name || '')}</div><div class="si-prog__desc">${esc(s.description || s.desc || '')}</div>${price}</div></div>`;

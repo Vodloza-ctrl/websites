@@ -1086,6 +1086,25 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     assert.match(preview,/Apply for 2027/);assert.match(preview,/83%/);assert.match(preview,/Opening day/);
     assert.match(preview,/Learning &amp; &lt;growing&gt;/);
     assert.doesNotMatch(preview,/javascript:invalid/);
+    const checkSchool=async extra=>{
+      const data={theme:{...content.theme,sections:['hero','about','services','team','gallery','contact']},
+        content:{...content.content,welcome:'Welcome everyone',hours:{mon:{open:'07:30',close:'16:00'}},
+          services:Array.from({length:6},(_,i)=>({name:'Programme '+i})),
+          images:{hero:'https://example.test/hero.jpg',schoolStory:'https://example.test/story.jpg',schoolPortrait:'https://example.test/head.jpg',
+            gallery:['https://example.test/campus.jpg']},...extra}};
+      sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(data),demo.id);
+      return (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+    };
+    const school=await checkSchool({});
+    assert.match(school,/class="si-about__img"><img src="https:\/\/example.test\/story.jpg/);
+    assert.match(school,/school-portrait"[^>]+head.jpg/);
+    assert.match(school,/Operating hours[\s\S]*07:30/);
+    assert.equal((school.match(/class="si-prog__name"/g)||[]).length,6);
+    assert.equal((school.match(/src="https:\/\/example.test\/hero.jpg"/g)||[]).length,1);
+    assert.ok(school.includes('campus.jpg'));
+    const same=await checkSchool({images:{hero:'https://example.test/a.jpg',schoolStory:'https://example.test/a.jpg'}});
+    assert.doesNotMatch(same,/class="si-about__img"|class="school-portrait"/);
+    console.log('Independent school photos, six programmes, hours and text fallback passed');
     content.theme.sections.pop();content.theme.sections.pop();
     sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(content),demo.id);
     const hidden=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
@@ -1277,9 +1296,17 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    sqlite.exec('ROLLBACK TO edited; RELEASE edited');
    assert.equal(calls.length,2);
    console.log('Private OG metadata, crawler exclusion, screenshot authorisation, edit invalidation and expiry passed');
-   for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','boutique-fashion']){
+   for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','school-institution','boutique-fashion']){
      sqlite.prepare('UPDATE sites SET template_id=? WHERE id=?').run(tpl,demo.id);
+     if(tpl==='school-institution'){
+       const school=structuredClone(raw);school.theme.sections.push('shop');school.content.shopTitle='Study packs';
+       sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(school),demo.id);
+     }else sqlite.prepare('UPDATE sites SET content=? WHERE id=?').run(JSON.stringify(raw),demo.id);
      const testPage=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+     if(tpl==='school-institution'){
+       assert.match(testPage,/href="#shop"[^>]*>Study packs/);
+       if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.school.html',testPage);
+     }
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
    }
    page=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();

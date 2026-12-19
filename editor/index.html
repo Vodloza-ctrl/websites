@@ -333,7 +333,7 @@ img{display:block;max-width:100%}
 .appearance-options input:focus-visible+span{outline:2px solid currentColor;outline-offset:3px}
 #appearanceHelp{margin:12px 0 0;font-size:13px;line-height:1.5}
 
-body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab="products"],.school-editor [data-tab="music"]{display:none!important}
+body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.school-editor [data-tab="music"]{display:none!important}
 #schoolTools summary{font-weight:650;padding:16px 0;cursor:pointer;border-top:1px solid #8995a533}
 #schoolTools input,#schoolTools select,#schoolTools textarea{display:block;width:100%;margin:6px 0;min-width:0;max-width:100%}
 #schoolTools input[type=color]{height:44px;padding:4px}
@@ -504,6 +504,18 @@ body:not(.school-editor) #schoolPanel,.school-editor:not(.school-shop) [data-tab
             <div class="upload-zone" id="heroZone" onclick="triggerUpload('hero')"><input type="file" id="heroFile" accept="image/*" onchange="handleUpload('hero',this)"><span class="uz-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span><div class="uz-label">Tap to upload a hero photo</div><div class="uz-sub">Landscape, at least 1200x600px recommended</div></div>
             <div id="heroPreview" style="display:none" class="upload-preview"><img id="heroImg" src="" alt="Hero" style="max-height:180px"><button class="upload-remove" onclick="removeImage('hero')">x</button></div>
             <div class="upload-progress" id="heroProgress"><div class="upload-progress-bar" id="heroProgressBar"></div></div>
+          </div>
+          <div class="fld-group school-media">
+            <label class="fld-label">Our Story <span class="fld-hint">— optional</span></label>
+            <div class="upload-zone" id="schoolStoryZone" onclick="triggerUpload('schoolStory')"><input type="file" id="schoolStoryFile" accept="image/*" onchange="handleUpload('schoolStory',this)"><span class="uz-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span><div class="uz-label">Choose photo</div><div class="uz-sub">Use a separate campus photo. Leave blank for a text layout when Campus Life is shown.</div></div>
+            <div id="schoolStoryPreview" style="display:none" class="upload-preview"><img id="schoolStoryImg" src="" alt="Our Story" style="max-height:180px"><button class="upload-remove" onclick="removeImage('schoolStory')">x</button></div>
+            <div class="upload-progress" id="schoolStoryProgress"><div class="upload-progress-bar" id="schoolStoryProgressBar"></div></div>
+          </div>
+          <div class="fld-group school-media">
+            <label class="fld-label">Head’s welcome portrait <span class="fld-hint">— optional</span></label>
+            <div class="upload-zone" id="schoolPortraitZone" onclick="triggerUpload('schoolPortrait')"><input type="file" id="schoolPortraitFile" accept="image/*" onchange="handleUpload('schoolPortrait',this)"><span class="uz-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span><div class="uz-label">Choose photo</div><div class="uz-sub">Optional. Appears with the welcome message. Use a photo different from the staff listing.</div></div>
+            <div id="schoolPortraitPreview" style="display:none" class="upload-preview"><img id="schoolPortraitImg" src="" alt="Head’s welcome portrait" style="max-height:180px"><button class="upload-remove" onclick="removeImage('schoolPortrait')">x</button></div>
+            <div class="upload-progress" id="schoolPortraitProgress"><div class="upload-progress-bar" id="schoolPortraitProgressBar"></div></div>
           </div>
         </div>
       </div>
@@ -1085,7 +1097,7 @@ async function api(path,opts){
 }
 window.__api = api;
 
-async function loadNewsletterSubCount(){
+window.loadNewsletterSubCount=async function(){
   if (!siteId) return;
   var r = await api("/sites/"+encodeURIComponent(siteId)+"/subscribers");
   var el = document.getElementById("newsletterSubCount");
@@ -1451,7 +1463,7 @@ function galleryUrls(c){
   const rich=Array.isArray(c.gallery)?c.gallery.map(photoUrl).filter(Boolean):[];
   return rich.length?rich:Array.isArray(c.images?.gallery)?c.images.gallery.map(photoUrl).filter(Boolean):[];
 }
-function countImages(){return(state.images.logo?1:0)+(state.images.hero?1:0)+(state.gallery||[]).length;}
+function countImages(){return(state.images.logo?1:0)+(state.images.hero?1:0)+(state.images.schoolStory?1:0)+(state.images.schoolPortrait?1:0)+(state.gallery||[]).length;}
 window.switchTab=function(tab,el){
   document.querySelectorAll(".tab-section").forEach(function(s){s.classList.remove("active");});
   var t=document.getElementById("tab-"+tab);if(t)t.classList.add("active");
@@ -1479,7 +1491,7 @@ const schoolGroups={
  about:"About the school",welcome:"Head’s welcome",mission:"Vision, mission and values",facilities:"Facilities & boarding",activities:"Sports and clubs",achievements:"Achievements"},
  "Admissions and fees":{
  intake:"Admissions year",status:["Applications","","Open","Closed","Waiting list"],admissions:"Admissions requirements",fees:"Fees",steps:"Enrolment steps · one per line",notice:"Current notice"},
- "Section headings":{aboutTitle:"Welcome",servicesTitle:"Academics",teamTitle:"Leadership",eventsTitle:"Term dates",galleryTitle:"Campus life",testimonialsTitle:"Testimonials",contactTitle:"Contact",admissionsTitle:"Admissions",documentsTitle:"Downloads"}
+ "Section headings":{shopTitle:"Shop heading and menu label",aboutTitle:"Welcome",servicesTitle:"Academics",teamTitle:"Leadership",eventsTitle:"Term dates",galleryTitle:"Campus life",testimonialsTitle:"Testimonials",contactTitle:"Contact",admissionsTitle:"Admissions",documentsTitle:"Downloads"}
 };
 const schoolLong=['introduction','about','welcome','mission','facilities','activities','achievements','admissions','fees','steps','notice'];
 let schoolInner,schoolPanel,schoolDocs=[];
@@ -1504,12 +1516,19 @@ function mountSchool(tpl){
     return [{value:parts?parts[1]:n,suffix:parts?parts[2]:'',label}];
   });
   document.body.classList.toggle('school-shop',!!theme.sections?.includes('shop'));
-  if(schoolInner===c)return;
+  if(schoolInner===c){const sw=document.getElementById('schoolShopSwitch');if(sw)sw.checked=theme.sections.includes('shop');return;}
   if(!c.services&&Array.isArray(c.programmes))c.services=c.programmes;
   schoolInner=c;
   schoolPanel=document.getElementById('schoolPanel');
   schoolPanel.innerHTML='<div class="panel-head"><h2>My school</h2></div><div class="panel-body"><p>Use School & Academy for a split homepage. Choose a light or dark background in Design. Leave optional details blank to hide them.</p><div id="schoolTools"></div></div>';
   const tools=schoolPanel.querySelector('#schoolTools');
+  const shortcuts=document.createElement('div');
+  shortcuts.innerHTML='<p>Set the homepage, Our Story and head’s portrait separately in Images.</p><label><input id="schoolShopSwitch" type="checkbox"> Show school shop</label><p>Visible once you add active products. Payments require a connected merchant account. School fee balances are managed separately.</p><button type="button" class="btn" id="schoolProducts">Manage products</button>';
+  tools.append(shortcuts);
+  const shop=shortcuts.querySelector('#schoolShopSwitch');
+  shop.checked=theme.sections.includes('shop');
+  shop.onchange=()=>window.toggleSectionV3('shop',shop.checked);
+  shortcuts.querySelector('#schoolProducts').onclick=()=>window.switchTab('products',document.querySelector('[data-tab="products"]'));
   for(const [group,fields] of Object.entries(schoolGroups)){
     const box=document.createElement('details');
     box.innerHTML='<summary>'+group+'</summary><div class="school-grid"></div>';
@@ -2034,7 +2053,7 @@ window.addProduct = async function() {
     });
     const shopKey=['school-institution','fashion-retail'].includes(g('f_template'))?'shop':'products';
     if(r.ok&&Array.isArray(state.content?.theme?.sections)&&!state.content.theme.sections.includes(shopKey)){
-      state.content.theme.sections.push(shopKey);buildSectionsList();markDirty();
+      state.content.theme.sections.push(shopKey);if(document.getElementById('schoolShopSwitch'))document.getElementById('schoolShopSwitch').checked=true;buildSectionsList();markDirty();
       toast('Shop enabled. Save your layout to update the shared link.');
     }
     if (!r.ok) {
@@ -2266,10 +2285,10 @@ window.clearVariantGrid = async function(productId) {
 };
 
 window.triggerUpload=function(type){var el=document.getElementById(type+"File");if(el)el.click();};
-window.handleUpload=async function(type,input){var file=input.files[0];if(!file)return;if(!state.images[type]&&countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}showProgress(type,true);var url=await uploadToR2(file,type);showProgress(type,false);if(!url){toast("Upload failed — try again","err");return;}state.images[type]=url;renderImagePreviews();updateImgCount();markDirty();toast("Uploaded ✓","ok");};
+window.handleUpload=async function(type,input){var file=input.files[0];if(!file)return;input.value="";if(!state.images[type]&&countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}showProgress(type,true);var url=await uploadToR2(file,type);showProgress(type,false);if(!url){toast("Upload failed — try again","err");return;}state.images[type]=url;renderImagePreviews();updateImgCount();markDirty();toast("Uploaded ✓","ok");};
 function showProgress(type,show){var p=document.getElementById(type+"Progress");if(p)p.style.display=show?"block":"none";}
 window.removeImage=function(type){delete state.images[type];renderImagePreviews();updateImgCount();markDirty();};
-function renderImagePreviews(){["logo","hero"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
+function renderImagePreviews(){["logo","hero","schoolStory","schoolPortrait"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
 function updateImgCount(){document.getElementById("imgCount").textContent=countImages()+" / "+STARTER_IMAGE_LIMIT+" uploaded";}
 function renderGallery(){var grid=document.getElementById("galleryGrid");grid.innerHTML="";state.gallery.forEach(function(url,i){var wrap=document.createElement("div");wrap.className="img-thumb-wrap";wrap.innerHTML='<img src="'+esc(url)+'" loading="lazy"><button class="img-thumb-remove" onclick="removeGalleryImg('+i+')">×</button>';grid.appendChild(wrap);});if(state.gallery.length<8){var add=document.createElement("div");add.className="img-thumb-add";add.innerHTML='<input type="file" accept="image/*" onchange="handleGalleryUpload(this)"><span>+</span>';grid.appendChild(add);}}
 window.handleGalleryUpload=async function(input){var file=input.files[0];if(!file)return;if(countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}var url=await uploadToR2(file,"gallery");if(!url){toast("Upload failed","err");return;}addGalleryPhoto(url);};
@@ -2456,7 +2475,7 @@ for(const id of ['advisory-firm','elite-bespoke','grocery-fmcg','hardware-store'
 var REQUIRED_V3=["hero","contact","about"];
 
 window.buildSectionsList=function(){var list=document.getElementById("sectionsList");if(!list)return;var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var raw=window.state&&window.state.content;var activeSecs=(raw&&raw.theme&&Array.isArray(raw.theme.sections))?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.concat(inactiveKeys);list.innerHTML=ordered.map(function(key,idx){var sec=allSecs.find(function(s){return s.key===key;});if(!sec)return"";var isActive=activeKeys.indexOf(key)>-1;var isReq=REQUIRED_V3.indexOf(key)>-1;return'<div draggable="true" data-key="'+key+'" class="sec-row'+(isActive?" active":"")+'"><label class="sec-toggle"><input type="checkbox"'+(isActive?" checked":"")+(isReq?" disabled":"")+' onchange="toggleSectionV3(\''+key+'\',this.checked)"><span class="sec-slider"></span></label><span class="sec-label">'+sec.label+'</span><div class="sec-arrows"><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',-1)" '+(idx===0?"disabled":"")+'>↑</button><button class="sec-arr" onclick="moveSectionV3(\''+key+'\',1)" '+(idx===ordered.length-1?"disabled":"")+'>↓</button></div></div>';}).join("");};
-window.toggleSectionV3=function(key,on){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});if(on){if(activeKeys.indexOf(key)<0)activeKeys.push(key);inactiveKeys=inactiveKeys.filter(function(k){return k!==key;});}else{activeKeys=activeKeys.filter(function(k){return k!==key;});}raw.theme.sections=activeKeys;if(tpl==='school-institution')document.body.classList.toggle('school-shop',activeKeys.includes('shop'));window.markDirty();buildSectionsList();};
+window.toggleSectionV3=function(key,on){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});if(on){if(activeKeys.indexOf(key)<0)activeKeys.push(key);inactiveKeys=inactiveKeys.filter(function(k){return k!==key;});}else{activeKeys=activeKeys.filter(function(k){return k!==key;});}raw.theme.sections=activeKeys;const sw=document.getElementById('schoolShopSwitch');if(sw)sw.checked=activeKeys.includes('shop');if(tpl==='school-institution')document.body.classList.toggle('school-shop',activeKeys.includes('shop'));window.markDirty();buildSectionsList();};
 window.moveSectionV3=function(key,dir){var raw=window.state&&window.state.content;if(!raw)return;if(!raw.theme)raw.theme={};var tpl=g("f_template")||"bold-retail";var allSecs=ALL_SECS_V3[tpl]||ALL_SECS_V3["bold-retail"];var activeSecs=Array.isArray(raw.theme.sections)?raw.theme.sections:allSecs.map(function(s){return s.key;});var activeKeys=activeSecs.filter(function(k){return allSecs.some(function(s){return s.key===k;});});var inactiveKeys=allSecs.map(function(s){return s.key;}).filter(function(k){return activeKeys.indexOf(k)<0;});var ordered=activeKeys.slice();var idx=ordered.indexOf(key);if(idx<0)return;var ni=idx+dir;if(ni<0||ni>=ordered.length)return;var tmp=ordered[idx];ordered[idx]=ordered[ni];ordered[ni]=tmp;raw.theme.sections=ordered;window.markDirty();buildSectionsList();};
 
 function updateBudget(b){var el=document.getElementById("aiBudget");if(!b){var used=Number((state.site&&state.site.ai_generations_used)||0);el.innerHTML="Generations used: <b>"+used+" / 10</b> on this site.";if(used>=10){document.getElementById("generateBtn").disabled=true;}return;}var limit=b.limit||10;el.innerHTML="Generations: <b>"+b.used+" / "+limit+"</b>. "+Math.max(0,limit-b.used)+" remaining.";if(b.remaining===0||b.used>=limit){document.getElementById("generateBtn").disabled=true;document.getElementById("generateBtn").querySelector(".ai-ico").textContent="✦ No generations left";}}
