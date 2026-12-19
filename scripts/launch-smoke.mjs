@@ -1251,6 +1251,32 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  let page;
  try{
    globalThis.fetch=async u=>new Response(await readFile(new URL('..'+new URL(u).pathname,import.meta.url)));
+   // Only a valid prospect revision can fetch a card. Neither the bot nor the JPG counts as a view.
+   const cardEnv={DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}};
+   const bot=async url=>render.fetch(new Request(url,{headers:{'User-Agent':'WhatsApp/2.24'}}),cardEnv);
+   const viewed=()=>sqlite.prepare('SELECT first_viewed_at FROM preview_tokens WHERE site_id=?').get(demo.id).first_viewed_at;
+   const botPage=await (await bot(demo.demo_url)).text();
+   const card=botPage.match(/property="og:image" content="([^"]+)"/)?.[1];
+   assert.match(card,/\/_outreach\/[a-f0-9]{64}\.jpg$/);
+   assert.equal(viewed(),null);
+   const staffImage=new URL(demo.demo_url);staffImage.pathname='/_outreach/share.jpg';
+   const calls=[];
+   cardEnv.CARDS={get:async k=>{calls.push(k);return {body:new Uint8Array([255,216,255])}}};
+   assert.equal((await bot(card)).headers.get('content-type'),'image/jpeg');
+   assert.equal((await bot(staffImage)).status,200);
+   assert.equal(calls[0],calls[1]);assert.equal(viewed(),null);
+   assert.equal((await bot(staffImage.origin+staffImage.pathname)).status,404);
+   sqlite.exec('SAVEPOINT expired');
+   sqlite.prepare('UPDATE preview_tokens SET expires_at=1 WHERE site_id=?').run(demo.id);
+   assert.equal((await bot(card)).status,404);
+   sqlite.exec('ROLLBACK TO expired; RELEASE expired');
+   sqlite.exec('SAVEPOINT edited');
+   sqlite.prepare("UPDATE sites SET site_name='Edited' WHERE id=?").run(demo.id);
+   assert.equal((await bot(card)).status,404);
+   assert.ok(!(await (await bot(demo.demo_url)).text()).includes(card));
+   sqlite.exec('ROLLBACK TO edited; RELEASE edited');
+   assert.equal(calls.length,2);
+   console.log('Private OG metadata, crawler exclusion, screenshot authorisation, edit invalidation and expiry passed');
    for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','boutique-fashion']){
      sqlite.prepare('UPDATE sites SET template_id=? WHERE id=?').run(tpl,demo.id);
      const testPage=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();

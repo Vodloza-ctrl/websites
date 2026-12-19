@@ -452,6 +452,120 @@ function deepGet(obj, path) {
 
 // --- PUBLIC RENDER ------------------------------------------------------------
 
+
+const cardHeaders={'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, noarchive','Referrer-Policy':'no-referrer',
+  'Access-Control-Allow-Origin':'https://outreach.websites.co.zw','X-Content-Type-Options':'nosniff'};
+function cardResponse(body,type='image/jpeg'){
+  return new Response(body,{headers:{...cardHeaders,'Content-Type':type}});
+}
+async function cardKey(revision){
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('outreach-card-v1:'+revision));
+  return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+}
+function cardMeta(html,site,image){
+  const title=esc(site.site_name||'Your website')+' · Website preview';
+  const tags=`<meta property="og:type" content="website"><meta property="og:title" content="${title}">
+<meta property="og:description" content="Explore your personalised website and let us know what you think.">
+<meta property="og:image" content="${image}"><meta property="og:image:secure_url" content="${image}">
+<meta property="og:image:alt" content="${title}"><meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${image}"><meta name="robots" content="noindex,nofollow,noarchive">`;
+  return html.replace(/<meta\b[^>]*(?:property|name)\s*=\s*["'](?:og:|twitter:)[^>]*>/gi,'')
+    .replace(/<head\b[^>]*>/i,h=>h+'<meta charset="utf-8">'+tags);
+}
+
+// Browser Run CDP adapter from whatsapp-assistant/capture.mjs, extended for unmarked hero images.
+async function captureOutreach(binding,html){
+ const endpoint='https://fake.host/v1/devtools/browser';
+ const signal=AbortSignal.timeout(9000);
+ const start=await binding.fetch(endpoint+'?keep_alive=10000',{method:'POST',signal});
+ if(!start.ok)throw Error('launch_'+start.status);
+ const {sessionId}=await start.json();
+ const conn=await binding.fetch(endpoint+'/'+sessionId,{headers:{Upgrade:'websocket','cf-brapi-client':'websites-preview-cdp/1'},signal});
+ const ws=conn.webSocket;
+ if(!ws)throw Error('connect_'+conn.status);
+ ws.accept();
+ let seq=0;
+ const pending=new Map();
+ function finish(){
+  for(const op of pending.values())op.reject(Error('ended'));
+  pending.clear();
+ }
+ ws.addEventListener('message',evt=>{
+  if(typeof evt.data!=='string')return;
+  const o=JSON.parse(evt.data),op=pending.get(o.id);
+  if(!op)return;
+  pending.delete(o.id);
+  if(o.error)op.reject(Error('cdp_'+op.method.split('.').pop()));else op.resolve(o.result);
+ });
+ ws.addEventListener('error',finish);ws.addEventListener('close',finish);
+ signal.addEventListener('abort',finish,{once:true});
+ function call(method,params={},sessionId){
+  return new Promise((resolve,reject)=>{
+   if(signal.aborted)return reject(Error('timeout'));
+   const id=++seq;
+   pending.set(id,{resolve,reject,method});
+   ws.send(JSON.stringify({method,params,sessionId,id}));
+  });
+ }
+ try{
+  const target=await call('Target.createTarget',{url:'about:blank'});
+  const page=await call('Target.attachToTarget',{targetId:target.targetId,flatten:true});
+  const cmd=(m,p)=>call(m,p,page.sessionId);
+  const [,tree]=await Promise.all([cmd('Emulation.setDeviceMetricsOverride',{width:1080,height:567,mobile:false,deviceScaleFactor:1}),cmd('Page.getFrameTree')]);
+  await cmd('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const ready=await cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`(async()=>{
+   await Promise.race([new Promise(r=>setTimeout(r,3200)),Promise.all([document.fonts.ready,...Array.from(document.images).filter(x=>x.getBoundingClientRect().top<567).slice(0,4).map(x=>x.decode().catch(()=>{}))])]);
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const cover=document.querySelector('.hero-bg > img');
+   return !!document.body && (!cover||!!cover.naturalWidth);
+  })()`});
+  if(!ready.result?.value)throw Error('layout');
+  const {data}=await cmd('Page.captureScreenshot',{format:'jpeg',quality:84,fromSurface:true});
+  if(!data||data.length>500000||!data.startsWith('/9j/'))throw Error('screenshot');
+  return Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+ }finally{
+  try{ws.send(JSON.stringify({id:++seq,method:'Browser.close'}));ws.close(1000,'done')}catch{}
+  finish();
+ }
+}
+
+
+async function makeCard(env,html,key,content,staff){
+  const bucket=env.CARDS;
+  try{
+    // Keep a single capture in flight per saved design. The private photos/ prefix expires after one day.
+    const lock=key+'.busy';
+    const acquired=await bucket.put(lock,'1',{onlyIf:{etagDoesNotMatch:'*'}});
+    if(!acquired){
+      for(let i=0;i<18;i++){
+        await new Promise(r=>setTimeout(r,400));
+        const hit=await bucket.get(key);
+        if(hit)return cardResponse(hit.body);
+      }
+      const busy=await bucket.head(lock);
+      if(busy&&Date.now()-busy.uploaded.getTime()>30000)await bucket.delete(lock);
+    }else try{
+      const cached=await bucket.get(key);
+      if(cached)return cardResponse(cached.body);
+      // Static snapshot only. No tenant scripts, forms, frames, tracking or arbitrary navigation.
+      const policy=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com https://assets.websites.co.zw; font-src https://fonts.gstatic.com https://assets.websites.co.zw data:; img-src https://assets.websites.co.zw https://images.unsplash.com data:; base-uri 'none'; form-action 'none'">`;
+      const safe=html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'').replace(/<meta\b[^>]*http-equiv[^>]*>/gi,'')
+        .replace(/<head\b[^>]*>/i,h=>h+policy)
+        .replace('</head>','<style>*{animation:none!important;transition:none!important}.reveal,[data-aos],.fade-up{opacity:1!important;transform:none!important}</style></head>');
+      const jpg=await captureOutreach(env.BROWSER,safe);
+      await bucket.put(key,jpg,{httpMetadata:{contentType:'image/jpeg'}}).catch(()=>{});
+      return cardResponse(jpg);
+    }finally{await bucket.delete(lock).catch(()=>{})}
+  }catch{console.warn('Outreach screenshot unavailable')}
+  if(staff)return new Response('Try again',{status:503,headers:cardHeaders});
+  const hero=content.images?.hero||content.hero_image_url;
+  const path=typeof hero==='string'&&hero.match(/^https:\/\/assets\.websites\.co\.zw\/(sites\/[a-zA-Z0-9_/-]+\.(?:jpg|jpeg|png))$/i);
+  const obj=path&&await env.ASSETS.get(path[1]).catch(()=>null);
+  if(obj&&obj.size<500000)return cardResponse(obj.body,/png$/i.test(path[1])?'image/png':'image/jpeg');
+  const fallback=await env.ASSETS.get('websites-og-image.png').catch(()=>null);
+  return fallback?cardResponse(fallback.body,'image/png'):new Response(null,{status:302,headers:{...cardHeaders,Location:'https://assets.websites.co.zw/websites-og-image.png'}});
+}
+
 async function handlePublic(request, env, slug, customDomain) {
   let site;
   if (slug) site = await getSiteBySlug(env.DB, slug);
@@ -463,7 +577,22 @@ async function handlePublic(request, env, slug, customDomain) {
   let isDemo = false;
   let demoToken = null;
   const previewParams = new URL(request.url).searchParams;
-  const previewToken = previewParams.get('preview_token');
+  const cardUrl=new URL(request.url);
+  const imageRequest=cardUrl.pathname.startsWith('/_outreach/');
+  const staffImage=cardUrl.pathname==='/_outreach/share.jpg';
+  let previewToken=previewParams.get('preview_token'),imageKey;
+  if(imageRequest){
+    if(!['GET','HEAD'].includes(request.method)||!site.is_prospect_demo||site.status!=='draft'||site.demo_claimed_at)return render404();
+    const latest=await env.DB.prepare("SELECT token FROM preview_tokens WHERE site_id=? AND owner_id=? AND purpose='demo' AND expires_at>unixepoch() ORDER BY created_at DESC LIMIT 1").bind(site.id,site.owner_id).first();
+    if(!latest||(staffImage&&latest.token!==previewToken))return render404();
+    previewToken=latest.token;
+    const hash=await cardKey(await outreachRevision(site,previewToken));
+    if(!staffImage&&cardUrl.pathname!=='/_outreach/'+hash+'.jpg')return render404();
+    imageKey='photos/outreach/'+hash+'.jpg';
+    const hit=await env.CARDS?.get(imageKey).catch(()=>null);
+    if(hit)return cardResponse(hit.body);
+    if(request.method==='HEAD')return cardResponse(null);
+  }
   if (!isLive || (previewToken && (previewParams.has('appearance') || previewParams.has('editor_draft')))) {
     if (previewToken) {
       const result = await checkPreviewToken(env.DB, previewToken, site.id);
@@ -472,6 +601,8 @@ async function handlePublic(request, env, slug, customDomain) {
       isDemo = result.isDemo;
       if (isDemo) {
         demoToken = await outreachRevision(site,previewToken);
+        const robot=/whatsapp|facebookexternalhit|facebot|meta-external|twitterbot|linkedinbot|telegrambot|slackbot|discordbot|bot\b|crawler|spider|preview/i.test(request.headers.get('user-agent')||'');
+        if(!imageRequest&&!robot&&request.method==='GET'&&!/prefetch|preview/i.test([request.headers.get('purpose'),request.headers.get('sec-purpose')].join(' '))){
         // Fire-and-forget view stamp -- "first_viewed_at" only ever gets
         // set once (WHERE ... IS NULL), so this is safe to run on every
         // render of the same demo without corrupting the "first" semantics.
@@ -481,6 +612,7 @@ async function handlePublic(request, env, slug, customDomain) {
             "UPDATE preview_tokens SET first_viewed_at=?2 WHERE token=?1 AND first_viewed_at IS NULL"
           ).bind(previewToken, Math.floor(Date.now() / 1000)).run();
         } catch (e) { console.error('demo view-stamp failed (non-fatal):', e?.message); }
+        }
       }
     } else {
       return render404();
@@ -634,14 +766,14 @@ async function handlePublic(request, env, slug, customDomain) {
         if (slotAssets.css) out = out.replace('</head>', slotAssets.css + '</head>');
         if (slotAssets.js) out = out.replace('</body>', slotAssets.js + '</body>');
       }
-      if (isPreview) {
+      if (isPreview && !imageRequest) {
         const banner = buildPreviewBanner(isDemo, content.business_name || content.name || '', demoToken);
         html = out.replace('</body>', banner + '</body>');
       } else {
         html = out;
       }
     } else {
-      let shellOut = wrapWithShell(resolved, content, site, config, isPreview, isDemo, demoToken);
+      let shellOut = wrapWithShell(resolved, content, site, config, isPreview && !imageRequest, isDemo, demoToken);
       if (fontsUrl) {
         shellOut = shellOut.replace(
           /https:\/\/fonts\.googleapis\.com\/css2\?[^"]+/,
@@ -661,6 +793,11 @@ async function handlePublic(request, env, slug, customDomain) {
   } catch (err) {
     console.error('Template error:', err);
     return new Response(`Template error: ${err.message}`, { status: 500 });
+  }
+
+  if(imageRequest)return makeCard(env,html,imageKey,content,staffImage);
+  if(isDemo&&site.is_prospect_demo&&site.status==='draft'&&!site.demo_claimed_at){
+    html=cardMeta(html,site,'https://'+cardUrl.hostname+'/_outreach/'+await cardKey(demoToken)+'.jpg');
   }
 
   // SEO: canonical tag + structured data, injected here rather than left
@@ -765,6 +902,7 @@ async function handlePublic(request, env, slug, customDomain) {
   return new Response(html, {
     headers: {
       'Content-Type': 'text/html;charset=UTF-8',
+      ...(isDemo?{'Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, noarchive'}:{}),
       'Cache-Control': isPreview ? 'no-store' :
         site.status === 'grace' ? 'no-store' :
         'public, max-age=300, stale-while-revalidate=3600',

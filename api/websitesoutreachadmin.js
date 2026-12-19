@@ -471,12 +471,12 @@ function buildSendLinks(businessName, demoUrl, phone, emailAddr) {
 // works even in a brand new browser session.
 async function sendLinksForDemo(env, siteId) {
   const site = await env.DB.prepare(
-    "SELECT site_name, custom_domain, draft_subdomain, content FROM sites WHERE id=?1 AND is_prospect_demo=1"
+    "SELECT site_name, custom_domain, draft_subdomain, content,template_id FROM sites WHERE id=?1 AND is_prospect_demo=1 AND status='draft' AND demo_claimed_at IS NULL"
   ).bind(siteId).first();
   if (!site) return json({ error: "not_found" }, 404);
 
   const tokenRow = await env.DB.prepare(
-    "SELECT token FROM preview_tokens WHERE site_id=?1 AND purpose='demo' ORDER BY created_at DESC LIMIT 1"
+    "SELECT token FROM preview_tokens WHERE site_id=?1 AND purpose='demo' AND expires_at>unixepoch() ORDER BY created_at DESC LIMIT 1"
   ).bind(siteId).first();
   if (!tokenRow) return json({ error: "no_demo_token" }, 404);
 
@@ -487,11 +487,13 @@ async function sendLinksForDemo(env, siteId) {
   const email = c.contact?.email || "";
 
   const host = site.custom_domain || `${site.draft_subdomain}.websites.co.zw`;
-  const demoUrl = `https://${host}/?preview_token=${tokenRow.token}`;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([site.site_name,site.template_id,site.content,tokenRow.token])));
+  const version=Array.from(new Uint8Array(digest).slice(0,8),x=>x.toString(16).padStart(2,'0')).join('');
+  const demoUrl = `https://${host}/?preview_token=${tokenRow.token}&v=${version}`;
   const links = buildSendLinks(site.site_name, demoUrl, phone, email);
 
   return json({
-    id: siteId,
+    id: siteId, business_name:site.site_name,
     demo_url: demoUrl,
     suggested_message: links.suggestedMessage,
     send_via_whatsapp_url: links.sendViaWhatsappUrl,
@@ -992,6 +994,46 @@ document.addEventListener('click', function(e) {
   setTimeout(stop,30000);
 });
 
+let lastScreenshot;
+function addShareTools(box,data){
+  if(lastScreenshot)URL.revokeObjectURL(lastScreenshot);
+  const panel=document.createElement('div');
+  panel.style.cssText='margin-top:16px;border-top:1px solid #8885;padding-top:14px';
+  panel.innerHTML='<strong>Website screenshot</strong><p class="hint" role="status">Preparing image…</p><img alt="Demo screenshot" hidden style="max-width:100%;width:480px;border-radius:8px"><div><button type="button" disabled>Share with screenshot</button> <a class="btn" hidden download="website-preview.jpg" style="display:none;background:#334155">Download JPG</a> <button type="button">Copy caption</button> <button type="button">Refresh</button></div>';
+  box.append(panel);
+  const status=panel.querySelector('p'),img=panel.querySelector('img'),download=panel.querySelector('a');
+  const [share,copy,refresh]=panel.querySelectorAll('button');
+  const caption=data.suggested_message;
+  refresh.onclick=()=>sendExisting(data.id);
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(caption);status.textContent='Caption and private link copied. Paste them with your photo.'}
+    catch{prompt('Copy this message',caption)}
+  };
+  (async()=>{
+    const url=new URL(data.demo_url);
+    url.pathname='/_outreach/share.jpg';
+    const r=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'});
+    if(!r.ok||r.headers.get('content-type')!=='image/jpeg')throw Error();
+    const blob=await r.blob();
+    if(!panel.isConnected)return;
+    lastScreenshot=URL.createObjectURL(blob);
+    img.src=lastScreenshot;img.hidden=false;
+    download.href=lastScreenshot;download.hidden=false;download.style.display='inline-block';
+    const file=new File([blob],'website-preview.jpg',{type:'image/jpeg'});
+    const manual='Download the JPG and attach it in WhatsApp. Copy the caption and paste it with the photo.';
+    const payload={files:[file],text:caption};
+    if(!navigator.share||!navigator.canShare?.(payload)){
+      share.hidden=true;share.style.display='none';status.textContent=manual;return;
+    }
+    status.textContent='Choose WhatsApp and check the recipient and caption. Downloaded photos remain visible after the private link expires.';
+    share.disabled=false;
+    share.onclick=async()=>{
+      try{await navigator.share(payload);status.textContent='If the app omitted the link, use Copy caption.'}
+      catch(e){if(e.name!=='AbortError')status.textContent=manual}
+    };
+  })().catch(()=>{status.textContent='Screenshot unavailable. Refresh to retry or use the private link above.'});
+}
+
 function renderSendBox(data) {
   const editorUrl = 'https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(data.id);
   const box = document.getElementById('create-result');
@@ -1005,7 +1047,7 @@ function renderSendBox(data) {
     '<div class="hint" style="margin-top:8px">Add real photos and adjust the copy in the editor first, then send once it looks right.</div>' +
     '<div class="msg-box">' + data.suggested_message.replace(/</g,'&lt;') + '</div>';
   if (data.send_via_whatsapp_url) {
-    html += '<a class="btn" href="' + data.send_via_whatsapp_url + '" target="_blank" onclick="logSendClick(&#39;' + data.id + '&#39;,&#39;whatsapp&#39;)">Send via WhatsApp</a> ';
+    html += '<a class="btn" href="' + data.send_via_whatsapp_url + '" target="_blank" onclick="logSendClick(&#39;' + data.id + '&#39;,&#39;whatsapp&#39;)">WhatsApp link only</a> ';
   } else {
     html += '<span class="hint">No phone number on file -- add one in the editor&#39;s Contact tab to send via WhatsApp.</span> ';
   }
@@ -1015,6 +1057,7 @@ function renderSendBox(data) {
     html += '<span class="hint">No email on file -- add one in the editor&#39;s Contact tab to send via email.</span>';
   }
   box.innerHTML = html;
+  addShareTools(box,data);
 }
 
 document.getElementById('studio-create').onclick=async function(){
@@ -1123,7 +1166,7 @@ async function loadDemos() {
         '<td>' + escapeHtml(d.business_name) + (d.prompt?'<br><strong>EcoCash test · '+escapeHtml(d.prompt.status)+'</strong><br>'+escapeHtml(d.prompt.reference):'') + '</td>' +
         '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
         '<td>' + sentDate + '</td>' +
-        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send</a>' +
+        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send / Share</a>' +
         (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>'+(d.live?'<button type="button" onclick="setTester(&#39;'+d.id+'&#39;)">Test my number</button>':''):'')+'</td>' +
         '</tr>';
     }).join('');
