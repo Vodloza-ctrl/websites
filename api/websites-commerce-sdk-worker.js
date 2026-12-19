@@ -767,6 +767,7 @@ function buildProductScript(products, renderer, ctx, addonActive) {
 'use strict';
 
 var WCZ_SIMULATION = ${ctx.simulation===true};
+var WCZ_CLAIM_REF = ${JSON.stringify(ctx.simulation===true&&/^[a-p]{16}-[a-p]{32}$/.test(ctx.claimRef)?ctx.claimRef:"")};
 var WCZ_PROMPT_REF = ${JSON.stringify(ctx.simulation===true&&/^[a-p]{16}-[a-p]{32}$/.test(ctx.promptRef)?ctx.promptRef:"")};
 var WCZ_PRODUCTS = ${productsJson};
 var WCZ_R        = ${rendererJson};
@@ -1409,21 +1410,33 @@ window.wczAddToOrder = function(item, btnEl) {
 
 function openDemoCheckout(items,physical,fromCart){
   const dialog=document.createElement('dialog');
-  dialog.style.cssText='position:fixed;inset:0;margin:auto;padding:24px;width:min(92vw,420px);max-height:88dvh;overflow:auto;border:0;border-radius:18px;background:#fff;color:#182337;font:16px/1.5 system-ui;text-align:left;box-shadow:0 16px 72px #0005';
+  dialog.setAttribute('aria-label','Preview checkout');
+  dialog.style.cssText='position:fixed;inset:0;margin:auto;padding:20px;width:min(92vw,420px);box-sizing:border-box;max-height:90dvh;overflow:auto;border:0;border-radius:var(--r,10px);background:var(--ink,#fff);color:var(--paper,#182337);font:15px/1.45 var(--sans,system-ui);text-align:left;box-shadow:0 16px 72px #0005';
+  const theme=getComputedStyle(document.body);
+  if(!theme.getPropertyValue('--ink').trim()||!theme.getPropertyValue('--paper').trim()){
+    dialog.style.setProperty('--ink','#fff');
+    dialog.style.setProperty('--paper','#182337');
+  }
+  const actionStyle='display:block;box-sizing:border-box;width:100%;margin:10px 0 0;padding:13px 6px;border-radius:var(--r,6px);font:600 14px/1.35 var(--sans,system-ui);text-align:center;text-decoration:none;cursor:pointer;';
+  const link=(label,message,primary)=>{
+    const a=line('a',label);
+    a.style.cssText=actionStyle+(primary?'background:var(--paper,#123e35);color:var(--ink,#fff)':'color:inherit;border:1px solid currentColor');
+    a.target='_blank';a.rel='noopener noreferrer';a.href='https://wa.me/263791121374?text='+encodeURIComponent(message);
+  };
   const line=(tag,value)=>{
     const node=document.createElement(tag);
     node.textContent=value;node.style.cssText='display:block;margin:8px 0;white-space:pre-line;color:inherit';
     dialog.append(node);return node;
   };
   const button=(label,action)=>{
-    const el=line('button',label);el.type='button';el.style.cssText='margin:12px 0 0;width:100%;border:none;padding:13px;border-radius:10px;color:white;background:#123e35;font:bold 15px system-ui;cursor:pointer';
+    const el=line('button',label);el.type='button';el.style.cssText=actionStyle+'color:inherit;background:transparent;border:1px solid currentColor';
     el.onclick=action;return el;
   };
   const close=()=>dialog.close();
   document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();
-  line('strong','Preview checkout');
+  line('strong',WCZ_BIZ+' · Preview checkout').style.font='600 16px/1.4 var(--mono,system-ui)';
   line('small','Try your bag without placing an order.');
-  let cents=0;
+  let cents=0,sampleShown=false;
   const counts=new Map();
   for(const item of items){
     const p=WCZ_PRODUCTS.find(x=>x.id===item.product_id);
@@ -1438,7 +1451,7 @@ function openDemoCheckout(items,physical,fromCart){
         'Only '+available+' available. Reduce the quantity in your bag.';
       line('p',(p?.name?p.name+' · ':'')+reason);button('Back to bag',close);return;
     }
-    if(p._sampleStock)line('small','Sample stock for the demo only');
+    if(p._sampleStock&&!sampleShown){line('small','Sample stock for the demo only');sampleShown=true}
     cents+=Math.round(price*100)*item.qty;
     line('div',item.qty+' × '+p.name+' '+Object.values(sku?.option_values||{}).join(' / ')+' · US$'+(price*item.qty).toFixed(2));
   }
@@ -1450,13 +1463,22 @@ function openDemoCheckout(items,physical,fromCart){
   for(const v of physical?['Collection','Delivery']:['Digital delivery'])method.add(new Option(v,v));
   const note=line('small','');
   method.onchange=()=>note.textContent=method.value==='Delivery'?'Sample delivery. Delivery fees excluded.':'';
+  const shop=()=>{
+    close();
+    document.getElementById('wcz-order-panel')?.classList.remove('open');
+    if(state.product)closeDrawer();
+  };
+  const next=()=>{
+    const ref=WCZ_CLAIM_REF||WCZ_PROMPT_REF;
+    if(ref)link('Get This Website','Claim this website '+ref,false);
+    button('Continue Shopping',shop).style.border='none';
+  };
   if(WCZ_PROMPT_REF){
-    line('hr','');line('strong','Real US$1 EcoCash test');
-    line('small','Confirm in WhatsApp, then DECLINE the phone prompt. Approval pays Websites Zimbabwe US$1. It does not buy these items.');
-    const a=line('a','Request US$1 prompt via WhatsApp ↗');
-    a.style.cssText='display:block;background:#123e35;color:#fff;padding:14px 10px;border-radius:10px;text-align:center;font-weight:700;margin:14px 0';
-    a.target='_blank';a.rel='noopener noreferrer';a.href='https://wa.me/263791121374?text='+encodeURIComponent('Test EcoCash '+WCZ_PROMPT_REF);
-    line('hr','');
+    line('strong','Real US$1 test · Decline on your phone');
+    line('small','Confirm in WhatsApp, then decline the EcoCash prompt. Approval pays Websites Zimbabwe US$1 and does not buy these items.');
+    link('Experience EcoCash Payment','Test EcoCash '+WCZ_PROMPT_REF,true);
+    next();
+    return;
   }
   button('Simulate EcoCash prompt',()=>{
     const chosen=method.value;
@@ -1465,11 +1487,11 @@ function openDemoCheckout(items,physical,fromCart){
     button('Simulate approval',()=>{
       dialog.replaceChildren();line('strong','Demo complete');line('p',chosen+' · '+total+' simulated. No payment, order or stock change.');
       if(fromCart){_cart=[];cartRender()}
-      button('Continue browsing',close);
+      next();
     });
     button('Decline simulation',close);
   });
-  button('Back to shop',close);
+  next();
 
 }
 

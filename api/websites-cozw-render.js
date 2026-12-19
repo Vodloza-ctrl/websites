@@ -583,14 +583,14 @@ async function handlePublic(request, env, slug, customDomain) {
     const simulation=!!(isPreview&&site.status==='draft'&&site.is_prospect_demo&&!site.demo_claimed_at&&(STORE_TEMPLATE_IDS.has(templateId)||templateId==='bold-retail'));
     // Editor previews use a separate, short-lived token. Authorise the test
     // against the saved Outreach revision only. Never expose its preview token.
-    const enabled=simulation&&await env.DB.prepare(`SELECT s.id,s.owner_id,s.site_name,s.template_id,s.content,pt.token
-      FROM sites s JOIN demo_prompt_access a ON a.site_id=s.id AND a.expires>unixepoch()
+    const demoRow=simulation&&await env.DB.prepare(`SELECT s.id,s.owner_id,s.site_name,s.template_id,s.content,pt.token,a.site_id AS live_test
+      FROM sites s LEFT JOIN demo_prompt_access a ON a.site_id=s.id AND a.expires>unixepoch()
       JOIN preview_tokens pt ON pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo'
       WHERE s.id=? AND pt.expires_at>unixepoch() AND s.is_prospect_demo=1 AND s.status='draft' AND s.demo_claimed_at IS NULL
       ORDER BY pt.created_at DESC LIMIT 1`).bind(site.id).first().catch(()=>null);
-    const testRef=enabled?await outreachRevision(enabled,enabled.token):null;
+    const claimRef=demoRow?await outreachRevision(demoRow,demoRow.token):null;
     const extraTokens = await buildTemplateExtras(content,site,config,simulation?
-      {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{promptRef:testRef,simulation:true}}:env);
+      {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{claimRef,promptRef:demoRow?.live_test?claimRef:null,simulation:true}}:env);
     const resolved = renderEngine(templateHtml, { ...site, content }, config, extraTokens);
 
     const _docHead = resolved.replace(/^\s*(?:<!--[\s\S]*?-->\s*)*/, '').toLowerCase();

@@ -1274,6 +1274,13 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    globalThis.fetch=async u=>new Response(await readFile(new URL('..'+new URL(u).pathname,import.meta.url)));
    const editorPage=await (await render.fetch(new Request(demo.demo_url.split('?')[0]+'?preview_token=fixture_editor'),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
    assert.ok(editorPage.includes('WCZ_PROMPT_REF = "'+ref+'"'));
+   assert.ok(editorPage.includes('WCZ_CLAIM_REF = "'+ref+'"'));
+   sqlite.exec('SAVEPOINT offline');
+   sqlite.prepare('DELETE FROM demo_prompt_access WHERE site_id=?').run(demo.id);
+   const offline=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+   sqlite.exec('ROLLBACK TO offline; RELEASE offline');
+   assert.ok(offline.includes('WCZ_PROMPT_REF = ""')&&offline.includes('WCZ_CLAIM_REF = "'+ref+'"'));
+   if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.offline.html',offline);
    assert.ok(editorPage.includes('"_sampleStock":true'));
    if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.simple.html',editorPage);
    for(const id of [simple.product.id,second.product.id])assert.equal(sqlite.prepare('SELECT stock FROM products WHERE id=?').get(id).stock,0);
