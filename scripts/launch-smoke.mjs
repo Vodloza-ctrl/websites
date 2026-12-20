@@ -1304,9 +1304,20 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  const staff={...environment,ADMIN_SECRET:'fixture',OUTREACH_OWNER_ID:'owner',SESSION_SECRET:'fixture'};
  const admin=(path,data={})=>outreach.fetch(request(path,data,{authorization:'Bearer fixture'}),staff);
  const demo=await (await admin('/api/demos',{business_name:'Cotton Test',template_id:'boutique-fashion',phone:'0772111222',generate_ai_copy:false})).json();
+ const restore=await readFile(new URL('../api/migrations/015_demo_checkout.sql',import.meta.url),'utf8');
+ const access=()=>sqlite.prepare('SELECT expires FROM demo_prompt_access WHERE site_id=?').get(demo.id)?.expires;
+ assert.equal(access(),demo.expires_at);
+ assert.ok(access()>Date.now()/1000+86400);
+ sqlite.prepare('DELETE FROM demo_prompt_access WHERE site_id=?').run(demo.id);
+ sqlite.exec(restore);assert.equal(access(),demo.expires_at);
+ sqlite.prepare('UPDATE demo_prompt_access SET expires=unixepoch()-1 WHERE site_id=?').run(demo.id);
+ sqlite.exec(restore);assert.equal(access(),demo.expires_at);
  const grant=await (await admin('/api/demos/'+demo.id+'/editor')).json();
  assert.ok(grant.token,JSON.stringify(grant));
+ assert.equal((await admin('/api/demos/'+demo.id+'/prompt-access',{enable:false})).status,200);
+ sqlite.exec(restore);assert.equal(access(),0);
  assert.equal((await admin('/api/demos/'+demo.id+'/prompt-access',{enable:true})).status,200);
+ assert.equal(access(),demo.expires_at);
  const header={authorization:'Bearer '+grant.token};
  const item={site_id:demo.id,name:'Cotton tee',base_price:15};
  const product=(path,data,method)=>products.fetch(request(path,data,header,method),staff);
@@ -1385,6 +1396,8 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
        assert.ok(testPage.includes("look-viewer") && !testPage.includes("Open on SoundCloud") && !testPage.includes('id="lb"'),tpl+" inline music and gallery");
        for(const needle of ['id="site-typography"','Merriweather','data-shop-collection="Winter"','founder.jpg','id="brand-film"','id="store-sound"','data-cat="Winter"'])assert.ok(testPage.includes(needle),tpl+' '+needle);
      }
+     assert.match(testPage,/WCZ_PROMPT_REF = "[a-p]{16}-[a-p]{32}"/,tpl);
+     assert.ok(testPage.includes('Experience EcoCash Payment')&&testPage.includes('Test EcoCash ')&&!/simulated checkout|simulate approval/i.test(testPage),tpl);
      assert.ok(testPage.includes('WCZ_SIMULATION = true')&&testPage.includes('Cotton tee'),tpl+' '+testPage.slice(0,80));
    }
    page=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
@@ -1416,6 +1429,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      sqlite.prepare('UPDATE sites SET template_id=?,content=? WHERE id=?').run(template,JSON.stringify(draft),demo.id);
      const html=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
      assert.deepEqual([...html.matchAll(/class="wcz-prod-card" data-cat="[^"]*" data-id="([^"]+)"/g)].map(m=>m[1]),[second.product.id,simple.product.id,created.product.id],template);
+     const editorShop=await (await render.fetch(new Request(demo.demo_url.split('?')[0]+'?preview_token=fixture_editor'),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+     const liveRef=html.match(/WCZ_PROMPT_REF = "([a-p-]+)"/)?.[1];
+     assert.ok(liveRef&&editorShop.includes('WCZ_PROMPT_REF = "'+liveRef+'"')&&editorShop.includes('Experience EcoCash Payment'),template);
      assert.equal(html.split('class="wcz-main-label"').length,2,template);
      if(template.includes('fashion')){
        assert.ok(html.includes('data-src="https://w.soundcloud.com/player/'));
@@ -1467,6 +1483,12 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    sqlite.prepare('DELETE FROM demo_prompt_access WHERE site_id=?').run(demo.id);
    const offline=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
    sqlite.exec('ROLLBACK TO offline; RELEASE offline');
+   assert.ok(offline.includes('check test access')&&!offline.includes('Simulate EcoCash prompt'));
+   sqlite.exec('SAVEPOINT expired');
+   sqlite.prepare("UPDATE preview_tokens SET expires_at=unixepoch()-1 WHERE site_id=? AND purpose='demo'").run(demo.id);
+   const expiredPage=await (await render.fetch(new Request(demo.demo_url.split('?')[0]+'?preview_token=fixture_editor'),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+   assert.ok(expiredPage.includes('WCZ_PROMPT_REF = ""')&&expiredPage.includes('check test access'));
+   sqlite.exec('ROLLBACK TO expired; RELEASE expired');
    assert.ok(offline.includes('WCZ_PROMPT_REF = ""')&&offline.includes('WCZ_CLAIM_REF = "'+ref+'"'));
    if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.offline.html',offline);
    assert.ok(editorPage.includes('"_sampleStock":true'));
@@ -1479,6 +1501,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  assert.equal((await check('263772111223',true)).error,'review');
  const tester=phone=>admin('/api/demos/'+demo.id+'/prompt-access',{tester:phone});
  assert.ok((await tester('0772111223')).ok);
+ assert.ok(sqlite.prepare('SELECT expires<=unixepoch()+86400 ok FROM demo_prompt_tester WHERE site_id=?').get(demo.id).ok);
  assert.equal((await check('263772111223')).brand,'Cotton Test');
  const notOwner=await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:'263772111223',ts:Math.floor(Date.now()/1000),action:'checkout',op:'outreach',ref})}));
  assert.equal((await notOwner.json()).error,'review');
@@ -1500,5 +1523,5 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  assert.equal(sqlite.prepare('SELECT count(*) n FROM orders WHERE site_id=?').get(demo.id).n,0);
  sqlite.prepare('UPDATE sites SET demo_claimed_at=unixepoch() WHERE id=?').run(demo.id);
  assert.equal((await product('/products',item)).status,401);
- console.log('Scoped demo stock, AI suggestion, simulation, one-use test and verified refund review passed');
+ console.log('Scoped demo stock, AI suggestion, persistent US$1 checkout, one-use test and verified refund review passed');
 }

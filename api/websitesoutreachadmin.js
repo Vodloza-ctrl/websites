@@ -162,16 +162,19 @@ export default {
           const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('demo-tester:'+id+':'+phone));
           const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
           const grant=await env.DB.prepare(`INSERT OR REPLACE INTO demo_prompt_tester(site_id,digest,expires)
-            SELECT site_id,?1,expires FROM demo_prompt_access WHERE site_id=?2 AND expires>unixepoch()`).bind(digest,id).run();
+            SELECT site_id,?1,min(expires,unixepoch()+86400) FROM demo_prompt_access WHERE site_id=?2 AND expires>unixepoch()`).bind(digest,id).run();
           return grant.meta.changes?json({ok:true}):json({error:'Enable test first'},409);
         }
         if(enable===false)await env.DB.prepare('DELETE FROM demo_prompt_tester WHERE site_id=?').bind(demoAccess[1]).run();
         if(typeof enable!=='boolean')return json({error:'invalid'},400);
         const result=await env.DB.prepare(`INSERT INTO demo_prompt_access(site_id,expires)
-          SELECT id,?1 FROM sites WHERE id=?2 AND status='draft' AND is_prospect_demo=1 AND demo_claimed_at IS NULL
-            AND length(json_extract(content,'$.content.contact.phone'))>=9
+          SELECT s.id,CASE WHEN ?1 THEN (SELECT MAX(pt.expires_at) FROM preview_tokens pt
+            WHERE pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo' AND pt.expires_at>unixepoch()) ELSE 0 END
+          FROM sites s WHERE s.id=?2 AND s.status='draft' AND s.is_prospect_demo=1 AND s.demo_claimed_at IS NULL
+            AND (?1=0 OR (length(json_extract(s.content,'$.content.contact.phone'))>=9 AND EXISTS(
+              SELECT 1 FROM preview_tokens pt WHERE pt.site_id=s.id AND pt.owner_id=s.owner_id AND pt.purpose='demo' AND pt.expires_at>unixepoch())))
           ON CONFLICT(site_id) DO UPDATE SET expires=excluded.expires`)
-          .bind(enable?Math.floor(Date.now()/1000)+86400:0,demoAccess[1]).run();
+          .bind(enable?1:0,demoAccess[1]).run();
         return result.meta.changes?json({ok:true}):json({error:'Check the demo phone and draft status'},409);
       }
       if(url.pathname==='/api/private-demo'&&request.method==='POST'){
@@ -438,10 +441,14 @@ async function createDemo(request, env) {
 
   const token = randomUrlSafe(24);
   const expiresAt = Math.floor(Date.now() / 1000) + DEMO_EXPIRY_DAYS * 86400;
-  await env.DB.prepare(
-    `INSERT INTO preview_tokens (token, site_id, owner_id, expires_at, created_at, purpose)
-     VALUES (?1, ?2, ?3, ?4, ?5, 'demo')`
-  ).bind(token, siteId, ownerId, expiresAt, Math.floor(Date.now() / 1000)).run();
+  // Only an unclaimed prospect can use the test. The customer's phone and
+  // single-use WhatsApp confirmation are still checked by the gateway.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO preview_tokens (token, site_id, owner_id, expires_at, created_at, purpose)
+     VALUES (?1, ?2, ?3, ?4, ?5, 'demo')`)
+      .bind(token, siteId, ownerId, expiresAt, Math.floor(Date.now() / 1000)),
+    env.DB.prepare('INSERT INTO demo_prompt_access(site_id,expires) VALUES (?,?)').bind(siteId,expiresAt)
+  ]);
 
   const demoUrl = `https://${demoCustomDomain}/?preview_token=${token}`;
   const links = buildSendLinks(businessName, demoUrl, phone, clampStr(body.email, 200));
@@ -1157,10 +1164,10 @@ async function createDemo() {
 // actually work, instead of depending on the original create-tab still
 // being open in your browser.
 async function setTester(id){
-  const tester=prompt('Enter your own WhatsApp number linked to EcoCash to try this checkout. You will confirm the US$1 request in WhatsApp. Leave blank to remove the extra tester.');
+  const tester=prompt('Add a tester for up to 24 hours. Enter your own WhatsApp number linked to EcoCash to try this checkout. You will confirm the US$1 request in WhatsApp. Leave blank to remove the extra tester.');
   if(tester===null)return;
   try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({tester})});
-    alert(tester.trim()?'Open the preview and choose Request US$1 prompt via WhatsApp. Decline on your phone.':'Extra tester removed.')}
+    alert(tester.trim()?'Open the preview and choose Experience EcoCash Payment. Decline on your phone.':'Extra tester removed.')}
   catch{alert('Check your number and enable the test first.')}
 }
 function claimButton(id){
@@ -1175,7 +1182,7 @@ async function copyClaim(id){
   }catch(err){alert('Check the demo and its contact details. '+err.message)}
 }
 async function allowPrompt(id,enable){
-  if(enable&&!confirm('Allow this prospect to request a real US$1 EcoCash prompt for 24 hours? They must confirm in WhatsApp and decline on their phone. If approved, the money goes to Websites Zimbabwe and requires refund review.'))return;
+  if(enable&&!confirm('Allow this prospect to request a real US$1 EcoCash prompt while this demo link is active? They must confirm in WhatsApp and decline on their phone. If approved, the money goes to Websites Zimbabwe and requires refund review.'))return;
   try{await api('/api/demos/'+id+'/prompt-access',{method:'POST',body:JSON.stringify({enable})});await loadDemos()}
   catch{alert('Check the saved WhatsApp number and demo status.')}
 }

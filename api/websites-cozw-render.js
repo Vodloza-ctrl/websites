@@ -1851,7 +1851,7 @@ function retailSections(html,c,tpl,simulation,preview){
   if(c.hours&&!html.includes('class="hours-row'))add('Opening hours',typeof c.hours==='string'?esc(c.hours):buildHoursGridHtml(c.hours));
   if(c.newsletter_enabled&&safe(c.newsletter_url))add('Newsletter',`<a target="_blank" rel="noopener noreferrer" href="${safe(c.newsletter_url)}">Join the mailing list ↗</a>`);
   const style='<style>.wz-extra{max-width:1120px;width:90%;padding:36px 0;margin:auto;border-top:1px solid #8885;order:80}.wz-extra h2{font-size:clamp(24px,4vw,44px);margin:0 0 18px}.wz-extra a,.wz-extra summary{display:block;text-decoration:underline;cursor:pointer;padding:9px 0;color:inherit}.wz-extra video,.wz-extra iframe{width:100%;max-height:70vh;aspect-ratio:16/9;border:0}.wz-extra .hours-row{display:flex;gap:20px;justify-content:space-between;max-width:420px}</style>';
-  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · Try the shopping bag and simulated checkout. No orders are placed.</p>'+x);
+  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · No goods are ordered. The optional US$1 EcoCash test is real. Decline the phone prompt.</p>'+x);
   if(!blocks.length)return html;
   return html.replace(/<section id="contact"|<footer\b|<\/body>/i,m=>style+blocks.join('')+m);
 }
