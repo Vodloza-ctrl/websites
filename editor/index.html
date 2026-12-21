@@ -4541,15 +4541,21 @@ function drawArtistStudio(){
   }
   const design=section('01   Style & homepage');design.open=true;
   field(design,a,'style','Artist style',['Stage','Velvet','Pulse']);
-  add(design,'p','Stage • dark split portrait     Velvet • warm editorial arch     Pulse • wide concert banner');
-  field(design,a,'focus','Primary action',['Music','Tour','Bookings','EPK','Shop','Media']);
+  add(design,'p','Stage • cinematic full-bleed portrait     Velvet • warm editorial arch     Pulse • wide concert banner');
+  field(design,a,'firstSection','Open the homepage with',['Style default','Music','Profile','Gallery','Video','Shows','Highlights','Booking']);
+  for(const key of ['Music','Profile','Gallery','Video','Shows','Highlights','Booking']){
+    const label=add(design,'label',' Show '+key+' on homepage');label.style.display='block';
+    const check=document.createElement('input');check.type='checkbox';check.checked=!a['hide'+key];
+    check.onchange=()=>{a['hide'+key]=!check.checked;window.markDirty()};label.prepend(check);
+  }
+  field(design,a,'focus','Secondary action',['Music','Tour','Bookings','EPK','Shop','Media']);
   field(design,a,'promoLabel','Optional action label, e.g. Pre-save single');
   field(design,a,'promo','Optional action URL','url');
   field(design,a,'artwork','Promotional artwork','photo');
   field(design,a,'movie','Campaign video','movie');
   const bio=section('02   Profile & biographies');
   field(bio,a,'genre','Genre');field(bio,a,'management','Representation');
-  for(const [k,label] of Object.entries({short:'Short bio · 50 words',medium:'Media bio · 150 words',full:'Full biography',sn:'Short biography in Shona',nd:'Short biography in Ndebele',highlights:'Awards, collaborations and career highlights',stats:'Audience and streaming figures'})){
+  for(const [k,label] of Object.entries({short:'Short bio · 50 words',medium:'Media bio · 150 words',full:'Full biography',highlights:'Awards, collaborations and career highlights',stats:'Audience and streaming figures'})){
     const el=field(bio,a,k,label,'long');
     if(k==='short')el.maxLength=450;
     if(['short','medium','full'].includes(k))button(bio,'Polish '+label,async()=>{
@@ -4656,6 +4662,11 @@ function renderTrackRowV3(t,idx){
     feature.textContent=t.featured?'★ Featured release':'Feature this release';
     feature.onclick=()=>{v3state.tracks.forEach(x=>x.featured=x===t);renderMusicPanelV3();window.markDirty()};
     controls.append(feature);
+    for(const [key,label] of [['cover','Cover image URL'],['date','Release year'],['sample','Authorised audio preview URL']]){
+      const wrap=document.createElement('label');wrap.textContent=label;
+      const input=document.createElement('input');input.className='fld-input';input.type=key==='date'?'text':'url';input.value=t[key]||'';
+      input.oninput=()=>window.updateTrackV3(idx,key,input.value);wrap.append(input);controls.append(wrap);
+    }
   }
   node.querySelector('.rep-item-body').append(controls);return node;
 }

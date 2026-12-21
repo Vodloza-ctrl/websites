@@ -1507,6 +1507,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
      draft.theme.artist.style=style;
      const home=await (await studio('/')).text();
      assert.ok(home.includes('class="artist '+style+'"')&&home.includes('WCZ_PROMPT_REF')&&!home.includes('<script>alert(1)'));
+     assert.ok(home.includes('class="deck"')&&!home.includes('Show player')&&!home.includes('lang=sn')&&!home.includes('lang=nd'));
      if(process.env.SAVE_ARTIST)await (await import('node:fs/promises')).writeFile(process.env.SAVE_ARTIST+style+'.html',home);
    }
    for(const [path,match] of Object.entries({music:'Discography',tour:'Buy tickets',epk:'Full PDF',press:'Press',about:'Biography',shop:'WCZ_PROMPT_REF',book:'artist-request',videos:'Play video'})){
