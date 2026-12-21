@@ -552,6 +552,21 @@ body:not(.school-editor) #schoolPanel,body:not(.school-editor) .school-media,.sc
             <div id="heroPreview" style="display:none" class="upload-preview"><img id="heroImg" src="" alt="Hero" style="max-height:180px"><button class="upload-remove" onclick="removeImage('hero')">x</button></div>
             <div class="upload-progress" id="heroProgress"><div class="upload-progress-bar" id="heroProgressBar"></div></div>
           </div>
+          <div class="fld-group">
+            <label class="fld-label">WhatsApp and social preview <span class="fld-hint">— optional · 1200 × 630 JPG or PNG. Defaults to your hero photo.</span></label>
+            <div class="upload-zone" id="og_imageZone" onclick="triggerUpload('og_image')"><input type="file" id="og_imageFile" accept="image/jpeg,image/png,image/webp" onchange="handleUpload('og_image',this)"><span class="uz-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span><div class="uz-label">Choose a social cover</div><div class="uz-sub">Landscape · keep the subject near the centre</div></div>
+            <div id="og_imagePreview" style="display:none" class="upload-preview"><img id="og_imageImg" src="" alt="Link preview" style="aspect-ratio:1200/630;object-fit:cover"><button class="upload-remove" onclick="removeImage('og_image')">x</button></div>
+            <div class="upload-progress" id="og_imageProgress"><div class="upload-progress-bar" id="og_imageProgressBar"></div></div>
+            <div id="socialLinks" hidden>
+              <p style="margin:12px 0;font-size:13px">Share your published site. Save first to include a new cover.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <a data-wa-share class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+                <a data-fb-share class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">Facebook</a>
+                <button data-copy-site type="button" class="btn btn-ghost btn-sm">Copy link</button>
+                <button data-share-site type="button" class="btn btn-ghost btn-sm">More apps</button>
+              </div>
+            </div>
+          </div>
           <div class="fld-group school-media">
             <label class="fld-label">Our Story <span class="fld-hint">— optional</span></label>
             <div class="upload-zone" id="schoolStoryZone" onclick="triggerUpload('schoolStory')"><input type="file" id="schoolStoryFile" accept="image/*" onchange="handleUpload('schoolStory',this)"><span class="uz-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-4px"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span><div class="uz-label">Choose photo</div><div class="uz-sub">Use a separate campus photo. Leave blank for a text layout when Campus Life is shown.</div></div>
@@ -1276,6 +1291,7 @@ window.onSave = async function() {
     document.getElementById('draftState').textContent="Saved";
     if (r.data.site) state.site = r.data.site;
     if(g('f_template')==='school-institution'&&!outreachMode&&!schoolPanel.querySelector('[data-versions]')){schoolInner=null;mountSchool('school-institution')}
+    updateSocialLinks();
     var savedSlug = state.site && state.site.draft_subdomain;
     document.getElementById("topSiteName").textContent = (state.site && state.site.site_name) || brief.business_name || "Your site";
     if (savedSlug) document.getElementById("pubUrl").textContent = savedSlug + ".websites.co.zw";
@@ -1411,6 +1427,7 @@ window.updateVideoPreview = function() {
   document.getElementById("topSiteName").textContent=state.site.site_name||"Your site";
   document.getElementById("pubUrl").textContent=(state.site.draft_subdomain||"yoursite")+".websites.co.zw";
   var badge=document.getElementById("statusBadge");
+  updateSocialLinks();
   var s=state.site.status;
   badge.textContent=s==="published"?"Published":s==="pending_payment"?"Payment pending":"Draft";
   badge.className="status-badge "+(s==="published"?"status-published":s==="pending_payment"?"status-pending":"status-draft");
@@ -1500,7 +1517,28 @@ function galleryUrls(c){
   const rich=Array.isArray(c.gallery)?c.gallery.map(photoUrl).filter(Boolean):[];
   return rich.length?rich:Array.isArray(c.images?.gallery)?c.images.gallery.map(photoUrl).filter(Boolean):[];
 }
-function countImages(){return(state.images.logo?1:0)+(state.images.hero?1:0)+(state.images.schoolStory?1:0)+(state.images.schoolPortrait?1:0)+(state.gallery||[]).length;}
+function updateSocialLinks(){
+  const group=document.getElementById('socialLinks'),s=state.site;
+  if(!group)return;
+  group.hidden=true;
+  if(!['published','grace'].includes(s?.status)||!s.draft_subdomain)return;
+  const host=s.custom_domain_status==='active'&&s.custom_domain?s.custom_domain:s.draft_subdomain+'.websites.co.zw';
+  if(!/^[a-z0-9.-]+$/i.test(host))return;
+  const url='https://'+host+'/';
+  group.hidden=false;
+  group.querySelector('[data-wa-share]').href='https://wa.me/?text='+encodeURIComponent(url);
+  group.querySelector('[data-fb-share]').href='https://www.facebook.com/sharer/sharer.php?u='+encodeURIComponent(url);
+  group.querySelector('[data-copy-site]').onclick=async()=>{
+    try{await navigator.clipboard.writeText(url);toast('Public link copied','ok')}
+    catch{prompt('Copy this public link',url)}
+  };
+  const native=group.querySelector('[data-share-site]');
+  native.hidden=!navigator.share;
+  native.onclick=async()=>{
+    try{await navigator.share({url})}catch(e){if(e.name!=='AbortError')toast('Use Copy link to share this site','err')}
+  };
+}
+function countImages(){return(state.images.og_image?1:0)+(state.images.logo?1:0)+(state.images.hero?1:0)+(state.images.schoolStory?1:0)+(state.images.schoolPortrait?1:0)+(state.gallery||[]).length;}
 window.switchTab=function(tab,el){
   if(tab==='design'&&!document.getElementById('fontSamples')){
     const link=document.createElement('link');link.id='fontSamples';link.rel='stylesheet';
@@ -2340,7 +2378,7 @@ window.triggerUpload=function(type){var el=document.getElementById(type+"File");
 window.handleUpload=async function(type,input){var file=input.files[0];if(!file)return;input.value="";if(!state.images[type]&&countImages()>=STARTER_IMAGE_LIMIT){toast("10 image limit on the standard website.","err");return;}showProgress(type,true);var url=await uploadToR2(file,type);showProgress(type,false);if(!url){toast("Upload failed — try again","err");return;}state.images[type]=url;renderImagePreviews();updateImgCount();markDirty();toast("Uploaded ✓","ok");};
 function showProgress(type,show){var p=document.getElementById(type+"Progress");if(p)p.style.display=show?"block":"none";}
 window.removeImage=function(type){delete state.images[type];renderImagePreviews();updateImgCount();markDirty();};
-function renderImagePreviews(){["logo","hero","schoolStory","schoolPortrait"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
+function renderImagePreviews(){["logo","hero","og_image","schoolStory","schoolPortrait"].forEach(function(type){var preview=document.getElementById(type+"Preview"),zone=document.getElementById(type+"Zone"),img=document.getElementById(type+"Img");if(state.images[type]){if(img)img.src=state.images[type];if(preview)preview.style.display="block";if(zone)zone.style.display="none";}else{if(preview)preview.style.display="none";if(zone)zone.style.display="block";}});}
 function updateImgCount(){document.getElementById("imgCount").textContent=countImages()+" / "+STARTER_IMAGE_LIMIT+" uploaded";}
 
 function orderBar(node,kind,index,length,onMove){

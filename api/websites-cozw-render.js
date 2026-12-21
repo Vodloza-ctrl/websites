@@ -566,6 +566,92 @@ async function makeCard(env,html,key,content,staff){
   return fallback?cardResponse(fallback.body,'image/png'):new Response(null,{status:302,headers:{...cardHeaders,Location:'https://assets.websites.co.zw/websites-og-image.png'}});
 }
 
+// Public cards only. Draft outreach cards have a separate access and expiry policy.
+const socialDefault='https://assets.websites.co.zw/websites-og-image.png';
+function socialPicture(site,c,origin,cover){
+  const candidates=[cover,c.images?.og_image,c.hero_image_url,c.images?.hero,
+    c.gallery?.[0]?.url,c.logo_url,c.images?.logo];
+  for(const value of candidates){
+    if(typeof value!=='string'||!value.trim())continue;
+    try{
+      const u=new URL(value,origin);
+      if(u.protocol!=='https:'||u.username||u.password||/preview_token|editor_draft/i.test(u.search))continue;
+      const path=decodeURIComponent(u.pathname);
+      if(!/\.(jpg|jpeg|png|webp|gif|avif)$/i.test(path))continue;
+      const key=u.hostname==='assets.websites.co.zw'?path.slice(1):
+        u.origin===origin&&path.startsWith('/assets/')?path.slice(8):'';
+      if(key.startsWith('sites/'+site.id+'/')&&!key.includes('..')){
+        // Versioned by the uploaded asset. Never use a client-supplied R2 key.
+        let version=2166136261;
+        for(const ch of key)version=Math.imul(version^ch.codePointAt(0),16777619);
+        const portrait=site.template_id==='creative-performer'&&value===c.hero_image_url&&!cover&&!c.images?.og_image;
+        const route='/_social/'+(portrait?'portrait-':'v1-')+(version>>>0).toString(36)+'.jpg';
+        return {key,route,portrait,url:origin+route,type:'image/jpeg',wide:true,logo:value===c.logo_url};
+      }
+      if(/\.(jpe?g|png)$/i.test(path))return {url:u.href,type:/png$/i.test(path)?'image/png':'image/jpeg'};
+    }catch{}
+  }
+  return {url:socialDefault,type:'image/png',wide:true};
+}
+
+async function publicCard(request,env,site,c,url){
+  if(!['GET','HEAD'].includes(request.method))return render404();
+  let image=socialPicture(site,c,url.origin);
+  if(image.route!==url.pathname&&c.articles_enabled){
+    for(const item of c.articles||[]){
+      if(item?.status!=='published'||!item.cover_image)continue;
+      image=socialPicture(site,c,url.origin,item.cover_image);
+      if(image.route===url.pathname)break;
+    }
+  }
+  if(!image.key||image.route!==url.pathname)return render404();
+  const key='photos/public/'+site.id+image.route;
+  const reply=(body,size)=>new Response(request.method==='HEAD'?null:body,{headers:{
+    'Content-Type':'image/jpeg','Content-Length':String(size),'Cache-Control':'public, max-age=86400',
+    'X-Content-Type-Options':'nosniff'
+  }});
+  try{
+    const hit=await env.CARDS?.get(key);
+    if(hit)return reply(hit.body,hit.size);
+    const input=await env.ASSETS.get(image.key);
+    if(input&&input.size<=12*1024*1024){
+      const output=await env.SOCIAL_IMAGES.input(input.body)
+        .transform({width:1200,height:630,fit:image.logo?'pad':'cover',background:'#ffffff',gravity:image.portrait?'top':'auto'})
+        .output({format:'image/jpeg',quality:80});
+      const bytes=await output.response().arrayBuffer();
+      if(bytes.byteLength>0&&bytes.byteLength<1000000){
+        await env.CARDS?.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}}).catch(()=>{});
+        return reply(bytes,bytes.byteLength);
+      }
+    }
+  }catch{console.warn('Public card transform unavailable')}
+  const original=/\.jpe?g$/i.test(image.key)&&await env.ASSETS.head(image.key).catch(()=>null);
+  return Response.redirect(original?'https://assets.websites.co.zw/'+image.key.split('/').map(encodeURIComponent).join('/'):socialDefault,302);
+}
+
+function socialTags(site,c,canonical,title,description,cover,article=false){
+  const clean=(text,n)=>Array.from(String(text||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim()).slice(0,n).join('');
+  const name=clean(c.business_name||site.site_name||'websites.co.zw',100);
+  const heading=clean(title,120)||name;
+  const summary=clean(description||c.social_description||c.about||c.tagline,200)||[name,c.location,'Visit the official website'].filter(Boolean).join(' · ');
+  const image=socialPicture(site,c,new URL(canonical).origin,cover);
+  const fields={'og:type':article?'article':'website','og:site_name':name,'og:title':heading,
+    'og:description':summary,'og:url':canonical,'og:image':image.url,'og:image:secure_url':image.url,
+    'og:image:type':image.type,...(image.wide?{'og:image:width':'1200','og:image:height':'630'}:{}),
+    'og:image:alt':heading,'twitter:card':'summary_large_image','twitter:title':heading,
+    'twitter:description':summary,'twitter:image':image.url,'twitter:image:alt':heading};
+  return Object.entries(fields).map(([k,v])=>`<meta ${k.startsWith('og:')?'property':'name'}="${k}" content="${esc(v)}">`).join('\n');
+}
+
+function publicHead(html,tags){
+  // Put cards before inline styles, even in templates with partial hard-coded tags.
+  return html.replace(/<head(?:\s[^>]*)?>[\s\S]*?<\/head>/i,head=>{
+    const rest=head.replace(/<meta\b[^>]*>/gi,tag=>/\s(?:property|name)\s*=\s*["']?(?:og:|twitter:)/i.test(tag)?'':tag)
+      .replace(/<link\b[^>]*>/gi,tag=>/\srel\s*=\s*["']?canonical\b/i.test(tag)?'':tag);
+    return rest.replace(/<head(?:\s[^>]*)?>(?:\s*<meta\s+charset=[^>]*>)?/i,start=>start+'\n'+tags+'\n');
+  });
+}
+
 async function handlePublic(request, env, slug, customDomain) {
   let site;
   if (slug) site = await getSiteBySlug(env.DB, slug);
@@ -645,7 +731,11 @@ async function handlePublic(request, env, slug, customDomain) {
   const content = normalizeContent(raw, site.template_id);
 
   const seoUrl = new URL(request.url);
-  const baseUrl = `${seoUrl.protocol}//${seoUrl.host}`;
+  const baseUrl = 'https://'+seoUrl.host;
+  if(seoUrl.pathname.startsWith('/_social/')){
+    if(!isLive||isPreview)return render404();
+    return publicCard(request,env,site,content,seoUrl);
+  }
 
 
   const artist=site.template_id==='creative-performer'&&content.theme?.artist?.enabled===true
@@ -848,17 +938,17 @@ async function handlePublic(request, env, slug, customDomain) {
   // making on unpublished content, and duplicate JSON-LD across
   // preview+live would be noise).
   if (!isPreview) {
-    const canonicalTag = `<link rel="canonical" href="${esc(baseUrl + (artist?artistRoute:'/'))}">`;
+    const release=artistRoute==='/music'?artist?.selected:null;
+    const canonical=baseUrl+(artist?artistRoute:'/')+(release?'?release='+encodeURIComponent(release.id):'');
+    const name=content.business_name||site.site_name;
+    const label=release?.title||(artist&&artistRoute!=='/'?artist.pages[artistRoute]:'');
+    const title=label?label+' · '+name:content.social_title||name;
+    const desc=release?.subtitle||content.social_description||artist?.a.short||content.about||content.tagline;
+    const ogTags=socialTags(site,content,canonical,title,desc,release?.cover);
+    html=publicHead(html,ogTags+'<link rel="canonical" href="'+esc(canonical)+'">');
     const jsonLd = buildLocalBusinessJsonLd(content, baseUrl, templateId);
-
-    // Some templates already bake in their own favicon/OG tags (e.g.
-    // advisory-firm has its own emoji favicon; bold-retail already has
-    // working og:title/og:description/og:image using {{business_name}}/
-    // {{seo_description}}/{{hero_image_url}} tokens) -- checked before
-    // writing this. Only inject where the template doesn't already have
-    // one, so this never creates duplicate meta tags.
     const hasFavicon = html.includes('rel="icon"') || html.includes("rel='icon'");
-    const hasOgTags = html.includes('property="og:') || html.includes("property='og:");
+
 
     let faviconTag = '';
     if (!hasFavicon) {
@@ -874,47 +964,7 @@ async function handlePublic(request, env, slug, customDomain) {
       faviconTag = `<link rel="icon" href="${esc(faviconUrl)}">`;
     }
 
-    let ogTags = '';
-    if (!hasOgTags) {
-      const businessName = content.business_name || content.name || '';
-      const ogImageUrl = content.images?.og_image || content.images?.hero || content.hero_image_url
-        || content.images?.logo || content.logo_url
-        || 'https://assets.websites.co.zw/websites-og-image.png';
-      const ogDescRaw = (content.about || content.tagline || '').toString().slice(0, 200);
-
-      // WhatsApp/Facebook's link-preview crawler is far stricter than a
-      // browser about the og:image response -- it wants an explicit,
-      // *correct* Content-Type on the meta tag itself before it will even
-      // fetch the file, and several tenant sites' hero images are .webp
-      // (a format both crawlers accept, but only when og:image:type is
-      // declared -- without it, some crawler versions skip the image
-      // entirely rather than sniffing the real type). This derives the
-      // real MIME type from the file extension actually being served so
-      // the tag never claims a type the file doesn't have.
-      const OG_MIME_MAP = {
-        jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
-        webp: 'image/webp', gif: 'image/gif',
-      };
-      const ogImageExt = (ogImageUrl.split('.').pop() || '').toLowerCase().split('?')[0];
-      const ogImageType = OG_MIME_MAP[ogImageExt] || 'image/jpeg';
-
-      if (businessName) {
-        ogTags = `<meta property="og:type" content="website">`
-          + `<meta property="og:site_name" content="${esc(businessName)}">`
-          + `<meta property="og:title" content="${esc(businessName)}">`
-          + (ogDescRaw ? `<meta property="og:description" content="${esc(ogDescRaw)}">` : '')
-          + `<meta property="og:url" content="${esc(baseUrl + '/')}">`
-          + `<meta property="og:image" content="${esc(ogImageUrl)}">`
-          + `<meta property="og:image:secure_url" content="${esc(ogImageUrl)}">`
-          + `<meta property="og:image:type" content="${esc(ogImageType)}">`
-          + `<meta name="twitter:card" content="summary_large_image">`
-          + `<meta name="twitter:title" content="${esc(businessName)}">`
-          + (ogDescRaw ? `<meta name="twitter:description" content="${esc(ogDescRaw)}">` : '')
-          + `<meta name="twitter:image" content="${esc(ogImageUrl)}">`;
-      }
-    }
-
-    const headExtra = canonicalTag + faviconTag + ogTags
+    const headExtra = faviconTag
       + (jsonLd ? `<script type="application/ld+json">${jsonLd}</script>` : '');
     if (html.includes('</head>')) html = html.replace('</head>', headExtra + '</head>');
 
@@ -7354,7 +7404,8 @@ function buildBlogLayout(site, content, opts) {
   const siteHref = '/';
   const pageTitle = esc(opts.pageTitle || businessName);
   const metaDescription = esc(opts.metaDescription || `Articles from ${businessName}`);
-  const ogImage = opts.ogImage ? `<meta property="og:image" content="${esc(opts.ogImage)}">` : '';
+  const cards=opts.canonical&&['published','grace'].includes(site.status)
+    ?socialTags(site,content,opts.canonical,opts.pageTitle,opts.metaDescription,opts.ogImage,!!opts.article):'';
   const canonical = esc(opts.canonical || '');
 
   return `<!DOCTYPE html>
@@ -7364,9 +7415,7 @@ function buildBlogLayout(site, content, opts) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${pageTitle}</title>
 <meta name="description" content="${metaDescription}">
-<meta property="og:title" content="${pageTitle}">
-<meta property="og:description" content="${metaDescription}">
-${ogImage}
+${cards}
 ${canonical ? `<link rel="canonical" href="${canonical}">` : ''}
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,600;0,700;1,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -7474,6 +7523,7 @@ function handleBlogArticle(site, content, slug, baseUrl) {
   let html = buildBlogLayout(site, content, {
     pageTitle: `${article.seo_title || article.title || 'Article'} — ${businessName}`,
     metaDescription: article.seo_description || article.excerpt || '',
+    article:true,
     ogImage: article.cover_image || '',
     canonical: articleUrl,
     bodyHtml,
@@ -8791,6 +8841,8 @@ function normalizeContent(raw, templateId) {
     articles_enabled:inner.articles_enabled!==false,newsletter_enabled:inner.newsletter_enabled!==false,
     newsletter_url:inner.newsletter_url||'',
     theme,
+    social_title: inner.seo_title || '',
+    social_description: inner.seo_description || '',
     business_name: inner.business_name || inner.name || '',
     name: inner.business_name || inner.name || '',
     tagline: inner.tagline || '',
