@@ -937,7 +937,7 @@ async function handlePublic(request, env, slug, customDomain) {
       a.style.cssText = 'display:inline-block;margin-top:14px;font-size:12px;opacity:.65;color:inherit;text-decoration:underline';
       f.appendChild(a);
     })();</script>`;
-    if (html.includes('</body>')) html = html.replace('</body>', privacyLinkScript + '</body>');
+    if (html.includes('</body>')&&!html.includes('class="artist-end"')) html = html.replace('</body>', privacyLinkScript + '</body>');
   }
 
   return new Response(html, {
@@ -9553,7 +9553,7 @@ function artistPage(html,c,m,route,preview,extras){
   <button aria-expanded="false" aria-controls="artist-links" id="artist-menu">Menu</button><nav id="artist-links">${nav}</nav></header>
   <main>${route==='/'?hero:'<div class="artist-lead">'+art+'<div><small>'+name+'</small><h1>'+title+'</h1></div></div>'}${body}
   ${['/epk','/book'].includes(route)?'':m.contacts}</main></div>${artistScript}`;
-  html=html.replace(/<footer id="contact">[\s\S]*?<\/footer>/,()=>`<footer id="contact" class="artist-end">© ${new Date().getFullYear()} ${name} · <a href="/privacy">Privacy policy</a> · <a href="https://websites.co.zw">websites.co.zw</a></footer>`);
+  html=html.replace(/<footer id="contact">[\s\S]*?<\/footer>/,()=>`<footer id="contact" class="artist-end">© ${new Date().getFullYear()} ${name} · <a href="https://websites.co.zw">websites.co.zw</a> &nbsp; <a href="/privacy">Privacy policy</a></footer>`);
   return html.replace('<html lang="en"',()=>'<html lang="'+(m.lang||'en')+'"').replace(/<header class="bar"[\s\S]*?(?=<footer id="contact")/,()=>markup)
     .replace(/<title>.*?<\/title>/,()=>`<title>${route==='/'?name+' | '+(meta||'Official artist site')+' · Music & bookings':name+' · '+title}</title>`)
 
@@ -9675,6 +9675,16 @@ footer.artist-end#contact{display:block;padding:32px 5%;background:#111;color:wh
 </style>`;
 const artistScript=`<script>
 (()=>{
+ const fallback=document.querySelector('.headline img,.artist-lead img,.strip img');
+ function recover(img){
+   if(fallback&&img!==fallback&&img.src!==fallback.src)img.src=fallback.src;
+ }
+ document.addEventListener('error',e=>{
+   if(e.target.matches?.('.artist .cut img,.artist .premiere img,.artist .screen img'))recover(e.target);
+ },true);
+ document.querySelectorAll('.cut img,.premiere img').forEach(img=>{
+   if(img.complete&&!img.naturalWidth)recover(img);
+ });
  const deck=document.querySelector('.deck');
  if(deck){
    const cuts=[...document.querySelectorAll('#listen .cut')],q=s=>deck.querySelector(s);
