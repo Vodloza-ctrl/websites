@@ -4049,3 +4049,21 @@ async function grantNative(env,site,owner,switchSite=false){
  const results=await db.batch(stmts);
  return results.at(-1).meta.changes===1;
 }
+
+// Internal service binding only. The artist and recipient are resolved from D1.
+export class ArtistAlerts extends WorkerEntrypoint {
+  async booking(site,id){
+    const row=await this.env.DB.prepare(`SELECT o.email,s.site_name,s.id FROM sites s
+      JOIN owners o ON o.id=s.owner_id JOIN artist_enquiries e ON e.site=s.id
+      WHERE e.id=? AND s.id=? AND s.status='published' AND o.is_demo=0
+      AND s.template_id='creative-performer' AND s.draft_subdomain<>'demo-performer'
+      AND (SELECT count(*) FROM artist_enquiries WHERE site=s.id AND created>unixepoch()-3600)<=12`)
+      .bind(id,site).first();
+    if(!row?.email||!this.env.NOTIFY_SHARED_SECRET)return false;
+    const r=await sendTransactionEmail(new Request('https://internal/email',{method:'POST',
+      headers:{'x-notify-secret':this.env.NOTIFY_SHARED_SECRET},
+      body:JSON.stringify({email:row.email,subject:'Booking enquiry for '+row.site_name,
+        message:'You have a new booking enquiry. Open Artist Studio and select Booking inbox to review it.\nhttps://www.websites.co.zw/editor/?site='+encodeURIComponent(site)})}),this.env);
+    return r.ok;
+  }
+}

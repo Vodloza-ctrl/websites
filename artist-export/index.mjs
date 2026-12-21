@@ -7,9 +7,13 @@ function allowed(url) {
 }
 export async function printKit(page, html, url, quick) {
   await page.setRequestInterception(true);
-  page.on('request', r => allowed(r.url()) || r.url().startsWith('data:image/png;') ? r.continue() : r.abort());
-  const qr=await QRCode.toDataURL(url,{width:240});
-  await page.setContent(html.replace('<img id="qr">','<img src="'+qr+'">'),{waitUntil:'load'});
+  page.on('request', r => {
+    const photo=/^https:\/\/images\.unsplash\.com\/photo-[a-zA-Z0-9-]+[?]/.test(r.url());
+    return r.resourceType()==='image'&&(allowed(r.url())||photo)?r.continue():r.abort();
+  });
+  const qr=await QRCode.toString(url,{type:'svg'});
+  await page.setContent(html.replace('<img id="qr">',qr.replace('<svg ','<svg width="100" height="100" ')),{waitUntil:'load'});
+  await page.evaluate(()=>document.querySelectorAll('img').forEach(img=>{if(!img.naturalWidth)img.remove()}));
   const scale=quick?await page.evaluate(()=>Math.min(1,970/document.documentElement.scrollHeight)):1;
   if(scale<0.55)throw Error('Shorten quick biography');
   return page.pdf({format:'A4',printBackground:true,scale,preferCSSPageSize:true});

@@ -4497,7 +4497,7 @@ function drawArtistStudio(){
   document.getElementById('artist-studio')?.remove();
   const active=g('f_template')==='creative-performer';
   const nav=document.getElementById('nav-v3-music');
-  if(nav)for(const n of nav.childNodes)if(n.nodeType===3&&n.textContent.trim())n.textContent=active?'Artist studio & EPK':'Music';
+  if(nav?.querySelector('span'))nav.querySelector('span').textContent=active?'Artist studio & EPK':'Music';
   if(!active||!tab||!window.state?.content)return;
   const theme=window.state.content.theme??={};
   const a=theme.artist??={enabled:!!window.state.site&&window.state.site.template_id!=='creative-performer',style:'Stage'};
@@ -4557,6 +4557,7 @@ function drawArtistStudio(){
       if(typeof result==='string'&&result&&confirm('Use this wording? Review the facts before saving.\n\n'+result)){el.value=result;el.oninput()}
     });
   }
+  field(bio,a,'audius','Audius track ID for daily public play counts');
   field(bio,a,'asof','Statistics verified on','date');
   function repeater(k,title,asset){
     const parent=section(title);const list=add(parent,'div');

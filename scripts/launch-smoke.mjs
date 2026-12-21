@@ -180,11 +180,24 @@ const pay = (path, body, authHeaders) => payments.fetch(request(path, body, auth
   sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({theme:{artist:{enabled:true}},content:{business_name:'Test'}}));
   const origin='https://artist.websites.co.zw';
   const body=JSON.stringify({Organiser:'Producer','Event type':'Festival',Email:'events@example.test',Date:'2030-08-09'});
+  let alerts=0;
+  environment.ARTIST_ALERTS={booking:async site=>{if(site==='site')alerts++}};
   for(let i=0;i<6;i++){
     const res=await render.fetch(new Request(origin+'/artist-enquiry',{method:'POST',body,headers:{origin,'content-length':String(body.length),'content-type':'application/json'}}),environment);
     assert.equal(res.status,i===5?429:201);
   }
   assert.equal((await (await call('/artist-report')).json()).bookings.length,5);
+  assert.equal(alerts,5);delete environment.ARTIST_ALERTS;
+  const saved=new Map();
+  const kitEnv={DB:db,ARTIST_CACHE:{get:async k=>saved.has(k)?{body:saved.get(k)}:null,put:async(k,v)=>saved.set(k,v)},
+    ARTIST_EXPORT:{fetch:async()=>new Response('%PDF-stub')}};
+  const kit=()=>render.fetch(new Request(origin+'/epk.pdf'),kitEnv);
+  assert.equal(await (await kit()).text(),'%PDF-stub');
+  sqlite.exec("UPDATE sites SET content=json_set(content,'$.content.about','New version') WHERE id='site'");
+  kitEnv.ARTIST_EXPORT.fetch=async()=>new Response('error',{status:503});
+  assert.equal((await kit()).headers.get('X-Artist-Export'),'previous');
+  sqlite.exec("UPDATE sites SET content=json_set(content,'$.theme.artist.visibility','Protected') WHERE id='site'");
+  assert.equal((await kit()).status,401);
   sqlite.exec('ROLLBACK TO artist_access; RELEASE artist_access');
   console.log('Manager grants, role limits, revocation, booking inbox and rate limit passed');
 }
@@ -1506,7 +1519,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
        const data=JSON.parse(init.body);assert.equal(data.quick,route==='/quick.pdf');
        assert.ok(!data.html.includes('preview_token')&&data.html.includes('International festival'));
        if(process.env.SAVE_ARTIST)await (await import('node:fs/promises')).writeFile(process.env.SAVE_ARTIST+route.slice(1)+'.json',init.body);
-       return new Response('stub');
+       return new Response('%PDF-stub');
      }}});
      assert.equal(response.headers.get('Content-Type'),'application/pdf');
    }

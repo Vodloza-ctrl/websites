@@ -649,15 +649,27 @@ async function handlePublic(request, env, slug, customDomain) {
 
 
   const artist=site.template_id==='creative-performer'&&content.theme?.artist?.enabled===true
-    ?artistModel(content,seoUrl,isPreview):null;
+    ?artistModel(content,seoUrl,isPreview||site.draft_subdomain==='demo-performer'):null;
   const artistRoute=seoUrl.pathname.replace(/\/$/,'')||'/';
   const kitRoute=['/epk','/press','/epk.pdf','/quick.pdf','/epk.svg','/press.zip'].includes(artistRoute);
   if(artist){
-    if(artistRoute==='/artist-enquiry')return isPreview?render404():artistEnquiry(request,env.DB,site.id);
+    if(artistRoute==='/artist-enquiry')return isPreview||site.draft_subdomain==='demo-performer'?render404():artistEnquiry(request,env.DB,site.id,env.ARTIST_ALERTS);
+    if(artistRoute==='/artist-listen'){
+      if(isPreview||request.method!=='POST'||request.headers.get('origin')!==baseUrl)return render404();
+      const i=Number(seoUrl.searchParams.get('track')),t=artist.tracks[i];
+      if(!Number.isInteger(i)||!t)return render404();
+      const metric='Player opened · '+String(t.title||t.url).slice(0,120);
+      await env.DB.prepare('INSERT INTO artist_counts(site,metric) VALUES(?,?) ON CONFLICT(site,metric) DO UPDATE SET hits=hits+1').bind(site.id,metric).run();
+      return new Response(null,{status:204});
+    }
     if(kitRoute){
       if(!['GET','HEAD'].includes(request.method)||artist.a.visibility==='Off')return render404();
       if(artist.a.visibility==='Protected'&&(!isPreview||isDemo)&&!await artistAccess(request,artist.a))
         return new Response('Enter the artist press kit password.',{status:401,headers:{'WWW-Authenticate':'Basic realm="Press kit"','Cache-Control':'no-store'}});
+      if(['/epk','/quick.pdf','/epk.pdf'].includes(artistRoute)){
+        const stats=await artistStreams(content,env.ARTIST_CACHE);
+        if(stats)artist.epk+=artist.group('Streaming statistics',stats);
+      }
       const file=artistRoute.includes('.')?await artistFile(env,artist,site,artistRoute,baseUrl,isPreview):null;
       if(!isPreview&&request.method==='GET'&&(!file||file.ok)){
         await env.DB.prepare('INSERT INTO artist_counts(site,metric) VALUES(?,?) ON CONFLICT(site,metric) DO UPDATE SET hits=hits+1')
@@ -1881,7 +1893,7 @@ function retailSections(html,c,tpl,simulation,preview){
   if(c.hours&&!html.includes('class="hours-row'))add('Opening hours',typeof c.hours==='string'?esc(c.hours):buildHoursGridHtml(c.hours));
   if(c.newsletter_enabled&&safe(c.newsletter_url))add('Newsletter',`<a target="_blank" rel="noopener noreferrer" href="${safe(c.newsletter_url)}">Join the mailing list ↗</a>`);
   const style='<style>.wz-extra{max-width:1120px;width:90%;padding:36px 0;margin:auto;border-top:1px solid #8885;order:80}.wz-extra h2{font-size:clamp(24px,4vw,44px);margin:0 0 18px}.wz-extra a,.wz-extra summary{display:block;text-decoration:underline;cursor:pointer;padding:9px 0;color:inherit}.wz-extra video,.wz-extra iframe{width:100%;max-height:70vh;aspect-ratio:16/9;border:0}.wz-extra .hours-row{display:flex;gap:20px;justify-content:space-between;max-width:420px}</style>';
-  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · Try the shopping bag and simulated checkout. No orders are placed.</p>'+x);
+  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · No goods are ordered. The optional US$1 EcoCash test is real. Decline the phone prompt.</p>'+x);
   if(!blocks.length)return html;
   return html.replace(/<section id="contact"|<footer\b|<\/body>/i,m=>style+blocks.join('')+m);
 }
@@ -9432,7 +9444,7 @@ function artistModel(c, url, preview) {
   ${['Organiser','Company','Email','WhatsApp','Event type','Date','City and country','Venue','Attendance','Duration','Budget','Travel and accommodation'].map(k=>`<label>${k}<input name="${k}" maxlength="240" type="${k==='Email'?'email':k==='Date'?'date':'text'}" ${['Organiser','Email','Date','Event type'].includes(k)?'required':''}></label>`).join('')}
   <p>Only share details needed for this enquiry. By sending, you agree to be contacted about this event.</p>
   <button ${preview?'disabled':''}>${preview?'Preview only':'Send enquiry'}</button><output role="status"></output></form>`;
-  const languages=[['','English'],['sn','Shona'],['nd','Ndebele']].filter(([k])=>!k||a[k]).map(([k,v])=>{
+  const languages=[['','English'],['sn','Shona'],['nd','Ndebele']].map(([k,v])=>{
     const q=new URLSearchParams(query);q.set('lang',k);return `<a href="?${e(q.toString())}">${v}</a>`;
   }).join(' ');
   const selected=tracks.find(t=>t.id&&t.id===url.searchParams.get('release'));
@@ -9440,21 +9452,28 @@ function artistModel(c, url, preview) {
   const epk=profile+group('Selected music',tracks.slice(0,3).map(release).join(''),true)+films+history+coverage+files+contacts;
   const quick=`<p>${intro}</p>`+group('Highlights',lines(String(a.highlights||'').slice(0,260)))+(tracks.length?link(tracks[0].url,tracks[0].title||'Listen'):'')+contacts;
   const pages={'/':'Home','/about':'Bio',...(tracks.length?{'/music':'Music'}:{}),...(shows.length?{'/tour':'Tour'}:{}),...(films||c.gallery?.length?{'/videos':'Media'}:{}),'/shop':'Shop','/book':'Bookings',...(a.visibility==='Off'?{}:{'/epk':'EPK','/press':'Press'})};
-  return {a:{...a,portrait:c.hero_image_url},selected,tracks,next,past,assets,meta,profile,epk,quick,name,intro,contacts,pages,path,photo,group,release,show,films,files,coverage,history,booking,languages,highlights};
+  const words={
+    sn:['Kumba','Nhoroondo','Mimhanzi','Mashoo','Mavhidhiyo','Chitoro','Bhuka','EPK','Vatori venhau','Menyu','Teerera','Ona mashoo','Bhuka muimbi','Ona EPK','Gwaro remuimbi','PDF yakazara','PDF yepeji rimwe','Zvekushambadza','Govera EPK'],
+    nd:['Ekhaya','Imbali','Umculo','Imibukiso','Amavidiyo','Isitolo','Bhukha','EPK','Abezindaba','Imenyu','Lalela','Bona imibukiso','Bhukha umculi','Bona i-EPK','Ulwazi lomculi','I-PDF epheleleyo','I-PDF yekhasi elilodwa','Ezabezindaba','Yabelana nge-EPK']
+  };
+  const labels=['Home','Bio','Music','Tour','Media','Shop','Bookings','EPK','Press','Menu','Listen now','See shows','Book artist','View EPK','Electronic press kit','Full PDF','One-page PDF','Press assets','Share EPK'];
+  const local=label=>words[lang]?.[labels.indexOf(label)]||label;
+  return {lang,local,a:{...a,portrait:c.hero_image_url},selected,tracks,next,past,assets,meta,profile,epk,quick,name,intro,contacts,pages,path,photo,group,release,show,films,files,coverage,history,booking,languages,highlights};
 }
 
 function artistPage(html,c,m,route,preview,extras){
   const {a,path,name,intro,meta,pages,photo,group}=m;
   const skin=['Velvet','Pulse'].includes(a.style)?a.style:'Stage';
-  const action=(p,label)=>`<a class="artist-action" href="${path(p)}">${esc(label)}</a>`;
-  const nav=Object.entries(pages).filter(([p])=>p!=='/press').map(([p,v])=>`<a href="${path(p)}" ${p===route?'aria-current="page"':''}>${v}</a>`).join('');
+  const action=(p,label)=>`<a class="artist-action" href="${path(p)}">${esc(m.local(label))}</a>`;
+  const local=m.local;
+  const nav=Object.entries(pages).filter(([p])=>p!=='/press').map(([p,v])=>`<a href="${path(p)}" ${p===route?'aria-current="page"':''}>${local(v)}</a>`).join('');
   const target=Object.keys(pages).find(p=>pages[p]===a.focus&&!(p==='/tour'&&!m.next.length))|| (m.tracks.length?'/music':'/book');
   const gallery=group('Gallery',(c.gallery||[]).map(x=>photo(x.url||x.thumbnail,x.caption||c.business_name)).join(''),true);
   const tour=group('Upcoming shows',m.next.map(x=>m.show(x,false)).join(''),true);
   const listen=extras.tracks_section_html&&c.theme.musicEnabled!==false?`<section id="listen">${extras.tracks_section_html}</section>`:'';
   const store=`<section id="shop">${extras.music_products_html||''}</section>`;
   const press=m.coverage+m.files+(m.assets.some(x=>x.url.startsWith('https://assets.websites.co.zw/sites/'))?action('/press.zip','Download photos ZIP'):'');
-  const downloads=`<div class="artist-tools">${action('/epk.pdf','Full PDF')}${action('/quick.pdf','One-page PDF')}${action('/press','Press assets')}${preview||a.visibility==='Protected'?'':'<button data-share>Share EPK</button>'+action('/epk.svg','QR code')}</div>`;
+  const downloads=`<div class="artist-tools">${action('/epk.pdf','Full PDF')}${action('/quick.pdf','One-page PDF')}${action('/press','Press assets')}${preview||a.visibility==='Protected'?'':'<button data-share>'+local('Share EPK')+'</button>'+action('/epk.svg','QR code')}</div>`;
   const home=(m.tracks.length?group('Featured release',m.release(m.tracks[0])):'')+listen+tour+
     (extras.show_reviews_section?String(extras.reviews_section_html||'').replaceAll('Client Reviews','Fan Reviews'):'')+
     (extras.show_newsletter_section?extras.newsletter_signup_html:'')+store;
@@ -9463,17 +9482,17 @@ function artistPage(html,c,m,route,preview,extras){
     '/videos':m.films+gallery,'/about':m.profile+m.coverage,'/tour':tour+m.history,
     '/book':m.contacts+m.booking,'/shop':store,'/press':press,'/epk':downloads+listen+m.epk
   }[route];
-  const title=route==='/'?name:route==='/epk'?'Electronic press kit':pages[route];
+  const title=route==='/'?name:local(route==='/epk'?'Electronic press kit':pages[route]);
   const art=photo(a.artwork||c.hero_image_url,c.business_name);
   const video=route==='/'&&artistURL(a.movie)?`<video muted loop playsinline preload="none" poster="${esc(artistURL(c.hero_image_url))}" controls src="${esc(artistURL(a.movie))}"></video>`:'';
   const markup=`<div class="artist ${skin}"><header id="siteBar"><a href="${path('/')}">${name}</a>
-  <button aria-expanded="false" aria-controls="artist-links" id="artist-menu">Menu</button><nav id="artist-links">${nav}</nav></header>
+  <button aria-expanded="false" aria-controls="artist-links" id="artist-menu">${local("Menu")}</button><nav id="artist-links">${nav}</nav></header>
   <main><div class="artist-lead ${route==='/'||route==='/epk'?'large':''}">${video||art}<div>
   <small>${route==='/'?meta:name}</small><h1>${title}</h1>
   ${route==='/'?`<p>${intro}</p>${artistURL(a.promo)&&a.promoLabel?`<a class="artist-action" href="${esc(artistURL(a.promo))}">${esc(a.promoLabel)}</a>`:action(target,({'/music':'Listen now','/tour':'See shows','/book':'Book artist','/epk':'View EPK'})[target]||pages[target])} ${target==='/book'?'':action('/book','Book artist')}`:route==='/epk'?`<p>${meta}</p>`:''}
-  ${a.sn||a.nd?'<aside>'+m.languages+'</aside>':''}</div></div>${body}
+  ${'<aside>'+m.languages+'</aside>'}</div></div>${body}
   ${['/epk','/book'].includes(route)?'':m.contacts}</main></div>${artistScript}`;
-  return html.replace(/<header class="bar"[\s\S]*?(?=<footer id="contact">)/,()=>markup)
+  return html.replace('<html lang="en"',()=>'<html lang="'+(m.lang||'en')+'"').replace(/<header class="bar"[\s\S]*?(?=<footer id="contact">)/,()=>markup)
     .replace(/<title>.*?<\/title>/,()=>`<title>${route==='/'?name:name+' · '+title}</title>`)
     .replace('</head>',()=>artistCSS+'</head>');
 }
@@ -9515,6 +9534,9 @@ const artistCSS=`<style>
 </style>`;
 const artistScript=`<script>
 (()=>{
+ if(!location.search.includes('preview_token'))document.querySelectorAll('button[data-release]').forEach(btn=>btn.addEventListener('click',()=>{
+   navigator.sendBeacon('/artist-listen?track='+encodeURIComponent(btn.dataset.release),'');
+ }));
  const menu=document.querySelector('#artist-menu');
  menu.onclick=()=>menu.setAttribute('aria-expanded',document.querySelector('#artist-links').classList.toggle('open'));
  document.querySelectorAll('[data-smart]').forEach(b=>b.onclick=async()=>{
@@ -9522,7 +9544,7 @@ const artistScript=`<script>
    try{await navigator.clipboard.writeText(value);b.textContent='Copied'}catch{prompt('Copy link',value)}
  });
  document.querySelectorAll('[data-copy],[data-share]').forEach(b=>b.onclick=async()=>{
-   const value=b.hasAttribute('data-copy')?b.previousElementSibling.innerText:location.origin+'/epk';
+   const value=b.hasAttribute('data-copy')?b.previousElementSibling.innerText:location.href;
    if(b.hasAttribute('data-share')&&navigator.share)return navigator.share({url:value}).catch(()=>{});
    try{await navigator.clipboard.writeText(value);b.textContent='Copied'}catch{prompt('Copy this text',value)}
  });
@@ -9545,7 +9567,7 @@ const artistScript=`<script>
 </script>`;
 
 
-async function artistEnquiry(req,db,id){
+async function artistEnquiry(req,db,id,alerts){
   if(req.method!=='POST'||req.headers.get('origin')!==new URL(req.url).origin||
     !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length')||Infinity)>10000)return new Response(null,{status:400});
   const data=await req.json().catch(()=>null);
@@ -9555,6 +9577,9 @@ async function artistEnquiry(req,db,id){
   const r=await db.prepare(`INSERT INTO artist_enquiries(site,sender,details)
     SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM artist_enquiries WHERE site=?1 AND sender=?2 AND created>unixepoch()-3600)<5`)
     .bind(id,sender,JSON.stringify(data)).run();
+  if(r.meta.changes&&alerts){
+    try{await alerts.booking(id,r.meta.last_row_id)}catch{console.warn('Artist alert deferred')}
+  }
   return new Response(null,{status:r.meta.changes?201:429});
 }
 async function artistAccess(req,a){
@@ -9568,7 +9593,7 @@ async function artistAccess(req,a){
   }catch{return false}
 }
 async function artistFile(env,m,site,route,base,preview){
-  if(!env.ARTIST_EXPORT)return new Response('Artist exports are not configured.',{status:503});
+
   const quick=route==='/quick.pdf', zip=route==='/press.zip', qr=route==='/epk.svg';
   const files=m.assets.filter(x=>x.kind==='Photo'&&artistURL(x.url).startsWith('https://assets.websites.co.zw/sites/'+site.id+'/')).map(x=>x.url);
   const accent=({Velvet:'#702842',Pulse:'#4328ab',Stage:'#975100'})[m.a.style]||'#975100';
@@ -9583,13 +9608,41 @@ async function artistFile(env,m,site,route,base,preview){
   const body=JSON.stringify({html,quick,zip,qr,files,url:base+'/epk'});
   const key='artist/'+site.id+'/'+await cardKey(body);
   const bucket=!preview&&env.ARTIST_CACHE;
-  const hit=bucket&&await bucket.get(key);
+  const hit=bucket&&await bucket.get(key).catch(()=>null);
   const headers={'Content-Type':zip?'application/zip':qr?'image/svg+xml':'application/pdf',
     'Content-Disposition':'attachment; filename="'+site.draft_subdomain+'-'+route.slice(1)+'"','Cache-Control':'private, no-store'};
   if(hit)return new Response(hit.body,{headers});
-  const response=await env.ARTIST_EXPORT.fetch('https://artist.internal/export',{method:'POST',body}).catch(()=>new Response(null,{status:503}));
-  if(!response.ok)return new Response('Export unavailable. Please retry.',{status:503});
-  const bytes=await response.arrayBuffer();
-  if(bucket)await bucket.put(key,bytes).catch(()=>{});
+  const latest='artist/'+site.id+'/last'+route+'-'+(m.a.visibility==='Protected'?'private':'public')+'-'+(m.lang||'en');
+  let bytes;
+  try{
+    const result=await env.ARTIST_EXPORT.fetch('https://artist.internal/export',{method:'POST',body});
+    if(!result.ok)throw Error('Export failed');
+    bytes=await result.arrayBuffer();
+    if(!qr&&!zip&&new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw Error('Invalid PDF');
+  }catch{
+    const old=bucket&&!qr&&!zip&&await bucket.get(latest).catch(()=>null);
+    if(old)return new Response(old.body,{headers:{...headers,'X-Artist-Export':'previous','Content-Disposition':headers['Content-Disposition'].replace('.pdf','-previous.pdf')}});
+    return new Response('Export unavailable. Please retry.',{status:503});
+  }
+  if(bucket){
+    await bucket.put(key,bytes).catch(()=>{});
+    if(!zip&&!qr)await bucket.put(latest,bytes).catch(()=>{});
+  }
   return new Response(bytes,{headers});
+}
+
+async function artistStreams(content,cache){
+  const id=String(content.theme.artist.audius||'').trim();
+  if(!/^[a-zA-Z0-9_-]{3,40}$/.test(id))return '';
+  const key='artist/plays/'+id;
+  try{
+    const obj=cache&&await cache.get(key);
+    if(obj&&Date.now()-obj.uploaded.getTime()<86400000)return await obj.text();
+    const res=await fetch('https://api.audius.co/v1/tracks/'+id+'?app_name=WebsitesZimbabwe',{signal:AbortSignal.timeout(3000)});
+    const track=(await res.json()).data;
+    if(!Number.isSafeInteger(track?.play_count))return '';
+    const text=esc(track.title)+' · '+track.play_count.toLocaleString('en')+' Audius plays · '+new Date().toISOString().slice(0,10);
+    if(cache)await cache.put(key,text);
+    return text;
+  }catch{return ''}
 }
