@@ -165,6 +165,44 @@ environment.ORDERS_WORKER = { fetch: input => orders.fetch(input, environment) }
 const pay = (path, body, authHeaders) => payments.fetch(request(path, body, authHeaders), environment);
 
 {
+  sqlite.exec(await readFile(new URL('../api/artist-studio.sql',import.meta.url),'utf8'));
+  sqlite.exec("SAVEPOINT artist_access; UPDATE sites SET template_id='creative-performer',draft_subdomain='artist',is_prospect_demo=0 WHERE id='site'");
+  const manager={authorization:'Bearer '+otherToken};
+  const call=(path,body,h=headers,method)=>auth.fetch(request('/api/sites/site'+path,body,h,method),environment);
+  assert.equal((await call('',undefined,manager)).status,403);
+  assert.equal((await call('/artist-manager',{email:'other@example.test'})).status,200);
+  assert.equal((await call('',undefined,manager)).status,200);
+  assert.equal((await call('/artist-manager',{revoke:true},manager)).status,403);
+  assert.equal((await call('/artist-report',undefined,manager)).status,403);
+  assert.equal((await call('',{template_id:'boutique-fashion',content:{}},manager,'PUT')).status,403);
+  assert.equal((await call('/artist-manager',{revoke:true})).status,200);
+  assert.equal((await call('',undefined,manager)).status,403);
+  sqlite.prepare("UPDATE sites SET content=? WHERE id='site'").run(JSON.stringify({theme:{artist:{enabled:true}},content:{business_name:'Test'}}));
+  const origin='https://artist.websites.co.zw';
+  const body=JSON.stringify({Organiser:'Producer','Event type':'Festival',Email:'events@example.test',Date:'2030-08-09'});
+  let alerts=0;
+  environment.ARTIST_ALERTS={booking:async site=>{if(site==='site')alerts++}};
+  for(let i=0;i<6;i++){
+    const res=await render.fetch(new Request(origin+'/artist-enquiry',{method:'POST',body,headers:{origin,'content-length':String(body.length),'content-type':'application/json'}}),environment);
+    assert.equal(res.status,i===5?429:201);
+  }
+  assert.equal((await (await call('/artist-report')).json()).bookings.length,5);
+  assert.equal(alerts,5);delete environment.ARTIST_ALERTS;
+  const saved=new Map();
+  const kitEnv={DB:db,ARTIST_CACHE:{get:async k=>saved.has(k)?{body:saved.get(k)}:null,put:async(k,v)=>saved.set(k,v)},
+    ARTIST_EXPORT:{fetch:async()=>new Response('%PDF-stub')}};
+  const kit=()=>render.fetch(new Request(origin+'/epk.pdf'),kitEnv);
+  assert.equal(await (await kit()).text(),'%PDF-stub');
+  sqlite.exec("UPDATE sites SET content=json_set(content,'$.content.about','New version') WHERE id='site'");
+  kitEnv.ARTIST_EXPORT.fetch=async()=>new Response('error',{status:503});
+  assert.equal((await kit()).headers.get('X-Artist-Export'),'previous');
+  sqlite.exec("UPDATE sites SET content=json_set(content,'$.theme.artist.visibility','Protected') WHERE id='site'");
+  assert.equal((await kit()).status,401);
+  sqlite.exec('ROLLBACK TO artist_access; RELEASE artist_access');
+  console.log('Manager grants, role limits, revocation, booking inbox and rate limit passed');
+}
+
+{
   const html = await readFile(new URL('../checkout/index.html',import.meta.url),'utf8');
   const choose = new Script('('+html.match(/function checkoutPlan[^]*?\n}/)[0]+')').runInNewContext();
   const cron = await readFile(new URL('../api/websites-cozw-renewal-cron.js',import.meta.url),'utf8');
@@ -1455,6 +1493,43 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    for(const domain of ['open.spotify.com/embed/track','www.youtube-nocookie.com/embed','audiomack.com/embed/song/example/one','w.soundcloud.com/player','embed.music.apple.com'])assert.ok(artist.includes(domain),domain);
    assert.ok(artist.indexOf('<h3>Film</h3>')<artist.indexOf('<h3>Single</h3>'));
    if(process.env.SAVE_STORE_FIXTURE)await (await import('node:fs/promises')).writeFile(process.env.SAVE_STORE_FIXTURE+'.artist',artist);
+
+   draft.theme.artist={enabled:true,genre:'Neo Soul',short:'Studio <script>alert(1)</script>',highlights:'International festival',
+     videos:[{title:'Live',url:'https://www.youtube.com/watch?v=Abc123deF45'}]};
+   draft.content.events=[{date:'2099-01-01',title:'Future',tickets:'https://tickets.example.com'},
+     {date:'2000-01-01',title:'Previous',tickets:'https://expired.example.com'}];
+   const studio=async(path,extra={})=>{
+     const url=new URL(demo.demo_url);url.pathname=path;
+     sqlite.prepare("UPDATE sites SET content=? WHERE id=?").run(JSON.stringify(draft),demo.id);
+     return render.fetch(new Request(url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))},...extra});
+   };
+   for(const style of ['Stage','Velvet','Pulse']){
+     draft.theme.artist.style=style;
+     const home=await (await studio('/')).text();
+     assert.ok(home.includes('class="artist '+style+'"')&&home.includes('WCZ_PROMPT_REF')&&!home.includes('<script>alert(1)'));
+     if(process.env.SAVE_ARTIST)await (await import('node:fs/promises')).writeFile(process.env.SAVE_ARTIST+style+'.html',home);
+   }
+   for(const [path,match] of Object.entries({music:'Discography',tour:'Buy tickets',epk:'Full PDF',press:'Press',about:'Biography',shop:'WCZ_PROMPT_REF',book:'artist-request',videos:'Play video'})){
+     const page=await (await studio('/'+path)).text();
+     assert.ok(page.includes(match)&&page.includes('preview_token=')&&!page.includes('https://expired.example.com')&&!page.includes('Rejected'),path);
+     if(process.env.SAVE_ARTIST)await (await import('node:fs/promises')).writeFile(process.env.SAVE_ARTIST+path+'.html',page);
+   }
+   for(const route of ['/epk.pdf','/quick.pdf']){
+     const response=await studio(route,{ARTIST_EXPORT:{fetch:async(_,init)=>{
+       const data=JSON.parse(init.body);assert.equal(data.quick,route==='/quick.pdf');
+       assert.ok(!data.html.includes('preview_token')&&data.html.includes('International festival'));
+       if(process.env.SAVE_ARTIST)await (await import('node:fs/promises')).writeFile(process.env.SAVE_ARTIST+route.slice(1)+'.json',init.body);
+       return new Response('%PDF-stub');
+     }}});
+     assert.equal(response.headers.get('Content-Type'),'application/pdf');
+   }
+   draft.theme.artist.visibility='Protected';
+   for(const p of ['/epk','/epk.pdf','/quick.pdf','/press','/press.zip'])assert.equal((await studio(p)).status,401);
+   draft.theme.artist.visibility='Off';
+   assert.equal((await studio('/epk')).status,404);
+   delete draft.theme.artist;
+   console.log('Artist Studio styles, routes, export payloads and protected kit checks passed');
+
    draft.theme.musicEnabled=false;
    const quiet=await performer();
    assert.ok(!quiet.includes('id="store-sound"')&&!quiet.includes('href="#listen"'));

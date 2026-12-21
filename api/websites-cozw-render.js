@@ -647,6 +647,38 @@ async function handlePublic(request, env, slug, customDomain) {
   const seoUrl = new URL(request.url);
   const baseUrl = `${seoUrl.protocol}//${seoUrl.host}`;
 
+
+  const artist=site.template_id==='creative-performer'&&content.theme?.artist?.enabled===true
+    ?artistModel(content,seoUrl,isPreview||site.draft_subdomain==='demo-performer'):null;
+  const artistRoute=seoUrl.pathname.replace(/\/$/,'')||'/';
+  const kitRoute=['/epk','/press','/epk.pdf','/quick.pdf','/epk.svg','/press.zip'].includes(artistRoute);
+  if(artist){
+    if(artistRoute==='/artist-enquiry')return isPreview||site.draft_subdomain==='demo-performer'?render404():artistEnquiry(request,env.DB,site.id,env.ARTIST_ALERTS);
+    if(artistRoute==='/artist-listen'){
+      if(isPreview||request.method!=='POST'||request.headers.get('origin')!==baseUrl)return render404();
+      const i=Number(seoUrl.searchParams.get('track')),t=artist.tracks[i];
+      if(!Number.isInteger(i)||!t)return render404();
+      const metric='Player opened · '+String(t.title||t.url).slice(0,120);
+      await env.DB.prepare('INSERT INTO artist_counts(site,metric) VALUES(?,?) ON CONFLICT(site,metric) DO UPDATE SET hits=hits+1').bind(site.id,metric).run();
+      return new Response(null,{status:204});
+    }
+    if(kitRoute){
+      if(!['GET','HEAD'].includes(request.method)||artist.a.visibility==='Off')return render404();
+      if(artist.a.visibility==='Protected'&&(!isPreview||isDemo)&&!await artistAccess(request,artist.a))
+        return new Response('Enter the artist press kit password.',{status:401,headers:{'WWW-Authenticate':'Basic realm="Press kit"','Cache-Control':'no-store'}});
+      if(['/epk','/quick.pdf','/epk.pdf'].includes(artistRoute)){
+        const stats=await artistStreams(content,env.ARTIST_CACHE);
+        if(stats)artist.epk+=artist.group('Streaming statistics',stats);
+      }
+      const file=artistRoute.includes('.')?await artistFile(env,artist,site,artistRoute,baseUrl,isPreview):null;
+      if(!isPreview&&request.method==='GET'&&(!file||file.ok)){
+        await env.DB.prepare('INSERT INTO artist_counts(site,metric) VALUES(?,?) ON CONFLICT(site,metric) DO UPDATE SET hits=hits+1')
+          .bind(site.id,artistRoute).run().catch(()=>{});
+      }
+      if(file)return file;
+    }
+  }
+
   // IndexNow key verification file. IndexNow requires the key to be
   // reachable at https://{host}/{key}.txt for whichever host is being
   // pinged. Since every tenant hostname (subdomain AND custom domain)
@@ -671,6 +703,9 @@ async function handlePublic(request, env, slug, customDomain) {
       { loc: `${baseUrl}/`, priority: '1.0' },
       { loc: `${baseUrl}/privacy`, priority: '0.3' },
     ];
+    if(artist)for(const path of Object.keys(artist.pages)){
+      if(path!=='/'&&(!['/epk','/press'].includes(path)||artist.a.visibility!=='Protected'))urls.push({loc:baseUrl+path,priority:'0.7'});
+    }
     const blogOn = content.articles_enabled !== false;
     const published = blogOn && Array.isArray(content.articles)
       ? content.articles.filter(a => a && a.status === 'published')
@@ -723,7 +758,11 @@ async function handlePublic(request, env, slug, customDomain) {
     const claimRef=demoRow?await outreachRevision(demoRow,demoRow.token):null;
     const extraTokens = await buildTemplateExtras(content,site,config,simulation?
       {...env,DB:env.DB,COMMERCE_SDK:env.COMMERCE_SDK,demoShop:{claimRef,promptRef:demoRow?.live_test?claimRef:null,simulation:true}}:env);
-    const resolved = renderEngine(templateHtml, { ...site, content }, config, extraTokens);
+    let resolved = renderEngine(templateHtml, { ...site, content }, config, extraTokens);
+    if(artist&&!imageRequest){
+      if(!Object.hasOwn(artist.pages,artistRoute))return render404();
+      resolved=artistPage(resolved,content,artist,artistRoute,isPreview,extraTokens);
+    }
 
     const _docHead = resolved.replace(/^\s*(?:<!--[\s\S]*?-->\s*)*/, '').toLowerCase();
     const isSelfContained = _docHead.startsWith('<!doctype') ||
@@ -808,7 +847,7 @@ async function handlePublic(request, env, slug, customDomain) {
   // making on unpublished content, and duplicate JSON-LD across
   // preview+live would be noise).
   if (!isPreview) {
-    const canonicalTag = `<link rel="canonical" href="${esc(baseUrl + '/')}">`;
+    const canonicalTag = `<link rel="canonical" href="${esc(baseUrl + (artist?artistRoute:'/'))}">`;
     const jsonLd = buildLocalBusinessJsonLd(content, baseUrl, templateId);
 
     // Some templates already bake in their own favicon/OG tags (e.g.
@@ -904,7 +943,8 @@ async function handlePublic(request, env, slug, customDomain) {
     headers: {
       'Content-Type': 'text/html;charset=UTF-8',
       ...(isDemo?{'Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, noarchive'}:{}),
-      'Cache-Control': isPreview ? 'no-store' :
+      ...(artist?{'Referrer-Policy':'no-referrer'}:{}),
+      'Cache-Control': isPreview||artist ? 'no-store' :
         site.status === 'grace' ? 'no-store' :
         'public, max-age=300, stale-while-revalidate=3600',
     }
@@ -1017,7 +1057,9 @@ async function handleLivePreview(request, env) {
 
     const { html: templateHtml, config } = await getTemplate(templateId, env);
     const extraTokens = await buildTemplateExtras(renamed, fakeSite, config, previewEnv);
-    const resolved     = renderEngine(templateHtml, { ...fakeSite, content: renamed }, config, extraTokens);
+    let resolved = renderEngine(templateHtml, { ...fakeSite, content: renamed }, config, extraTokens);
+    if(templateId==='creative-performer'&&renamed.theme?.artist?.enabled)
+      resolved=artistPage(resolved,renamed,artistModel(renamed,new URL(request.url),true),'/',true,extraTokens);
 
     const _docHead = resolved.replace(/^\s*(?:<!--[\s\S]*?-->\s*)*/, '').toLowerCase();
     const isSelfContained = _docHead.startsWith('<!doctype') || _docHead.startsWith('<html');
@@ -1851,7 +1893,7 @@ function retailSections(html,c,tpl,simulation,preview){
   if(c.hours&&!html.includes('class="hours-row'))add('Opening hours',typeof c.hours==='string'?esc(c.hours):buildHoursGridHtml(c.hours));
   if(c.newsletter_enabled&&safe(c.newsletter_url))add('Newsletter',`<a target="_blank" rel="noopener noreferrer" href="${safe(c.newsletter_url)}">Join the mailing list ↗</a>`);
   const style='<style>.wz-extra{max-width:1120px;width:90%;padding:36px 0;margin:auto;border-top:1px solid #8885;order:80}.wz-extra h2{font-size:clamp(24px,4vw,44px);margin:0 0 18px}.wz-extra a,.wz-extra summary{display:block;text-decoration:underline;cursor:pointer;padding:9px 0;color:inherit}.wz-extra video,.wz-extra iframe{width:100%;max-height:70vh;aspect-ratio:16/9;border:0}.wz-extra .hours-row{display:flex;gap:20px;justify-content:space-between;max-width:420px}</style>';
-  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · Try the shopping bag and simulated checkout. No orders are placed.</p>'+x);
+  if(simulation&&html.includes('wcz-products'))html=html.replace(/<div id="wcz-products"/,x=>'<p style="padding:14px;background:#fff3cb;color:#392a04">Demo store · No goods are ordered. The optional US$1 EcoCash test is real. Decline the phone prompt.</p>'+x);
   if(!blocks.length)return html;
   return html.replace(/<section id="contact"|<footer\b|<\/body>/i,m=>style+blocks.join('')+m);
 }
@@ -9348,4 +9390,259 @@ function buildHospHoursHtml(hours) {
     const time = slot.closed ? 'Closed' : `${slot.open || '?'} - ${slot.close || '?'}`;
     return `<div class="hours-row${isToday ? ' today' : ''}"><span class="hours-day">${labels[d]}${isToday ? '<span class="today-pill">Today</span>' : ''}</span><span class="hours-time">${esc(time)}</span></div>`;
   }).filter(Boolean).join('');
+}
+
+// Performer Studio uses the existing premium template ID, content and commerce modules.
+function artistURL(value) {
+  try {
+    const u = new URL(value);
+    return u.protocol==='https:' && !u.username && !u.password ? u.href : '';
+  } catch { return ''; }
+}
+function artistModel(c, url, preview) {
+  const a=c.theme.artist, e=esc;
+  const data=x=>Array.isArray(x)?x.filter(Boolean):[];
+  const tracks=c.theme.musicEnabled===false?[]:data(c.tracks).map(t=>typeof t==='string'?{url:t}:t)
+    .filter(t=>t.authorized!==false&&musicLink(t.url)&&artistURL(t.url)).sort((x,y)=>Number(!!y.featured)-Number(!!x.featured));
+  const shows=data(c.events).filter(x=>x.title||x.name).sort((x,y)=>String(x.date).localeCompare(String(y.date)));
+  const today=new Date(Date.now()+7200000).toISOString().slice(0,10);
+  const next=shows.filter(x=>!x.date||x.date>=today);
+  const past=shows.filter(x=>x.date&&x.date<today&&x.status!=='Cancelled').reverse();
+  const assets=data(a.assets).filter(x=>artistURL(x.url));
+  const videos=data(a.videos).filter(x=>artistURL(x.url));
+  const press=c.press_enabled===false?[]:data(c.press_mentions);
+  const lang=['sn','nd'].includes(url.searchParams.get('lang'))?url.searchParams.get('lang'):'';
+  const query=new URLSearchParams();
+  if(preview) for(const k of ['preview_token','editor_draft','appearance'])if(url.searchParams.has(k))query.set(k,url.searchParams.get(k));
+  if(lang)query.set('lang',lang);
+  const path=p=>e(p+(query.size?'?'+query:''));
+  const name=e(c.business_name), intro=e(a[lang]||a.short||c.about||c.tagline);
+  const meta=[a.genre,c.location,a.management].filter(Boolean).map(e).join(' · ');
+  const link=(u,label)=>artistURL(u)?`<a href="${e(artistURL(u))}" target="_blank" rel="noopener noreferrer">${e(label)} ↗</a>`:e(label);
+  const photo=(src,alt)=>artistURL(src)?`<img loading="lazy" src="${e(artistURL(src))}" alt="${e(alt)}">`:'';
+  const card=(title,body,img='')=>`<article>${img}<h3>${e(title)}</h3>${body}</article>`;
+  const group=(title,body,grid=false)=>body?`<section class="record"><h2>${e(title)}</h2><div class="${grid?'sleeves':'notes'}">${body}</div></section>`:'';
+  const lines=s=>e(s).replace(/\n/g,'<br>');
+  const smart=t=>t.id?`<button data-smart="${e(t.id)}">Copy release link</button>`:'';
+  const release=t=>card(t.title||'Release',`<p>${[t.date,t.subtitle,t.producer].filter(Boolean).map(e).join(' · ')}</p>${link(t.url,'Listen')} ${smart(t)} ${['Spotify','Apple Music','Audiomack','Boomplay','SoundCloud','YouTube','Buy','Pre-save'].map(k=>t[k]?link(t[k],k):'').join(' ')}${t.lyrics?`<details><summary>Lyrics</summary>${lines(t.lyrics)}</details>`:''}`,photo(t.cover,t.title));
+  const show=(x,old)=>card(x.title||x.name,`<p>${[x.date,x.venue,x.city,x.description,!old&&x.price,!old&&x.status].filter(Boolean).map(e).join(' · ')}</p>${old||x.status==='Cancelled'?'':(x.tickets&&x.status!=='Sold out'?link(x.tickets,'Buy tickets'):'')+' '+(x.map?link(x.map,'Directions'):'')}`,photo(x.poster,x.title));
+  const history=group('Performance history',past.map(x=>show(x,true)).join(''),true);
+  const coverage=group('In the press',press.map(x=>card(x.outlet,link(x.url,x.title||x.date||x.outlet))).join(''));
+  const films=group('Watch',videos.map(x=>{
+    const media=musicLink(x.url);
+    const player=media?.provider==='YouTube'?`<iframe loading="lazy" style="width:100%;aspect-ratio:16/9;border:0" src="${e(media.src)}" title="${e(x.title||'Video')}" allowfullscreen></iframe>`:photo(x.cover,x.title);
+    return card(x.title,link(x.url,'Play video'),player);
+  }).join(''),true);
+  const files=group('Press assets',assets.map(x=>card(x.title,`<p>${e(x.credit)}</p>${link(x.url,'Open original')}`,x.kind==='Photo'?photo(x.url,x.title):'')).join(''),true);
+  const highlights=group('Career highlights',lines(a.highlights))+group('Audience',lines(a.stats)+(a.stats&&a.asof?'<p>As of '+e(a.asof)+'</p>':''));
+  const bio=[a[lang]||a.short||c.about,a.medium,a.full].filter(Boolean).map((s,i)=>`<article><p>${lines(s)}</p><button type="button" data-copy>Copy biography ${i+1}</button></article>`).join('');
+  const email=/^[\w.+-]+@[\w.-]+\.[a-z]+$/i.test(a.email||c.email)?a.email||c.email:'';
+  const phone=String(a.whatsapp||c.phone||'').replace(/\D/g,'').replace(/^0/,'263');
+  const wa=/^\d{8,15}$/.test(phone)?'https://wa.me/'+phone:'';
+  const contacts=group('Bookings & management',[e(a.management),email?`<a href="mailto:${e(email)}">${e(email)}</a>`:'',wa?link(wa,'WhatsApp'):'',...Object.entries(c.socials||{}).map(([k,v])=>artistURL(v)?link(v,k):'')].filter(Boolean).join(' · '));
+  const booking=`<form id="artist-request" data-wa="${wa}" data-mail="${e(email)}">
+  ${['Organiser','Company','Email','WhatsApp','Event type','Date','City and country','Venue','Attendance','Duration','Budget','Travel and accommodation'].map(k=>`<label>${k}<input name="${k}" maxlength="240" type="${k==='Email'?'email':k==='Date'?'date':'text'}" ${['Organiser','Email','Date','Event type'].includes(k)?'required':''}></label>`).join('')}
+  <p>Only share details needed for this enquiry. By sending, you agree to be contacted about this event.</p>
+  <button ${preview?'disabled':''}>${preview?'Preview only':'Send enquiry'}</button><output role="status"></output></form>`;
+  const languages=[['','English'],['sn','Shona'],['nd','Ndebele']].map(([k,v])=>{
+    const q=new URLSearchParams(query);q.set('lang',k);return `<a href="?${e(q.toString())}">${v}</a>`;
+  }).join(' ');
+  const selected=tracks.find(t=>t.id&&t.id===url.searchParams.get('release'));
+  const profile=group('Biography',bio)+highlights;
+  const epk=profile+group('Selected music',tracks.slice(0,3).map(release).join(''),true)+films+history+coverage+files+contacts;
+  const quick=`<p>${intro}</p>`+group('Highlights',lines(String(a.highlights||'').slice(0,260)))+(tracks.length?link(tracks[0].url,tracks[0].title||'Listen'):'')+contacts;
+  const pages={'/':'Home','/about':'Bio',...(tracks.length?{'/music':'Music'}:{}),...(shows.length?{'/tour':'Tour'}:{}),...(films||c.gallery?.length?{'/videos':'Media'}:{}),'/shop':'Shop','/book':'Bookings',...(a.visibility==='Off'?{}:{'/epk':'EPK','/press':'Press'})};
+  const words={
+    sn:['Kumba','Nhoroondo','Mimhanzi','Mashoo','Mavhidhiyo','Chitoro','Bhuka','EPK','Vatori venhau','Menyu','Teerera','Ona mashoo','Bhuka muimbi','Ona EPK','Gwaro remuimbi','PDF yakazara','PDF yepeji rimwe','Zvekushambadza','Govera EPK'],
+    nd:['Ekhaya','Imbali','Umculo','Imibukiso','Amavidiyo','Isitolo','Bhukha','EPK','Abezindaba','Imenyu','Lalela','Bona imibukiso','Bhukha umculi','Bona i-EPK','Ulwazi lomculi','I-PDF epheleleyo','I-PDF yekhasi elilodwa','Ezabezindaba','Yabelana nge-EPK']
+  };
+  const labels=['Home','Bio','Music','Tour','Media','Shop','Bookings','EPK','Press','Menu','Listen now','See shows','Book artist','View EPK','Electronic press kit','Full PDF','One-page PDF','Press assets','Share EPK'];
+  const local=label=>words[lang]?.[labels.indexOf(label)]||label;
+  return {lang,local,a:{...a,portrait:c.hero_image_url},selected,tracks,next,past,assets,meta,profile,epk,quick,name,intro,contacts,pages,path,photo,group,release,show,films,files,coverage,history,booking,languages,highlights};
+}
+
+function artistPage(html,c,m,route,preview,extras){
+  const {a,path,name,intro,meta,pages,photo,group}=m;
+  const skin=['Velvet','Pulse'].includes(a.style)?a.style:'Stage';
+  const action=(p,label)=>`<a class="artist-action" href="${path(p)}">${esc(m.local(label))}</a>`;
+  const local=m.local;
+  const nav=Object.entries(pages).filter(([p])=>p!=='/press').map(([p,v])=>`<a href="${path(p)}" ${p===route?'aria-current="page"':''}>${local(v)}</a>`).join('');
+  const target=Object.keys(pages).find(p=>pages[p]===a.focus&&!(p==='/tour'&&!m.next.length))|| (m.tracks.length?'/music':'/book');
+  const gallery=group('Gallery',(c.gallery||[]).map(x=>photo(x.url||x.thumbnail,x.caption||c.business_name)).join(''),true);
+  const tour=group('Upcoming shows',m.next.map(x=>m.show(x,false)).join(''),true);
+  const listen=extras.tracks_section_html&&c.theme.musicEnabled!==false?`<section id="listen">${extras.tracks_section_html}</section>`:'';
+  const store=`<section id="shop">${extras.music_products_html||''}</section>`;
+  const press=m.coverage+m.files+(m.assets.some(x=>x.url.startsWith('https://assets.websites.co.zw/sites/'))?action('/press.zip','Download photos ZIP'):'');
+  const downloads=`<div class="artist-tools">${action('/epk.pdf','Full PDF')}${action('/quick.pdf','One-page PDF')}${action('/press','Press assets')}${preview||a.visibility==='Protected'?'':'<button data-share>'+local('Share EPK')+'</button>'+action('/epk.svg','QR code')}</div>`;
+  const home=(m.tracks.length?group('Featured release',m.release(m.tracks[0])):'')+listen+tour+
+    (extras.show_reviews_section?String(extras.reviews_section_html||'').replaceAll('Client Reviews','Fan Reviews'):'')+
+    (extras.show_newsletter_section?extras.newsletter_signup_html:'')+store;
+  const body={
+    '/':home,'/music':m.selected?group('Selected release',m.release(m.selected))+action('/music','All music'):listen+group('Discography',m.tracks.map(m.release).join(''),true),
+    '/videos':m.films+gallery,'/about':m.profile+m.coverage,'/tour':tour+m.history,
+    '/book':m.contacts+m.booking,'/shop':store,'/press':press,'/epk':downloads+listen+m.epk
+  }[route];
+  const title=route==='/'?name:local(route==='/epk'?'Electronic press kit':pages[route]);
+  const art=photo(a.artwork||c.hero_image_url,c.business_name);
+  const video=route==='/'&&artistURL(a.movie)?`<video muted loop playsinline preload="none" poster="${esc(artistURL(c.hero_image_url))}" controls src="${esc(artistURL(a.movie))}"></video>`:'';
+  const markup=`<div class="artist ${skin}"><header id="siteBar"><a href="${path('/')}">${name}</a>
+  <button aria-expanded="false" aria-controls="artist-links" id="artist-menu">${local("Menu")}</button><nav id="artist-links">${nav}</nav></header>
+  <main><div class="artist-lead ${route==='/'||route==='/epk'?'large':''}">${video||art}<div>
+  <small>${route==='/'?meta:name}</small><h1>${title}</h1>
+  ${route==='/'?`<p>${intro}</p>${artistURL(a.promo)&&a.promoLabel?`<a class="artist-action" href="${esc(artistURL(a.promo))}">${esc(a.promoLabel)}</a>`:action(target,({'/music':'Listen now','/tour':'See shows','/book':'Book artist','/epk':'View EPK'})[target]||pages[target])} ${target==='/book'?'':action('/book','Book artist')}`:route==='/epk'?`<p>${meta}</p>`:''}
+  ${'<aside>'+m.languages+'</aside>'}</div></div>${body}
+  ${['/epk','/book'].includes(route)?'':m.contacts}</main></div>${artistScript}`;
+  return html.replace('<html lang="en"',()=>'<html lang="'+(m.lang||'en')+'"').replace(/<header class="bar"[\s\S]*?(?=<footer id="contact">)/,()=>markup)
+    .replace(/<title>.*?<\/title>/,()=>`<title>${route==='/'?name:name+' · '+title}</title>`)
+    .replace('</head>',()=>artistCSS+'</head>');
+}
+const artistCSS=`<style>
+.artist{--ink:#f8f4ee;--base:#101011;--spot:var(--amber,#f4bc54);--face:'Bebas Neue',Impact,sans-serif;background:var(--base);color:var(--ink);font:17px/1.6 system-ui;overflow-wrap:anywhere}
+.artist.Velvet{--base:#f7efe4;--ink:#351725;--spot:#902643;--face:Georgia,serif}
+.artist.Pulse{--base:#151128;--ink:#faf7ff;--spot:#ceff48;--face:Arial,sans-serif}
+.artist header,.artist-tools,.artist nav{display:flex;align-items:center;gap:1.3rem;flex-wrap:wrap}
+.artist header{justify-content:space-between;padding:20px 5%;border-bottom:1px solid #8886;font:bold 14px system-ui}
+.artist a{color:var(--spot);text-decoration:underline;text-underline-offset:5px}
+.artist header a{color:inherit;text-decoration:none}
+.artist a[aria-current]{color:var(--spot);border-bottom:2px solid}
+.artist main{width:min(90%,1240px);margin:auto;padding:3rem 0}
+.artist-lead{display:grid;grid-template-columns:1fr 2fr;align-items:center;gap:5%;padding-bottom:2rem}
+.artist-lead>div:only-child{grid-column:1/-1}
+.artist img,.artist video{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+.artist-lead img{height:clamp(130px,18vw,240px)}
+.artist-lead.large{grid-template-columns:1fr 1fr}
+.artist-lead.large img{height:clamp(360px,48vw,680px);object-position:50% 25%}
+.Stage .large img,.Stage .large video{order:2}
+.Velvet .large img{border-radius:50% 50% 0 0}
+.Pulse .large{grid-template-columns:1fr;gap:0}
+.Pulse .large img{height:44vh}
+.Pulse h1{font-weight:1000;text-transform:uppercase;letter-spacing:-.065em}
+.artist h1,.artist .record h2,.artist .record h3{font:normal clamp(40px,6vw,94px)/1 var(--face);color:inherit;margin:14px 0}
+.artist .record h2{font-size:clamp(32px,4vw,56px)}
+.artist .record h3{font-size:28px}
+.artist small{font:bold 13px monospace;letter-spacing:.13em;text-transform:uppercase;color:var(--spot)}
+.artist p{max-width:64ch;margin:1em 0}
+.artist .record,.artist #listen,.artist #shop,.artist-tools{border-top:1px solid #8886;padding:36px 0}
+.artist .record article{margin:16px 0}
+.sleeves,#artist-request{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:24px}
+.sleeves article{max-width:440px}
+.artist .artist-action,.artist button:not(#shop *,#listen *){font:bold 14px system-ui;display:inline-block;padding:14px 20px;border:0;border-radius:4px;background:var(--spot);color:var(--base);text-decoration:none;cursor:pointer;margin:4px 0}
+#artist-request input{display:block;width:100%;padding:12px;border:1px solid #888;background:transparent;color:inherit;font:inherit}
+#artist-request p,#artist-request output{grid-column:1/-1}
+.artist #artist-menu{display:none!important}
+@media(max-width:860px){.artist #artist-menu{display:block!important}.artist nav{display:none;width:100%}.artist nav.open{display:flex}.artist-lead,.artist-lead.large{grid-template-columns:1fr;gap:20px}.Stage .large img,.Stage .large video{order:0}.artist main{padding-top:18px}.artist-lead.large img{height:46vh}}
+</style>`;
+const artistScript=`<script>
+(()=>{
+ if(!location.search.includes('preview_token'))document.querySelectorAll('button[data-release]').forEach(btn=>btn.addEventListener('click',()=>{
+   navigator.sendBeacon('/artist-listen?track='+encodeURIComponent(btn.dataset.release),'');
+ }));
+ const menu=document.querySelector('#artist-menu');
+ menu.onclick=()=>menu.setAttribute('aria-expanded',document.querySelector('#artist-links').classList.toggle('open'));
+ document.querySelectorAll('[data-smart]').forEach(b=>b.onclick=async()=>{
+   const value=location.origin+'/music?release='+encodeURIComponent(b.dataset.smart);
+   try{await navigator.clipboard.writeText(value);b.textContent='Copied'}catch{prompt('Copy link',value)}
+ });
+ document.querySelectorAll('[data-copy],[data-share]').forEach(b=>b.onclick=async()=>{
+   const value=b.hasAttribute('data-copy')?b.previousElementSibling.innerText:location.href;
+   if(b.hasAttribute('data-share')&&navigator.share)return navigator.share({url:value}).catch(()=>{});
+   try{await navigator.clipboard.writeText(value);b.textContent='Copied'}catch{prompt('Copy this text',value)}
+ });
+ const f=document.querySelector('#artist-request');
+ if(f)f.onsubmit=async ev=>{
+   ev.preventDefault();const output=f.querySelector('output'),btn=f.querySelector('button');btn.disabled=true;
+   const data=Object.fromEntries(new FormData(f));
+   try{
+    const r=await fetch('/artist-enquiry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(!r.ok)throw Error();output.textContent='Enquiry received. Your date is pending confirmation.';f.reset();
+   }catch{
+    output.textContent='Could not save your enquiry. ';
+    if(f.dataset.wa||f.dataset.mail){
+      const a=document.createElement('a');a.textContent='Send directly instead';
+      a.href=(f.dataset.wa?f.dataset.wa+'?text=':'mailto:'+f.dataset.mail+'?subject=Booking&body=')+encodeURIComponent(Object.entries(data).map(x=>x.join(': ')).join('\\n'));output.append(a)
+    }
+   }finally{btn.disabled=false}
+ };
+})();
+</script>`;
+
+
+async function artistEnquiry(req,db,id,alerts){
+  if(req.method!=='POST'||req.headers.get('origin')!==new URL(req.url).origin||
+    !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length')||Infinity)>10000)return new Response(null,{status:400});
+  const data=await req.json().catch(()=>null);
+  if(!data||!['Organiser','Email','Date','Event type'].every(k=>typeof data[k]==='string'&&data[k].trim())||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.Email)||Object.values(data).some(v=>typeof v!=='string'||v.length>240))return new Response(null,{status:422});
+  const sender=await cardKey('enquiry:'+id+req.headers.get('cf-connecting-ip')+new Date().toISOString().slice(0,10));
+  const r=await db.prepare(`INSERT INTO artist_enquiries(site,sender,details)
+    SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM artist_enquiries WHERE site=?1 AND sender=?2 AND created>unixepoch()-3600)<5`)
+    .bind(id,sender,JSON.stringify(data)).run();
+  if(r.meta.changes&&alerts){
+    try{await alerts.booking(id,r.meta.last_row_id)}catch{console.warn('Artist alert deferred')}
+  }
+  return new Response(null,{status:r.meta.changes?201:429});
+}
+async function artistAccess(req,a){
+  try{
+    const header=req.headers.get('authorization')||'';
+    if(!header.startsWith('Basic ')||!a.salt||!a.digest)return false;
+    const password=atob(header.slice(6)).split(':').slice(1).join(':');
+    const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(a.salt),iterations:100000,hash:'SHA-256'},key,256);
+    return btoa(String.fromCharCode(...new Uint8Array(bits)))===a.digest;
+  }catch{return false}
+}
+async function artistFile(env,m,site,route,base,preview){
+
+  const quick=route==='/quick.pdf', zip=route==='/press.zip', qr=route==='/epk.svg';
+  const files=m.assets.filter(x=>x.kind==='Photo'&&artistURL(x.url).startsWith('https://assets.websites.co.zw/sites/'+site.id+'/')).map(x=>x.url);
+  const accent=({Velvet:'#702842',Pulse:'#4328ab',Stage:'#975100'})[m.a.style]||'#975100';
+  const html=`<!doctype html><meta charset="utf-8"><style>
+  @page{size:A4;margin:16mm}body{font:11pt/1.5 Arial;color:#191624;overflow-wrap:anywhere}
+  h1{font:700 36pt/1 Georgia;margin:0}h2{margin-top:26px;border-top:2px solid ${accent};padding-top:10px;break-after:avoid}
+  h3,p{margin:6px 0}article{break-inside:avoid;margin:14px 0}a{color:${accent}}img{width:110px;max-height:135px;object-fit:cover}
+  header{display:flex;gap:18px;align-items:center}header img{width:145px;max-height:185px}
+  button,details{display:none}footer{margin:20px 0;break-inside:avoid}footer img{vertical-align:middle}
+  </style><header>${m.photo(m.a.artwork||m.a.portrait,m.name)}<div>OFFICIAL PRESS KIT<h1>${m.name}</h1>${m.meta}</div></header>
+  ${quick?m.quick:m.epk}<footer><img id="qr"> <a href="${esc(base)}/epk">${esc(base)}/epk</a></footer>`.replaceAll('loading="lazy"','').replace(/<iframe[^>]*><\/iframe>/g,'');
+  const body=JSON.stringify({html,quick,zip,qr,files,url:base+'/epk'});
+  const key='artist/'+site.id+'/'+await cardKey(body);
+  const bucket=!preview&&env.ARTIST_CACHE;
+  const hit=bucket&&await bucket.get(key).catch(()=>null);
+  const headers={'Content-Type':zip?'application/zip':qr?'image/svg+xml':'application/pdf',
+    'Content-Disposition':'attachment; filename="'+site.draft_subdomain+'-'+route.slice(1)+'"','Cache-Control':'private, no-store'};
+  if(hit)return new Response(hit.body,{headers});
+  const latest='artist/'+site.id+'/last'+route+'-'+(m.a.visibility==='Protected'?'private':'public')+'-'+(m.lang||'en');
+  let bytes;
+  try{
+    const result=await env.ARTIST_EXPORT.fetch('https://artist.internal/export',{method:'POST',body});
+    if(!result.ok)throw Error('Export failed');
+    bytes=await result.arrayBuffer();
+    if(!qr&&!zip&&new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw Error('Invalid PDF');
+  }catch{
+    const old=bucket&&!qr&&!zip&&await bucket.get(latest).catch(()=>null);
+    if(old)return new Response(old.body,{headers:{...headers,'X-Artist-Export':'previous','Content-Disposition':headers['Content-Disposition'].replace('.pdf','-previous.pdf')}});
+    return new Response('Export unavailable. Please retry.',{status:503});
+  }
+  if(bucket){
+    await bucket.put(key,bytes).catch(()=>{});
+    if(!zip&&!qr)await bucket.put(latest,bytes).catch(()=>{});
+  }
+  return new Response(bytes,{headers});
+}
+
+async function artistStreams(content,cache){
+  const id=String(content.theme.artist.audius||'').trim();
+  if(!/^[a-zA-Z0-9_-]{3,40}$/.test(id))return '';
+  const key='artist/plays/'+id;
+  try{
+    const obj=cache&&await cache.get(key);
+    if(obj&&Date.now()-obj.uploaded.getTime()<86400000)return await obj.text();
+    const res=await fetch('https://api.audius.co/v1/tracks/'+id+'?app_name=WebsitesZimbabwe',{signal:AbortSignal.timeout(3000)});
+    const track=(await res.json()).data;
+    if(!Number.isSafeInteger(track?.play_count))return '';
+    const text=esc(track.title)+' · '+track.play_count.toLocaleString('en')+' Audius plays · '+new Date().toISOString().slice(0,10);
+    if(cache)await cache.put(key,text);
+    return text;
+  }catch{return ''}
 }

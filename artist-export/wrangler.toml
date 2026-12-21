@@ -1,0 +1,8 @@
+name = "websites-artist-export"
+main = "index.mjs"
+compatibility_date = "2025-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+[browser]
+binding = "BROWSER"
