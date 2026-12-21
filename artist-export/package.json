@@ -1,0 +1,22 @@
+{
+  "name": "artist-export",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.mjs",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@cloudflare/puppeteer": "^3.0.0",
+    "fflate": "^0.8.4",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.3.0"
+  },
+  "private": true
+}

@@ -516,6 +516,33 @@ export default {
       const mDel = path.match(/^\/api\/sites\/([^/]+)$/);
       if (mDel && method === "DELETE") return await deleteSite(request, env, origin, mDel[1]);
 
+      const managerRoute=path.match(/^\/api\/sites\/([\w-]+)\/artist-manager$/);
+      if(managerRoute&&method==='POST'){
+        const id=managerRoute[1], owner=await resolveOwner(request,env);
+        if(!owner||!await env.DB.prepare("SELECT 1 FROM sites WHERE id=? AND owner_id=? AND template_id='creative-performer' AND is_prospect_demo=0").bind(id,owner).first())
+          return jsonResp({error:'forbidden'},403,origin);
+        const input=await readJson(request);
+        if(input.revoke===true){
+          await env.DB.prepare('DELETE FROM artist_managers WHERE site=? AND owner=?').bind(id,owner).run();
+        }else{
+          const manager=await env.DB.prepare("SELECT id FROM owners WHERE lower(trim(email))=? AND is_demo=0 AND id<>?").bind(String(input.email||'').trim().toLowerCase(),owner).first();
+          if(!manager)return jsonResp({error:'unknown_manager'},400,origin);
+          await env.DB.prepare('INSERT OR REPLACE INTO artist_managers VALUES(?,?,?,unixepoch()+2592000)').bind(id,owner,manager.id).run();
+        }
+        return jsonResp({ok:true},200,origin);
+      }
+      const artistReport=path.match(/^\/api\/sites\/([\w-]+)\/artist-report$/);
+      if(artistReport&&method==='GET'){
+        const id=artistReport[1], owner=await resolveOwner(request,env);
+        if(!owner||!await env.DB.prepare("SELECT 1 FROM sites WHERE id=? AND owner_id=? AND template_id='creative-performer'").bind(id,owner).first())
+          return jsonResp({error:'forbidden'},403,origin);
+        const counts=await env.DB.prepare('SELECT metric,hits FROM artist_counts WHERE site=?').bind(id).all();
+        const bookings=await env.DB.prepare('SELECT created,details FROM artist_enquiries WHERE site=? ORDER BY id DESC LIMIT 50').bind(id).all();
+        const resp=jsonResp({counts:counts.results,bookings:bookings.results},200,origin);
+        resp.headers.set('Cache-Control','private, no-store');
+        return resp;
+      }
+
       // Sites CRUD
       const m = path.match(/^\/api\/sites(?:\/([^/]+)(\/generate)?)?$/);
       if (m) {
@@ -891,7 +918,16 @@ async function editorDigest(token) {
 // The grant is not a customer session. Only draft editing operations accept it.
 async function editorAccess(request, env, id) {
   const token = resolveToken(request);
-  if (!token?.startsWith('outedit_')) return {ownerId:await resolveOwner(request,env)};
+  if (!token?.startsWith('outedit_')){
+    const ownerId=await resolveOwner(request,env);
+    if(ownerId&&/^\/api\/sites\/[\w-]+(?:\/(?:preview-token|upload-url))?$/.test(new URL(request.url).pathname)){
+      const grant=await env.DB.prepare(`SELECT s.owner_id FROM artist_managers m JOIN sites s ON s.id=m.site AND s.owner_id=m.owner
+        WHERE m.site=? AND m.manager=? AND m.expires>unixepoch() AND s.template_id='creative-performer' AND s.is_prospect_demo=0`)
+        .bind(id,ownerId).first().catch(()=>null);
+      if(grant)return {ownerId:grant.owner_id,manager:true};
+    }
+    return {ownerId};
+  }
   const row = await env.DB.prepare(`SELECT s.owner_id FROM outreach_editor_grants g
     JOIN sites s ON s.id=g.site_id AND s.owner_id=g.owner_id
     WHERE g.digest=?1 AND s.id=?2 AND g.expires>unixepoch()
@@ -900,12 +936,12 @@ async function editorAccess(request, env, id) {
 }
 
 async function getSite(request, env, origin, id) {
-  const {ownerId, outreach} = await editorAccess(request, env, id);
+  const {ownerId, outreach, manager} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const site = await loadSite(env, id);
   if (!site) return jsonResp({ error: "site_not_found" }, 404, origin);
   if (site.owner_id !== ownerId) return jsonResp({ error: "forbidden" }, 403, origin);
-  if (outreach) return jsonResp({site},200,origin);
+  if (outreach||manager) return jsonResp({site},200,origin);
   const choices=await env.DB.prepare(`SELECT choice_1,tld FROM domain_wishes WHERE site_id=?1 AND owner_id=?2
     AND status IN ('pending','pending_auto') ORDER BY updated_at DESC`).bind(id,ownerId).all();
   const direct=await env.DB.prepare("SELECT tier,promo,closes FROM direct_quote WHERE site_id=?1").bind(id).first();
@@ -917,7 +953,7 @@ async function schoolHistory(db){
   await db.prepare('CREATE INDEX IF NOT EXISTS school_history_site ON school_history(site_id,owner_id,id)').run();
 }
 async function saveSite(request, env, origin, id) {
-  const {ownerId, outreach} = await editorAccess(request, env, id);
+  const {ownerId, outreach, manager} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const row = await env.DB.prepare("SELECT owner_id, status, template_id FROM sites WHERE id=?1").bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
@@ -929,6 +965,7 @@ async function saveSite(request, env, origin, id) {
   const contentStr = JSON.stringify(body.content);
   const templateId = clamp(body.template_id, 40);
 
+  if(manager&&templateId&&templateId!=='creative-performer')return jsonResp({error:'forbidden'},403,origin);
   // Premium template gate. This is the endpoint the editor's actual Save
   // button hits (template_id rides along with the regular content save,
   // not through the dedicated switchTemplate() endpoint below) -- so this
@@ -962,7 +999,7 @@ async function saveSite(request, env, origin, id) {
   const saved=await env.DB.prepare(`UPDATE sites SET ${fields.join(',')} WHERE id=?1 AND owner_id=?2 ${scope} AND
     coalesce(json_extract(content,'$.content._copyVersion'),json_extract(content,'$._copyVersion')) IS ?4`).bind(...args).run();
   if(!saved.meta.changes)return jsonResp({error:'text_changed'},409,origin);
-  if (!outreach && siteName && row.status === "draft") {
+  if (!outreach && !manager && siteName && row.status === "draft") {
     const newSlug = await uniqueSlug(env, slugify(siteName), id);
     await env.DB.prepare("UPDATE sites SET draft_subdomain=?2 WHERE id=?1 AND status='draft'")
       .bind(id, newSlug).run().catch(() => {});
@@ -2266,6 +2303,7 @@ async function switchTemplate(request, env, origin, id) {
     images: currentContent.images || {}, _brief: currentContent._brief || null,
   };
   const newTheme = { palette: paletteFor(newTemplateId), font_pair: fontFor(newTemplateId), variant: "hero-centered", sections: defaultSectionsFor(newTemplateId) };
+  if(newTemplateId==='creative-performer')newTheme.artist=currentDoc.theme?.artist||{enabled:true,style:'Stage'};
   const newContent = JSON.stringify({ theme: newTheme, content: preserved });
   await env.DB.prepare("UPDATE sites SET template_id=?2, content=?3, updated_at=unixepoch() WHERE id=?1 AND owner_id=?4").bind(id, newTemplateId, newContent, ownerId).run();
   // Same cache-purge gap as saveSite() -- see that function's comment.
@@ -2308,7 +2346,7 @@ function defaultSectionsFor(t) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 async function getUploadUrl(request, env, origin, id) {
-  const {ownerId, outreach} = await editorAccess(request, env, id);
+  const {ownerId, outreach, manager} = await editorAccess(request, env, id);
   if (!ownerId) return jsonResp({ error: "unauthorized" }, 401, origin);
   const row = await env.DB.prepare("SELECT owner_id FROM sites WHERE id=?1").bind(id).first();
   if (!row) return jsonResp({ error: "site_not_found" }, 404, origin);
@@ -2316,7 +2354,7 @@ async function getUploadUrl(request, env, origin, id) {
   const body        = await readJson(request);
   const contentType = String(body.content_type || "").toLowerCase();
   const uploadType  = String(body.type || "gallery");
-  if (outreach && !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadType)) return jsonResp({error:'invalid_type'},400,origin);
+  if ((outreach||manager) && !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadType)) return jsonResp({error:'invalid_type'},400,origin);
   const filename    = String(body.filename || "image").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
   const ALLOWED_TYPES = ["image/jpeg","image/png","image/webp","image/gif","image/svg+xml"];
   if(uploadType==="campaign-video"&&["video/mp4","video/webm"].includes(contentType)){

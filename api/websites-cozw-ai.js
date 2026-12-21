@@ -98,6 +98,10 @@ const PREMIUM_CATALOGUE = {
 
 // ── v2.1: Added person_bio ────────────────────────────────────────────────────
 const TUNE_ALLOWED_FIELDS = {
+  artist_short:{label:"short artist bio",maxLen:450,styleHint:"a factual artist introduction of about 50 words"},
+  artist_medium:{label:"media bio",maxLen:1300,styleHint:"an artist biography of about 150 words for event programmes"},
+  artist_full:{label:"full artist bio",maxLen:3500,styleHint:"an editorial music biography of 300 to 500 words when the facts support it"},
+  artist_news:{label:"music press release",maxLen:2400,styleHint:"a concise press release with a headline, news lead, artist background and supplied contact details. Never invent quotes"},
   product_description:   { label: "product description",        maxLen: 400,  styleHint: "a short, appealing product description for an online catalogue, 1-2 sentences" },
   product_name:          { label: "product name",               maxLen: 80,   styleHint: "a short, punchy product name, no more than a few words" },
   service_body:          { label: "service description",        maxLen: 400,  styleHint: "a brief explanation of a business service, 1-2 sentences" },
@@ -290,7 +294,7 @@ async function handleTune(request, env, origin) {
   const base  = (env.GATEWAY_URL || "https://api.anthropic.com").replace(/\/+$/, "");
   let data;
   try {
-    const res = await fetch(base+"/v1/messages", { method:"POST", headers:{"x-api-key":env.ANTHROPIC_API_KEY,"anthropic-version":ANTHROPIC_VERSION,"content-type":"application/json"}, body:JSON.stringify({model,max_tokens:400,temperature:0.6,system:sys,messages:[{role:"user",content:userLines.join("\n")}]}) });
+    const res = await fetch(base+"/v1/messages", { method:"POST", headers:{"x-api-key":env.ANTHROPIC_API_KEY,"anthropic-version":ANTHROPIC_VERSION,"content-type":"application/json"}, body:JSON.stringify({model,max_tokens:fieldType.startsWith("artist_")?1200:400,temperature:0.6,system:sys,messages:[{role:"user",content:userLines.join("\n")}]}) });
     if (!res.ok) { const t=await res.text().catch(()=>""); throw new Error("anthropic_"+res.status+(t?": "+t.slice(0,150):"")); }
     data = await res.json();
   } catch (e) { return json({ error:"tune_failed", detail:String(e?.message) }, 502, origin); }

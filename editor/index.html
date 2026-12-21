@@ -2515,6 +2515,11 @@ window.togglePreview=function(){var d=document.getElementById("previewDrawer");s
 window.refreshPreview=function(){if(state.previewOpen||window.innerWidth>=900)loadPreview();};
 var _previewTokenTimer=null, previewSequence=0, previewWait=null;
 function startPreviewAutoRefresh(){if(_previewTokenTimer)clearInterval(_previewTokenTimer);_previewTokenTimer=setInterval(function(){if(state.previewOpen)loadPreview();},4*60*1000);}
+let artistPreviewPath='/';
+window.previewArtistKit=function(){
+  artistPreviewPath='/epk';
+  if(state.previewOpen)loadPreview();else window.togglePreview();
+};
 async function loadPreview(){
   clearTimeout(previewTimer);
   var slug=state.site&&state.site.draft_subdomain;
@@ -2547,6 +2552,7 @@ async function loadPreview(){
     setTimeout(function(){ injectThemeIntoPreview(); }, 500);
   };
   var previewUrl=new URL(r.data.preview_url,location.href);
+  if(g('f_template')==='creative-performer'){previewUrl.pathname=artistPreviewPath;artistPreviewPath='/'}
   if(r.data.draft)previewUrl.searchParams.set("editor_draft","1");
   if(focusGallery){previewUrl.hash=g('f_template')==='creative-studio'?'work':'gallery';focusGallery=false}
   if(appearancePreview)previewUrl.searchParams.set("appearance",appearancePreview);
@@ -4375,7 +4381,11 @@ window.removeStatV3=function(idx){v3state.stats.splice(idx,1);renderRepListV3("s
 window.updateStatV3=function(idx,key,val){if(v3state.stats[idx]){v3state.stats[idx][key]=val;window.markDirty();}};
 window.updateStatLabelV3=function(idx,input){if(v3state.stats[idx]){v3state.stats[idx].label=input.value;window.markDirty();}var items=document.querySelectorAll("#stats-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=input.value||"Stat";}};
 
-function renderEventRowV3(e,idx){var body=row2V3(fldV3("Title","",e.title||e.name,"e.g. Term 3 Starts","updateEventV3("+idx+",'title',this.value)"),'<div class="fld-group"><label class="fld-label">Date</label><input class="fld-input" type="date" value="'+escV3(e.date||'')+'" oninput="updateEventV3('+idx+',\'date\',this.value)"></div>')+fldV3("Details","",e.description||e.details,"Brief details","updateEventV3("+idx+",'description',this.value)");return makeRepItemV3(e.title||e.name||"Event",body,"removeEventV3("+idx+")");}
+function renderEventRowV3(e,idx){var body=row2V3(fldV3("Title","",e.title||e.name,"e.g. Term 3 Starts","updateEventV3("+idx+",'title',this.value)"),'<div class="fld-group"><label class="fld-label">Date</label><input class="fld-input" type="date" value="'+escV3(e.date||'')+'" oninput="updateEventV3('+idx+',\'date\',this.value)"></div>')+fldV3("Details","",e.description||e.details,"Brief details","updateEventV3("+idx+",'description',this.value)");if(g('f_template')==='creative-performer'){
+  for(const [key,label] of Object.entries({venue:'Venue',city:'City and country',price:'Ticket price',poster:'Poster URL',tickets:'Ticket URL',map:'Directions URL'}))
+    body+=fldV3(label,'',e[key],'',"updateEventV3("+idx+",'"+key+"',this.value)");
+  body+='<label>Status<select class="fld-input" onchange="updateEventV3('+idx+',&quot;status&quot;,this.value)">'+['Available','Sold out','Cancelled'].map(v=>'<option '+(e.status===v?'selected':'')+'>'+v+'</option>').join('')+'</select></label>';
+}return makeRepItemV3(e.title||e.name||"Event" ,body,"removeEventV3("+idx+")");}
 window.addEvent=function(){v3state.events.push({title:"",date:"",description:""});renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty");window.markDirty();};
 window.removeEventV3=function(idx){v3state.events.splice(idx,1);renderRepListV3("events-rep-list",v3state.events,renderEventRowV3,"events-rep-empty");window.markDirty();};
 window.updateEventV3=function(idx,key,val){if(v3state.events[idx]){v3state.events[idx][key]=val;window.markDirty();}if(key==="title"){var items=document.querySelectorAll("#events-rep-list .rep-item");if(items[idx]){var t=items[idx].querySelector(".rep-item-title");if(t)t.textContent=val||"Event";}}};
@@ -4481,7 +4491,147 @@ function embedControls(urlInput,titleInput,item,permissionKey){
   };
   box.append(status,preview,view,external,label);refresh();return box;
 }
+
+function drawArtistStudio(){
+  const tab=document.querySelector('#tab-music');
+  document.getElementById('artist-studio')?.remove();
+  const active=g('f_template')==='creative-performer';
+  const nav=document.getElementById('nav-v3-music');
+  if(nav)for(const n of nav.childNodes)if(n.nodeType===3&&n.textContent.trim())n.textContent=active?'Artist studio & EPK':'Music';
+  if(!active||!tab||!window.state?.content)return;
+  const theme=window.state.content.theme??={};
+  const a=theme.artist??={enabled:!!window.state.site&&window.state.site.template_id!=='creative-performer',style:'Stage'};
+  function add(parent,tag,text,cls){
+    const el=document.createElement(tag);if(text)el.textContent=text;if(cls)el.className=cls;parent.append(el);return el;
+  }
+  function button(box,text,fn){
+    const b=add(box,'button',text,'btn btn-ghost btn-sm');b.type='button';b.onclick=fn;return b;
+  }
+  const panel=add(tab,'div','','panel');panel.id='artist-studio';tab.prepend(panel);
+  const box=add(panel,'div','','panel-body');
+  add(box,'h2','Artist studio & EPK');
+  add(box,'p','Preview before saving. On a published site, Save updates the live pages and press kit.');
+  button(box,a.enabled?'Return to classic layout':'Enable multipage artist site',()=>{
+    a.enabled=!a.enabled;window.markDirty();drawArtistStudio()
+  });
+  if(!a.enabled)return;
+  function section(title){
+    const el=add(box,'details');el.style.cssText='padding:16px 0;border-bottom:1px solid #8885';
+    add(el,'summary',title).style.cssText='font-weight:700;cursor:pointer;margin-bottom:12px';return el;
+  }
+  function field(parent,obj,k,title,kind='text'){
+    const wrap=add(parent,'label',title,'fld-group');wrap.style.display='block';
+    const el=add(wrap,Array.isArray(kind)?'select':kind==='long'?'textarea':'input','','fld-input');
+    if(Array.isArray(kind))kind.forEach(x=>el.add(new Option(x,x)));
+    else if(kind==='long')el.rows=5;
+    else el.type=kind==='photo'||kind==='movie'?'url':kind;
+    el.value=obj[k]||el.value;
+    el.oninput=()=>{obj[k]=el.value;window.markDirty()};
+    if(kind==='photo'||kind==='movie'){
+      const f=add(wrap,'input');f.type='file';f.accept=kind==='movie'?'video/mp4,video/webm':'image/jpeg,image/png,image/webp';
+      f.onchange=async()=>{
+        if(!f.files[0])return;f.disabled=true;
+        try{
+          const url=await window.uploadToR2(f.files[0],kind==='movie'?'campaign-video':'services');
+          if(!url)throw Error();el.value=url;el.oninput();
+        }catch{toast('Upload failed','err')}finally{f.disabled=false}
+      }
+    }
+    return el;
+  }
+  const design=section('01   Style & homepage');design.open=true;
+  field(design,a,'style','Artist style',['Stage','Velvet','Pulse']);
+  add(design,'p','Stage • dark split portrait     Velvet • warm editorial arch     Pulse • wide concert banner');
+  field(design,a,'focus','Primary action',['Music','Tour','Bookings','EPK','Shop','Media']);
+  field(design,a,'promoLabel','Optional action label, e.g. Pre-save single');
+  field(design,a,'promo','Optional action URL','url');
+  field(design,a,'artwork','Promotional artwork','photo');
+  field(design,a,'movie','Campaign video','movie');
+  const bio=section('02   Profile & biographies');
+  field(bio,a,'genre','Genre');field(bio,a,'management','Representation');
+  for(const [k,label] of Object.entries({short:'Short bio · 50 words',medium:'Media bio · 150 words',full:'Full biography',sn:'Short biography in Shona',nd:'Short biography in Ndebele',highlights:'Awards, collaborations and career highlights',stats:'Audience and streaming figures'})){
+    const el=field(bio,a,k,label,'long');
+    if(k==='short')el.maxLength=450;
+    if(['short','medium','full'].includes(k))button(bio,'Polish '+label,async()=>{
+      const result=await tuneText('artist_'+k,el.value);
+      if(typeof result==='string'&&result&&confirm('Use this wording? Review the facts before saving.\n\n'+result)){el.value=result;el.oninput()}
+    });
+  }
+  field(bio,a,'asof','Statistics verified on','date');
+  function repeater(k,title,asset){
+    const parent=section(title);const list=add(parent,'div');
+    const rows=a[k]??=[];
+    if(asset)add(parent,'p','Uploads use public URLs even on a protected EPK. Use a separately protected link for confidential documents. Photo ZIP supports up to 15 site uploads, 20 MB total.');
+    function draw(){
+      list.replaceChildren();
+      rows.forEach((row,i)=>{
+        const item=add(list,'fieldset');item.style.cssText='padding:12px;margin:8px 0;border:1px solid #8885';
+        field(item,row,'title','Title');
+        if(asset){
+          field(item,row,'kind','Asset type',['Photo','Logo','Artwork','Technical rider','Stage plot','Hospitality rider','Audio','Document']).onchange=draw;
+          field(item,row,'credit','Credit and permitted use');
+        }else field(item,row,'cover','Video still','photo');
+        field(item,row,'url','HTTPS link',asset&&['Photo','Logo','Artwork'].includes(row.kind)?'photo':'url');
+        button(item,'Remove',()=>{rows.splice(i,1);draw();window.markDirty()});
+      });
+    }
+    button(parent,'Add entry',()=>{rows.push(asset?{kind:'Photo'}:{});draw();window.markDirty()});draw();
+  }
+  repeater('videos','03   Videos & live sessions',false);
+  repeater('assets','04   Press assets & riders',true);
+  const draft=field(bio,a,'announcement','Press release notes or draft · private editor field','long');
+  button(bio,'Draft press release from notes',async()=>{
+    const text=await tuneText('artist_news',draft.value);
+    if(text&&confirm('Use this draft? Check the facts before copying to Articles.\\n'+text)){draft.value=text;draft.oninput()}
+  });
+  const kit=section('05   EPK access & preview');
+  field(kit,a,'visibility','Access',['Public','Protected','Off']);
+  add(kit,'p','Protected kits use the browser password prompt. Enter artist as the username. Set a password before saving. Public music, biography and press coverage remain on the main website.');
+  const pass=add(kit,'input','','fld-input');pass.type='password';pass.placeholder='New password · 12+ printable ASCII characters';pass.autocomplete='new-password';
+  button(kit,a.digest?'Change kit password':'Set kit password',async ev=>{
+    if(!/^[ -~]{12,128}$/.test(pass.value))return toast('Use 12–128 printable ASCII characters','err');
+    const salt=crypto.randomUUID(), enc=new TextEncoder();
+    const key=await crypto.subtle.importKey('raw',enc.encode(pass.value),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256);
+    a.salt=salt;a.digest=btoa(String.fromCharCode(...new Uint8Array(bits)));pass.value='';window.markDirty();toast('Password prepared. Save to apply.');
+  });
+  button(kit,'Preview EPK',()=>window.previewArtistKit());
+  button(kit,'Copy public link',async()=>{
+    const s=window.state.site;
+    await navigator.clipboard.writeText('https://'+(s.custom_domain_status==='active'?s.custom_domain:s.draft_subdomain+'.websites.co.zw')+'/epk');toast('Link copied');
+  });
+  const manager=section('06   Manager access');
+  add(manager,'p','Owner only. One existing account can edit live content, preview and upload files for 30 days. A new grant replaces the previous one. Share this editor address separately after granting access.');
+  const address=add(manager,'input','','fld-input');address.type='email';address.placeholder='Manager account email';
+  async function changeAccess(revoke){
+    if(!revoke&&(!address.value||!address.checkValidity()||!confirm('Allow '+address.value+' to edit this site for 30 days?')))return;
+    const r=await window.__api('/api/sites/'+encodeURIComponent(siteId)+'/artist-manager',{method:'POST',body:JSON.stringify({email:address.value,revoke})});
+    toast(r.ok?(revoke?'Access revoked':'Manager access granted'):'Check owner access and manager email',r.ok?'ok':'err');
+  }
+  button(manager,'Grant access',()=>changeAccess(false));button(manager,'Revoke access',()=>changeAccess(true));
+  const inbox=section('07   Booking inbox & EPK activity');
+  field(inbox,a,'email','Booking email','email');field(inbox,a,'whatsapp','Booking WhatsApp with country code');
+  const report=add(inbox,'div');
+  button(inbox,'Refresh activity',async()=>{
+    report.textContent='Loading…';
+    try{
+      const r=await window.__api('/api/sites/'+encodeURIComponent(siteId)+'/artist-report');
+      if(!r.ok)throw Error();
+      report.textContent='Requests by page or file';
+      for(const x of r.data.counts)add(report,'p',x.metric+' — '+x.hits);
+      add(report,'h3','Latest enquiries · '+r.data.bookings.length);
+      for(const x of r.data.bookings){
+        const d=add(report,'details');add(d,'summary',new Date(x.created*1000).toLocaleString());
+        for(const [key,value] of Object.entries(JSON.parse(x.details)))add(d,'p',key+' · '+value);
+      }
+    }catch{report.textContent='Activity unavailable. Check owner access and database setup.'}
+  });
+  add(box,'p','Use Music below for releases, Events for dates and Press for coverage. Empty media, tour and music pages are hidden.');
+}
+
+
 function renderMusicPanelV3(){
+  drawArtistStudio();
   const list=document.getElementById('music-rep-list');if(!list)return;
   document.getElementById('artistMusicToggle')?.remove();
   if(g('f_template')==='creative-performer'&&window.state?.content){
