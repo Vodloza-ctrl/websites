@@ -4591,6 +4591,20 @@ function drawArtistStudio(){
   field(design,a,'promo','Optional action URL','url');
   field(design,a,'artwork','Promotional artwork','photo');
   field(design,a,'movie','Campaign video','movie');
+  const merch=section('Merch · Coming soon');merch.id='artist-merch';
+  add(merch,'p','Show samples on your homepage and shop without accepting orders. Remove the preview when you list a product for sale in Products.');
+  field(merch,a,'collection','Collection name');
+  if(!Array.isArray(a.merch))a.merch=[];
+  a.merch.forEach((piece,i)=>{
+    const item=add(merch,'fieldset');
+    field(item,piece,'name','Product name');
+    field(item,piece,'price','Price in USD','number');
+    field(item,piece,'description','Description','long');
+    field(item,piece,'front','Main photo','photo');
+    field(item,piece,'back','Back photo (optional)','photo');
+    button(item,'Remove preview',()=>{a.merch.splice(i,1);window.markDirty();drawArtistStudio()});
+  });
+  button(merch,'Add preview',()=>{a.merch.push({});window.markDirty();drawArtistStudio();const m=document.getElementById('artist-merch');m.open=true;m.querySelector('fieldset:last-of-type input').focus()});
   const bio=section('02   Profile & biographies');
   field(bio,a,'genre','Genre');field(bio,a,'management','Representation');
   for(const [k,label] of Object.entries({short:'Short bio · 50 words',medium:'Media bio · 150 words',full:'Full biography',highlights:'Awards, collaborations and career highlights',stats:'Audience and streaming figures'})){
