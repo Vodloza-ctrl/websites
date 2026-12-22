@@ -316,6 +316,12 @@
 
   /* ---------- boot ---------- */
   (async function init(){
+    const invitation=location.hash.match(/^#partner=([a-f0-9]{64})$/);
+    if(invitation){
+      sessionStorage.setItem('partnerInvite',invitation[1]);
+      history.replaceState(null,'',location.pathname);
+    }
+
     try {
       var params=new URLSearchParams(location.search);
       var google=params.get("google");
@@ -353,7 +359,7 @@
       '<div class="auth"><div class="auth-card">'+
         '<span class="logo">websites<span class="tld">.co.zw</span><span class="logo-flag"><i></i><i></i><i></i></span></span>'+
         '<h1>Manage your websites</h1>'+
-        '<p class="lead">Sign in with your email address to see and update your sites.</p>'+
+        '<p class="lead">'+(sessionStorage.getItem("partnerInvite")?"Sign in with the email your sponsor invited to review your website.":"Sign in with your email address to see and update your sites.")+'</p>'+
         '<div id="step"></div>'+
         '<div class="msg" id="msg"></div>'+
       '</div></div>');
@@ -426,6 +432,9 @@
 
   /* ---------- dashboard ---------- */
   async function renderDashboard(){
+    const partnerToken=sessionStorage.getItem('partnerInvite');
+    if(partnerToken&&!DEMO)import('/dashboard/partners.js').then(m=>m.accept(partnerToken)).catch(()=>alert('Reopen your invitation to try again.'));
+
     app.innerHTML =
       (DEMO ? '<div class="ribbon">Preview — showing sample data</div>' : '')+
       '<div class="bar"><div class="bar-in">'+

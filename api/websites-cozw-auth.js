@@ -371,6 +371,8 @@ export default {
       if (path === "/api/site-copy" && method==="POST")return await siteCopy(request,env,origin);
       if (path === "/api/merchant-whatsapp" && ["GET","POST"].includes(method)) return await merchantDashboard(request,env,origin);
       if (path === "/api/billing" || path.startsWith("/api/billing/")) return await billingRoute(request,env,origin,url);
+      if (method==='POST' && (path==='/api/admin/partners'||path==='/api/partner-invite'))
+        return await partnerAccess(request,env,origin,path==='/api/admin/partners');
       if (path === "/api/admin/stats" && method === "GET")
         return await adminStats(request, env, origin);
       if (path === "/api/admin/secrets-check" && method === "GET")
@@ -3214,6 +3216,10 @@ async function merchantDashboard(request,env,origin){
     if(!/^\+?[\d ()-]{8,25}$/.test(raw)||!/^[1-9]\d{7,14}$/.test(phone||'')||
        (phone.startsWith('263')&&!/^2637\d{8}$/.test(phone))||phone==='263791121374')
       return reply({error:'Enter your WhatsApp mobile number including the country code.'},400);
+    const sponsor=await db.prepare('SELECT phone_hash,ending FROM partner_invites WHERE site=? AND partner=? AND accepted IS NOT NULL')
+      .bind(String(body.site||''),owner).first();
+    if(sponsor && sponsor.phone_hash!==await merchantPhone(env,phone))
+      return reply({error:'Use the invited WhatsApp number ending '+sponsor.ending+'. Contact support if it changed.'},400);
     token=uid(24);
     issuedId=uid();
     const hash=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
@@ -3265,6 +3271,7 @@ async function merchantDashboard(request,env,origin){
   }else if(action==='switch'){
     const result=await db.prepare(`UPDATE merchant_links SET site_id=?3,link_id=?4,activated=unixepoch() WHERE owner_id=?1 AND link_id=?2
       AND activated IS NOT NULL AND expires>unixepoch() AND ${merchantEligible}
+      AND NOT EXISTS(SELECT 1 FROM partner_invites p WHERE p.site=?3 AND p.partner=?1 AND p.phone_hash<>merchant_links.phone_hash)
       AND EXISTS(SELECT 1 FROM sites WHERE owner_id=?1 AND id=?3)`)
       .bind(owner,String(body.id||''),String(body.site||''),uid()).run();
     if(!result.meta.changes)return conflict();
@@ -4066,4 +4073,112 @@ export class ArtistAlerts extends WorkerEntrypoint {
         message:'You have a new booking enquiry. Open Artist Studio and select Booking inbox to review it.\nhttps://www.websites.co.zw/editor/?site='+encodeURIComponent(site)})}),this.env);
     return r.ok;
   }
+}
+
+function partnerExpiry(seconds,months){
+  const d=new Date(seconds*1000),day=d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth()+months,1);
+  d.setUTCDate(Math.min(day,new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate()));
+  return d.getTime()/1000;
+}
+
+// Admin issues a private link. Only a signed-in, matching account can redeem it.
+async function partnerAccess(request,env,origin,admin){
+  const db=env.DB;
+  const answer=(data,status=200)=>{
+    const r=jsonResp(data,status,origin);
+    r.headers.set('Cache-Control','private, no-store');
+    return r;
+  };
+  const fail=(error,status=400)=>answer({error},status);
+  const b=await readJson(request)||{};
+  const q=(sql,...values)=>db.prepare(sql).bind(...values);
+  if(admin){
+    if(!resolveAdmin(request,env))return fail('Admin sign-in required.',401);
+    const id=String(b.site||'');
+    const s=await q('SELECT id,owner_id,site_name,template_id,status,draft_subdomain,custom_domain,is_prospect_demo,expires_at FROM sites WHERE id=?',id).first();
+    if(!s)return fail('Site not found.',404);
+    const row=await q('SELECT person,recipient,ending,reason,months,target,deadline,accepted,sponsored_until,partner FROM partner_invites WHERE site=?',id).first();
+    if(b.action==='status')return answer({site:s,invite:row});
+    if(b.action==='revoke'){
+      const revoked=await q('DELETE FROM partner_invites WHERE site=? AND accepted IS NULL AND deadline=?',id,Number(b.deadline)).run();
+      return revoked.meta.changes?answer({ok:true}):fail('Refresh this site before revoking.',409);
+    }
+    const months=Number(b.months);
+    if(![0,6,12,24].includes(months)||b.months==null)return fail('Select a sponsorship term.');
+    if(b.action==='renew'&&row?.partner===s.owner_id&&row.accepted){
+      if(!s.expires_at)return fail('Already sponsored without expiry.');
+      const until=months?partnerExpiry(Math.max(nowSec(),s.expires_at),months):null;
+      const [saved]=await db.batch([
+        q("UPDATE sites SET expires_at=?,renewal_reminder_stage=0,status='published' WHERE id=? AND owner_id=? AND expires_at=? AND status IN ('published','grace')",until,id,s.owner_id,Number(b.expiry)),
+        q('UPDATE partner_invites SET sponsored_until=? WHERE site=? AND changes()=1',until,id)
+      ]);
+      if(!saved.meta.changes)return fail('Site changed. Refresh and retry.',409);
+      await purgePublicCache(env,id);
+      return answer({ok:true});
+    }
+    if(b.action!=='issue'||row?.accepted)return fail('This action is unavailable.',409);
+    const demo=s.status==='draft'&&s.is_prospect_demo;
+    if(!demo&&!(s.status==='published'&&!s.is_prospect_demo))return fail('Select an unclaimed demo or a published site.');
+    if(s.draft_subdomain?.startsWith('demo-'))return fail('Platform sample sites cannot be transferred.');
+    if(!['creative-performer','creative-studio'].includes(s.template_id))return fail('Select an artist or creative studio site.');
+    const email=String(b.email||'').trim().toLowerCase(),name=clamp(b.name,100),reason=clamp(b.reason,240);
+    const phone=normalizePhone(b.phone),slug=String(b.slug||'').trim().toLowerCase();
+    if(!name||!reason||!isValidEmail(email)||!/^\+?[\d ()-]+$/.test(b.phone)||!/^(2637\d{8}|(?!263)[1-9]\d{7,14})$/.test(phone||'')||phone==='263791121374')
+      return fail('Check the name, email, mobile number and sponsorship reason.');
+    if(!demo&&slug!==s.draft_subdomain)return fail('Keep the current live address.');
+    if(demo&&(!/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/.test(slug)||/^(www|app|admin|api|preview|assets|mail|demo|store|support|dashboard|editor|cdn|auth|static|billing|checkout|blog|help|status|outreach|test|demo-.*)$/.test(slug)))
+      return fail('Choose another website address.');
+    if(await q('SELECT 1 FROM sites WHERE id<>? AND lower(draft_subdomain)=?',id,slug).first())return fail('Address already used.',409);
+    const token=uid(32),deadline=nowSec()+7*86400;
+    const saved=await q(`INSERT INTO partner_invites(site,previous_owner,original_slug,original_status,template,target,recipient,person,phone_hash,ending,reason,months,digest,deadline)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(site) DO UPDATE SET
+      previous_owner=excluded.previous_owner,original_slug=excluded.original_slug,original_status=excluded.original_status,
+      template=excluded.template,target=excluded.target,recipient=excluded.recipient,person=excluded.person,phone_hash=excluded.phone_hash,
+      ending=excluded.ending,reason=excluded.reason,months=excluded.months,digest=excluded.digest,deadline=excluded.deadline
+      WHERE partner_invites.accepted IS NULL`,id,s.owner_id,s.draft_subdomain,s.status,s.template_id,slug,email,name,
+      await merchantPhone(env,phone),phone.slice(-4),reason,months,await editorDigest(token),deadline).run();
+    if(!saved.meta.changes)return fail('Already accepted.',409);
+    return answer({link:'https://www.websites.co.zw/dashboard/customer.html#partner='+token,deadline});
+  }
+  const owner=await resolveOwner(request,env);
+  if(!owner||!request.headers.get('Authorization')?.startsWith('Bearer '))return fail('Sign in with the invited email.',401);
+  if(!/^[a-f0-9]{64}$/.test(b.token))return fail('Invalid link.');
+  const digest=await editorDigest(b.token);
+  const p=await q(`SELECT i.*,s.site_name,s.expires_at FROM partner_invites i JOIN owners o ON lower(trim(o.email))=i.recipient
+    JOIN sites s ON s.id=i.site AND s.owner_id=i.previous_owner WHERE o.id=? AND o.is_demo=0 AND i.digest=? AND i.deadline>unixepoch()`,owner,digest).first();
+  if(!p)return fail('Sign in with the invited email or request a fresh invitation.',403);
+  if(b.action==='review')return answer({name:p.person,site:p.site_name,target:p.target,months:p.months,ending:p.ending,publish:p.original_status==='draft'});
+  if(b.action!=='accept'||b.consent!==true)return fail('Confirm ownership to continue.');
+  const demo=p.original_status==='draft';
+  const until=p.months?Math.max(partnerExpiry(nowSec(),p.months),p.expires_at||0):null;
+  // Only the winner of the conditional transfer can consume the link or revoke old grants.
+  const nonce=uid(24);
+  const guard='EXISTS(SELECT 1 FROM partner_invites WHERE site=? AND digest=?)';
+  const [saved]=await db.batch([
+    q(`UPDATE sites SET owner_id=?,draft_subdomain=?,status='published',published_at=coalesce(published_at,unixepoch()),
+      expires_at=?,renewal_reminder_stage=0,plan=CASE WHEN plan='trial' THEN 'starter' ELSE plan END,
+      custom_domain=CASE WHEN is_prospect_demo=1 THEN NULL ELSE custom_domain END,
+      custom_domain_status=CASE WHEN is_prospect_demo=1 THEN 'none' ELSE custom_domain_status END,
+      demo_claimed_at=CASE WHEN is_prospect_demo=1 THEN unixepoch() ELSE demo_claimed_at END,
+      is_prospect_demo=0,updated_at=unixepoch()
+      WHERE id=? AND owner_id=? AND draft_subdomain=? AND status=? AND template_id=? AND expires_at IS ?
+      AND is_prospect_demo=? AND (is_prospect_demo=0 OR (demo_claimed_at IS NULL AND (custom_domain IS NULL OR custom_domain=draft_subdomain||'.sale.co.zw')))
+      AND NOT EXISTS(SELECT 1 FROM sites WHERE lower(draft_subdomain)=? AND id<>?)
+      AND EXISTS(SELECT 1 FROM partner_invites i JOIN owners o ON o.id=? AND lower(trim(o.email))=i.recipient
+        WHERE i.site=? AND i.digest=? AND i.deadline>unixepoch() AND i.accepted IS NULL AND o.is_demo=0)`,
+      owner,p.target,until,p.site,p.previous_owner,p.original_slug,p.original_status,p.template,p.expires_at,demo?1:0,p.target,p.site,owner,p.site,digest),
+    q('UPDATE partner_invites SET digest=?,partner=?,accepted=unixepoch(),sponsored_until=? WHERE site=? AND digest=? AND changes()=1',nonce,owner,until,p.site,digest),
+    q('UPDATE owners SET name=coalesce(nullif(name,\'\'),?) WHERE id=? AND '+guard,p.person,owner,p.site,nonce),
+    ...['preview_tokens','outreach_editor_grants','merchant_links'].map(table=>q('DELETE FROM '+table+' WHERE site_id=? AND '+guard,p.site,p.site,nonce)),
+    q(`INSERT INTO addons(id,site_id,addon_type,status,price_usd,billing_cycle,activated_at,created_at,updated_at)
+      SELECT ?,?,'template:creative-performer','active',0,'one_time',unixepoch(),unixepoch(),unixepoch()
+      WHERE ?='creative-performer' AND ${guard}
+      ON CONFLICT(site_id,addon_type) DO NOTHING`,'partner_'+uid(),p.site,p.template,p.site,nonce),
+    q('DELETE FROM artist_managers WHERE site=? AND '+guard,p.site,p.site,nonce),
+    q('UPDATE partner_invites SET digest=NULL WHERE site=? AND digest=?',p.site,nonce)
+  ]);
+  if(!saved.meta.changes)return fail('Site or invitation changed. Ask the administrator to review it.',409);
+  await purgePublicCache(env,p.site);
+  return answer({ok:true,site:p.site});
 }
