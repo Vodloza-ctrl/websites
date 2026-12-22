@@ -190,12 +190,14 @@ async function handleRequest(request, env) {
 // --- ASSET PROXY --------------------------------------------------------------
 
 async function serveAsset(request, env, key) {
+  // Cache API writes only accept GET. A cold HEAD must never try to cache a body.
+  const head=request.method==='HEAD';
   const cached = caches.default;
-  const cacheKey = new Request(request.url, request);
+  const cacheKey = new Request(request.url,{method:'GET'});
   const hit = await cached.match(cacheKey);
-  if (hit) return hit;
+  if (hit) return head?new Response(null,{headers:hit.headers,status:hit.status}):hit;
 
-  const obj = await env.ASSETS.get(key);
+  const obj = head?await env.ASSETS.head(key):await env.ASSETS.get(key);
   if (!obj) return new Response('Not found', { status: 404 });
 
   const ext = key.split('.').pop().toLowerCase();
@@ -205,10 +207,10 @@ async function serveAsset(request, env, key) {
     pdf: 'application/pdf', woff2: 'font/woff2', woff: 'font/woff'
   };
   const ct = mimeMap[ext] || 'application/octet-stream';
-  const response = new Response(obj.body, {
-    headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=31536000, immutable' }
+  const response = new Response(head?null:obj.body, {
+    headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Length':String(obj.size) }
   });
-  await cached.put(cacheKey, response.clone());
+  if(request.method==='GET')await cached.put(cacheKey, response.clone());
   return response;
 }
 
@@ -581,6 +583,9 @@ function socialPicture(site,c,origin,cover){
       const key=u.hostname==='assets.websites.co.zw'?path.slice(1):
         u.origin===origin&&path.startsWith('/assets/')?path.slice(8):'';
       if(key.startsWith('sites/'+site.id+'/')&&!key.includes('..')){
+        // Pre-rendered site covers are already 1200 × 630. Avoid another transform.
+        if(key.startsWith('sites/'+site.id+'/share/')&&/^[a-z0-9_-]+[.]jpg$/i.test(key.split('/').pop()))
+          return {url:origin+'/assets/'+key.split('/').map(encodeURIComponent).join('/'),type:'image/jpeg',wide:true};
         // Versioned by the uploaded asset. Never use a client-supplied R2 key.
         let version=2166136261;
         for(const ch of key)version=Math.imul(version^ch.codePointAt(0),16777619);
@@ -597,6 +602,9 @@ function socialPicture(site,c,origin,cover){
 async function publicCard(request,env,site,c,url){
   if(!['GET','HEAD'].includes(request.method))return render404();
   let image=socialPicture(site,c,url.origin);
+  // Previously shared links may still refer to the current public hero.
+  if(image.route!==url.pathname&&c.images?.og_image&&c.hero_image_url)
+    image=socialPicture(site,{...c,images:{...c.images,og_image:null}},url.origin);
   if(image.route!==url.pathname&&c.articles_enabled){
     for(const item of c.articles||[]){
       if(item?.status!=='published'||!item.cover_image)continue;
@@ -740,7 +748,8 @@ async function handlePublic(request, env, slug, customDomain) {
 
   const artist=site.template_id==='creative-performer'&&content.theme?.artist?.enabled===true
     ?artistModel(content,seoUrl,isPreview||site.draft_subdomain==='demo-performer'):null;
-  const artistRoute=seoUrl.pathname.replace(/\/$/,'')||'/';
+  const sharePage=isLive&&!isPreview&&!previewToken&&['GET','HEAD'].includes(request.method)&&/^\/share\/?$/.test(seoUrl.pathname);
+  const artistRoute=sharePage?'/':seoUrl.pathname.replace(/\/$/,'')||'/';
   const kitRoute=['/epk','/press','/epk.pdf','/quick.pdf','/epk.svg','/press.zip'].includes(artistRoute);
   if(artist){
     if(artistRoute==='/artist-enquiry')return isPreview||site.draft_subdomain==='demo-performer'?render404():artistEnquiry(request,env.DB,site.id,env.ARTIST_ALERTS);
@@ -944,7 +953,7 @@ async function handlePublic(request, env, slug, customDomain) {
     const label=release?.title||(artist&&artistRoute!=='/'?artist.pages[artistRoute]:'');
     const title=label?label+' · '+name:content.social_title||name;
     const desc=release?.subtitle||content.social_description||artist?.a.short||content.about||content.tagline;
-    const ogTags=socialTags(site,content,canonical,title,desc,release?.cover);
+    const ogTags=socialTags(site,content,sharePage?baseUrl+'/share':canonical,title,desc,release?.cover);
     html=publicHead(html,ogTags+'<link rel="canonical" href="'+esc(canonical)+'">');
     const jsonLd = buildLocalBusinessJsonLd(content, baseUrl, templateId);
     const hasFavicon = html.includes('rel="icon"') || html.includes("rel='icon'");
@@ -995,7 +1004,8 @@ async function handlePublic(request, env, slug, customDomain) {
       'Content-Type': 'text/html;charset=UTF-8',
       ...(isDemo?{'Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, noarchive'}:{}),
       ...(artist?{'Referrer-Policy':'no-referrer'}:{}),
-      'Cache-Control': isPreview||artist ? 'no-store' :
+      'Cache-Control': artist&&site.status==='published'&&!isPreview&&!seoUrl.search&&artistRoute==='/'&&['GET','HEAD'].includes(request.method)
+        ? 'public, max-age=60' : isPreview||artist ? 'no-store' :
         site.status === 'grace' ? 'no-store' :
         'public, max-age=300, stale-while-revalidate=3600',
     }

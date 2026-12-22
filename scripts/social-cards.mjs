@@ -24,3 +24,14 @@ assert.equal((await fetchCard(socialPicture(site,c,host,c.articles[0].cover_imag
 for(let i=0;i<2;i++)assert.equal(await (await fetchCard(image.url)).text(),'jpeg');
 assert.equal(transforms,1);
 console.log('Public social metadata, image selection, private article exclusion and cache passed');
+
+// A purpose-built JPEG can be served directly and probed before any GET.
+const custom=socialPicture(site,{images:{og_image:asset+'share/site-01.jpg'}},host);
+assert.equal(custom.url,host+'/assets/sites/test/share/site-01.jpg');
+const {serveAsset}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {serveAsset}').toString('base64'));
+globalThis.caches={default:{match:async()=>null,put:async()=>assert.fail('HEAD cannot populate a cache')}};
+const head=await serveAsset(new Request(custom.url,{method:'HEAD'}),{ASSETS:{head:async()=>({size:1234})}},'sites/test/share/site-01.jpg');
+assert.equal(head.status,200);
+assert.equal(head.headers.get('Content-Length'),'1234');
+assert.equal(head.headers.get('Content-Type'),'image/jpeg');
+assert.equal(head.body,null);
