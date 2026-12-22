@@ -52,6 +52,7 @@ const baseline = await readFile(new URL('../api/schema.sql', import.meta.url), '
 sqlite.exec(baseline);
 sqlite.exec(baseline);
 sqlite.exec(await readFile(new URL('../api/migrations/001_launch_transactions.sql', import.meta.url), 'utf8'));
+sqlite.exec(await readFile(new URL('../api/migrations/015_partner.sql',import.meta.url),'utf8'));
 
 const db = {
   prepare(sql) {
@@ -1586,4 +1587,46 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  sqlite.prepare('UPDATE sites SET demo_claimed_at=unixepoch() WHERE id=?').run(demo.id);
  assert.equal((await product('/products',item)).status,401);
  console.log('Scoped demo stock, AI suggestion, simulation, one-use test and verified refund review passed');
+}
+
+{
+ sqlite.exec(await readFile(new URL('../api/migrations/015_partner.sql',import.meta.url),'utf8'));
+ sqlite.exec(`INSERT INTO owners(id,phone,email) VALUES ('artist-old','old-partner','old@example.test'),('artist-new','new-partner','new@example.test');
+ INSERT INTO sessions(token,owner_id,created_at,expires_at) VALUES ('new-token','artist-new',unixepoch(),unixepoch()+600),('old-token','artist-old',unixepoch(),unixepoch()+600);`);
+ const send=(token,data,admin=false)=>auth.fetch(request(admin?'/api/admin/partners':'/api/partner-invite',data,{Authorization:'Bearer '+token}),
+   {...environment,DB:db,ADMIN_SECRET:'test-admin',SESSION_SECRET:'test-session'});
+ for(const demo of [1,0]){
+   const site='sponsored'+demo,slug='film'+demo;
+   sqlite.prepare('INSERT INTO sites(id,owner_id,site_name,draft_subdomain,template_id,status,is_prospect_demo,content) VALUES (?,?,?,?,?,?,?,?)')
+     .run(site,'artist-old','Creative',demo?'old-demo':slug,demo?'creative-studio':'creative-performer',demo?'draft':'published',demo,'{"keep":1}');
+   const admin=data=>send('test-admin',{site,...data},true);
+   const body={action:'issue',site,name:'Test',email:'new@example.test',phone:'+263 77 123 4567',reason:'Promo',slug,months:demo?12:0};
+   assert.equal((await send('old-token',body,true)).status,401);
+   const issue=async()=>{const r=await admin(body);const x=await r.json();assert.equal(r.status,200,JSON.stringify(x));return x.link.split('#partner=')[1]};
+   const accept=token=>send('new-token',{token,action:'accept',consent:true});
+   const expired=await issue();
+   sqlite.prepare('UPDATE partner_invites SET deadline=0 WHERE site=?').run(site);
+   assert.equal((await accept(expired)).status,403);
+   const cancelled=await issue();
+   const pending=(await (await admin({action:'status'})).json()).invite;
+   assert.equal((await admin({action:'revoke',deadline:pending.deadline})).status,200);
+   assert.equal((await accept(cancelled)).status,403);
+   const token=await issue();
+   assert.equal((await send('old-token',{token,action:'accept',consent:true})).status,403);
+   assert.equal((await send('new-token',{token,action:'review'})).status,200);
+   assert.equal((await send('new-token',{token,action:'accept'})).status,400);
+   const read=()=>sqlite.prepare('SELECT * FROM sites WHERE id=?').get(site);
+   assert.equal(read().owner_id,'artist-old');
+   assert.equal((await accept(token)).status,200);
+   assert.equal((await accept(token)).status,403);
+   const after=read();
+   assert.equal(after.owner_id,'artist-new');assert.equal(after.status,'published');assert.equal(after.is_prospect_demo,0);
+   assert.equal(after.draft_subdomain,slug);assert.equal(after.content,'{"keep":1}');
+   if(demo){
+     assert.ok(after.expires_at>0);
+     assert.equal((await admin({action:'renew',expiry:after.expires_at,months:6})).status,200);
+     assert.ok(read().expires_at>after.expires_at);
+   }else assert.equal(after.expires_at,null);
+ }
+ console.log('Partner access, expiry, revocation, consent, ownership, renewal and replay checks passed');
 }

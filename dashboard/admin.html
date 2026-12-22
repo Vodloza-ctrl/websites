@@ -629,6 +629,10 @@ function statCard(color, label, value, sub) {
   '</div>';
 }
 
+window.openPartner=id=>import('/dashboard/partners.js').then(m=>m.admin(id)).catch(()=>toast('Refresh and try again','err'));
+function partnerButton(s){
+  return (['creative-studio','creative-performer'].includes(s.template_id)?'<button class="btn btn-green btn-sm" data-site="'+esc(s.id)+'" onclick="openPartner(this.dataset.site)">Partner</button>':'');
+}
 function siteRow(s) {
   var badge = statusBadge(s.status);
   var slug  = s.draft_subdomain || "";
@@ -640,6 +644,7 @@ function siteRow(s) {
     '<td>'+badge+'</td>'+
     '<td style="color:var(--ink3);font-size:12px">'+pub+'</td>'+
     '<td><div style="display:flex;gap:5px">'+
+      partnerButton(s)+
       '<button class="btn btn-ghost btn-sm" onclick=\'openEditSite('+JSON.stringify(s.id)+')\'>Edit</button>'+
       '<a class="btn btn-ghost btn-sm" href="'+APP+'/editor/?site='+esc(s.id)+'" target="_blank">Editor</a>'+
     '</div></td>'+
@@ -688,6 +693,7 @@ function renderSiteTable(sites) {
         '<td>'+statusBadge(s.status)+'</td>'+
         '<td style="color:var(--ink2);text-align:center">'+esc(String(s.ai_generations_used||0))+'</td>'+
         '<td><div style="display:flex;gap:5px">'+
+          partnerButton(s)+
           '<button class="btn btn-ghost btn-sm" onclick=\'openEditSite('+JSON.stringify(s.id)+')\'>Edit</button>'+
           '<button class="btn btn-ghost btn-sm" onclick=\'openOwnerEditor('+JSON.stringify(s.id)+')\'>Open editor</button>'+
           '<a class="btn btn-ghost btn-sm" href="'+APP+'/preview/'+esc(slug)+'" target="_blank">Preview</a>'+
