@@ -1475,22 +1475,13 @@ function openDemoCheckout(items,physical,fromCart){
   };
   if(WCZ_PROMPT_REF){
     line('strong','Real US$1 test · Decline on your phone');
-    line('small','Confirm in WhatsApp, then decline the EcoCash prompt. Approval pays Websites Zimbabwe US$1 and does not buy these items.');
+    line('small','Confirm with the invited WhatsApp number, then decline the EcoCash prompt. Never share your PIN. Approval pays Websites Zimbabwe US$1 and does not buy these items.');
     link('Experience EcoCash Payment','Test EcoCash '+WCZ_PROMPT_REF,true);
     next();
     return;
   }
-  button('Simulate EcoCash prompt',()=>{
-    const chosen=method.value;
-    dialog.replaceChildren();line('strong','SIMULATED PROMPT');line('h2',total);
-    line('p',chosen+' · '+WCZ_BIZ);line('p','Approve this simulated purchase? No PIN or real payment required.');
-    button('Simulate approval',()=>{
-      dialog.replaceChildren();line('strong','Demo complete');line('p',chosen+' · '+total+' simulated. No payment, order or stock change.');
-      if(fromCart){_cart=[];cartRender()}
-      next();
-    });
-    button('Decline simulation',close);
-  });
+  line('strong','Experience EcoCash Payment · temporarily unavailable');
+  line('p','Ask Websites Zimbabwe to check test access and send the latest private demo link. No payment was requested.');
   next();
 
 }
