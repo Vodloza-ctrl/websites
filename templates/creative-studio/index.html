@@ -241,7 +241,7 @@ h1,h2,h3{font-family:"Cormorant",Georgia,serif;font-weight:600;letter-spacing:-.
       {{#if show_press_section}}<a href="#press">Press</a>{{/if}}
       {{#if has_blog}}<a href="/blog">Blog</a>{{/if}}
       <a href="#contact">Contact</a>
-      <button type="button" class="cs-nav-book wcz-slot-book-trigger">Book</button>
+      {{#if has_bookable_services}}<button type="button" class="cs-nav-book wcz-slot-book-trigger">Book</button>{{/if}}
     </div>
     <div class="cs-ham" id="cs-ham" aria-label="Menu">
       <span></span><span></span><span></span>
@@ -261,7 +261,7 @@ h1,h2,h3{font-family:"Cormorant",Georgia,serif;font-weight:600;letter-spacing:-.
   {{#if show_press_section}}<a href="#press">Press</a>{{/if}}
   {{#if has_blog}}<a href="/blog">Blog</a>{{/if}}
   <a href="#contact">Contact</a>
-  <button type="button" class="cs-mob-book wcz-slot-book-trigger">Book a session</button>
+  {{#if has_bookable_services}}<button type="button" class="cs-mob-book wcz-slot-book-trigger">Book a session</button>{{/if}}
 </div>
 
 <!-- HERO — a real minimal thesis statement: the work itself is the pitch,
@@ -389,10 +389,12 @@ h1,h2,h3{font-family:"Cormorant",Georgia,serif;font-weight:600;letter-spacing:-.
     <div class="reveal">
       <div class="eyebrow">Let's Create Together</div>
       <h2>Ready to book<br>your shoot?</h2>
+      {{#if has_bookable_services}}
       <button type="button" class="cs-book-btn wcz-slot-book-trigger">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         Book Now
       </button>
+      {{/if}}
       <div class="cs-contact-meta" style="margin-top:30px">
         {{#if location}}<div class="cs-contact-meta-item"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>{{location}} — <a href="{{directions_href}}" target="_blank" rel="noopener" style="color:var(--studio-accent)">Get Directions</a></div>{{/if}}
         {{#if email}}<div class="cs-contact-meta-item"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>{{email}}</div>{{/if}}
@@ -451,12 +453,24 @@ h1,h2,h3{font-family:"Cormorant",Georgia,serif;font-weight:600;letter-spacing:-.
   window.addEventListener('scroll', onScroll, {passive:true}); onScroll();
 
   /* ── Mobile menu ── */
+  // A draft blog requires the same preview access as its homepage.
+  var previewToken = new URLSearchParams(location.search).get('preview_token');
+  document.querySelectorAll('.cs-nav-links a, .cs-mob-menu a').forEach(function(link){
+    if (link.hash && !document.getElementById(link.hash.slice(1))) link.remove();
+    if (previewToken && link.getAttribute('href') === '/blog') {
+      link.search = new URLSearchParams({preview_token:previewToken}).toString();
+    }
+  });
   var ham = document.getElementById('cs-ham');
   var mob = document.getElementById('cs-mob-menu');
   var mobClose = document.getElementById('cs-mob-close');
   if (ham && mob) ham.addEventListener('click', function(){ mob.classList.add('open'); });
   if (mobClose && mob) mobClose.addEventListener('click', function(){ mob.classList.remove('open'); });
   if (mob) mob.querySelectorAll('a').forEach(function(a){ a.addEventListener('click', function(){ mob.classList.remove('open'); }); });
+
+  if (mob) mob.addEventListener('click', function(e){
+    if (e.target.closest('.cs-mob-book')) mob.classList.remove('open');
+  });
 
   /* ── Reveal on scroll ── */
   var revealEls = document.querySelectorAll('.reveal');

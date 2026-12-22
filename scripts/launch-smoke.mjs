@@ -1101,7 +1101,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   try {
     globalThis.fetch=async url=>{
       const path=new URL(url).pathname;
-      assert.match(path,/^\/templates\/(?:school-institution|boutique-fashion)\/(index\.html|config\.json)$/);
+      assert.match(path,/^\/templates\/(?:school-institution|boutique-fashion|creative-studio)\/(index\.html|config\.json)$/);
       return new Response(await readFile(new URL('..'+path,import.meta.url)));
     };
     const {default:writer}=await import('../api/websites-cozw-ai.js');
@@ -1197,6 +1197,15 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     const hidden=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
     assert.doesNotMatch(hidden,/83%|Opening day/);
     assert.doesNotMatch(html,/id="wcz-appearance"/);
+    for (const [status,enabled,count] of [[null,true,0],['draft',true,0],['published',false,0],['published',true,2]]) {
+      const studio={theme:{sections:['hero','contact']},content:{business_name:'Film',articles_enabled:enabled,
+        articles:status?[{title:'Film notes',slug:'notes',status}]:[]}};
+      sqlite.prepare('UPDATE sites SET template_id=?, content=? WHERE id=?').run('creative-studio',JSON.stringify(studio),demo.id);
+      const page=await (await render.fetch(new Request(demo.demo_url),{DB:db})).text();
+      assert.match(page,/class="cs-nav-links"/);
+      assert.equal((page.match(/<a href="\/blog">Blog<\/a>/g)||[]).length,count);
+      assert.doesNotMatch(page,/<a href="#(work|about|packages|sessions)">|<button[^>]+class="cs-(nav|mob)-book/);
+    }
     for (const template of ['school-institution','boutique-fashion']) {
       for (const [mode,colour] of Object.entries({white:'#ffffff',ivory:'#faf8f4',cool:'#f5f7fa',dark:'#101010',original:null,'</style>':null})) {
         content.theme.appearance=mode;

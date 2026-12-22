@@ -45,6 +45,11 @@
   ],
   "conditionals": [
     {
+      "flag": "has_blog",
+      "type": "computed",
+      "token": "has_blog"
+    },
+    {
       "flag": "logo_url",
       "type": "computed",
       "token": "logo_url"
