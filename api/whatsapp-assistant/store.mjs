@@ -1,3 +1,4 @@
+import {classifyLifecycle,cleanupPreviews} from './lifecycle.mjs';
 import {sendUpdate} from './meta.mjs';
 import {isStop,redact,saveBrief,loadBrief} from './sales.mjs';
 import {sendPDF,download,mediaRow,prepare,deliver} from './gallery.mjs';
@@ -62,7 +63,7 @@ export async function ingest(e,ctx,data){
    const confidential=m.type==='text'&&(/^\s*(?:\d{6}|[+\d][\d ()-]{8,18}|[^\s@]+@[^\s@]+\.[^\s@]+)\s*$/.test(productText));
    const actionId=m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||'';
    const saleAction=/^sale:[a-f0-9]{32}:\d$/.test(actionId);
-   const candidate=!confidential&&!saleAction&&!merchant&&!link&&e.MERCHANT&&await naturalInput(e,m,productText);
+   const candidate=!classifyLifecycle(productText,'ready')&&!confidential&&!saleAction&&!merchant&&!link&&e.MERCHANT&&await naturalInput(e,m,productText);
    const input=confidential?'[private input]':saleAction?'[choice]':merchant||candidate?'[merchant request]':link?(await acceptUpdates(e,m.from,link[1].toLowerCase())?'[linked updates]':'[link expired]'):body?(/^GO LIVE [a-f0-9]{32}$/i.test(String(body).trim())?String(body).trim():redact(String(body).trim())):kind==='image'?'[photo]':'[media]';
    if(!input)continue;
    writes.push(sql(e,"INSERT OR IGNORE INTO turns(mid,phone,ts,input,kind) VALUES(?,?,?,?,?)",m.id,m.from,+m.timestamp,input,confidential?"private:"+await privateInput(e,m.from,m.id,productText):saleAction?actionId:candidate?"natural:"+JSON.stringify(candidate):merchant?"merchant:"+merchant:link?"account":kind));
@@ -135,7 +136,7 @@ export async function drain(e,phone){
     const photo=chat.brief.nextPhoto;
     delete chat.brief.nextPhoto;
     if(edit||photo)response={model:'merchant',output:'I’ve cleared that request. No website change was made.'};
-    else if(!/^no thanks$/i.test(tidy(cancelText)))m.input='cancel';
+    else if(!/^no thanks$|changed my mind/i.test(tidy(cancelText))&&!/changed my mind/i.test(cancelText))m.input='cancel';
    }else if(natural){
     if(chat.state==='bot'&&!creating){
      try{response=await conversation(e,m)}
@@ -155,7 +156,7 @@ export async function drain(e,phone){
     'Website payment and domain updates are on. Reply STOP to unsubscribe.':'Link expired. Open your customer dashboard for a fresh link.'};
    else if(!response){
     const limited=await sql(e,"SELECT COUNT(*) n FROM turns WHERE phone=? AND ts>? AND seq<=?",phone,time()-60,m.seq).first();
-    response=limited.n>15 && !isStop(m.input) && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
+    response=limited.n>15 && !isStop(m.input) && classifyLifecycle(m.input)!=='photos' && !/^(stop|human|unsubscribe|agent|lenni|talk to lenni|mira|yima|delete photos|clear photos|remove photos)$/i.test(m.input)?{output:'',model:'limited'}:await prepare(e,chat,m,history.results.reverse());
    }
    // Keep a single active case per number, independent of the assistant's current mode.
    let ticket;
@@ -193,6 +194,7 @@ export async function drain(e,phone){
    const claim=await e.DB.batch([
     sql(e,"UPDATE turns SET output=?,status=?,model=?,kind=?,input=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,model==='merchant'?'merchant':m.kind,m.input,m.seq,phone,lease,chat.revision),
     sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision),
+    ...(/^[a-f0-9]{32}$/.test(chat.brief?.project||'')?[sql(e,"INSERT OR IGNORE INTO wa_project_turns(seq,project) VALUES(?,?)",m.seq,chat.brief.project)]:[]),
     ...(milestone?[sql(e,"INSERT OR IGNORE INTO control(key,value) SELECT ?,unixepoch() WHERE changes()=1",'milestone:'+milestone+':'+m.seq)]:[]),
     ...(ticket?[sql(e,"INSERT OR REPLACE INTO control(key,value) SELECT ?,? WHERE changes()=1",'case:'+phone,JSON.stringify(ticket))]:[])
    ]);
@@ -224,12 +226,14 @@ export async function schedule(e,urgent){
 }
 export async function recover(e,cleanup){
  if(cleanup){
+ await cleanupPreviews(e);
  await e.DB.batch([
   sql(e,"UPDATE turns SET status='review',error='interrupted' WHERE status='sending' AND finish<unixepoch()-120"),
   sql(e,"DELETE FROM turns WHERE ts<unixepoch()-2592000"),
+  sql(e,"DELETE FROM wa_project_turns WHERE NOT EXISTS(SELECT 1 FROM turns WHERE turns.seq=wa_project_turns.seq)"),
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped' AND NOT EXISTS(SELECT 1 FROM control WHERE key='case:'||chats.phone AND json_extract(value,'$.status')!='Resolved')"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
-  sql(e,"DELETE FROM control WHERE (key LIKE 'buttons:%' OR key LIKE 'draft:%' OR key LIKE 'native:%' OR key LIKE 'route:%') AND json_extract(value,'$.expires')<=unixepoch()"),
+  sql(e,"DELETE FROM control WHERE (key LIKE 'buttons:%' OR key LIKE 'cancel:%' OR key LIKE 'draft:%' OR key LIKE 'native:%' OR key LIKE 'route:%') AND json_extract(value,'$.expires')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'milestone:%' AND CAST(value AS INTEGER)<unixepoch()-604800"),
   sql(e,"DELETE FROM control WHERE key LIKE 'studio:%' AND CAST(value AS INTEGER)<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')<=unixepoch()"),
@@ -239,12 +243,11 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM control WHERE key LIKE 'score:%' AND json_extract(value,'$.expires')<=unixepoch()"),
   sql(e,"DELETE FROM staff WHERE expires<unixepoch()"),
   sql(e,"DELETE FROM wa_media WHERE ts<unixepoch()-86400"),
-  sql(e,"DELETE FROM wa_demos WHERE expires<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'brief:%' AND NOT EXISTS(SELECT 1 FROM wa_demos WHERE id=substr(key,7))"),
   sql(e,"DELETE FROM wa_demo_options WHERE NOT EXISTS(SELECT 1 FROM wa_demos d WHERE d.id=wa_demo_options.id)")
  ]);
  await sql(e,"DELETE FROM control WHERE key='cleanup'").run();
- if(await sql(e,"SELECT 1 FROM turns UNION ALL SELECT 1 FROM receipts UNION ALL SELECT 1 FROM staff LIMIT 1").first())await schedule(e,false);
+ if(await sql(e,"SELECT 1 FROM turns UNION ALL SELECT 1 FROM receipts UNION ALL SELECT 1 FROM staff UNION ALL SELECT 1 FROM wa_demos UNION ALL SELECT 1 FROM wa_preview_deletion WHERE status='pending' LIMIT 1").first())await schedule(e,false);
  }
  if(await mode(e)!=='inbound')return;
  await sql(e,"UPDATE turns SET status='review',error='interrupted' WHERE status='sending' AND finish<unixepoch()-60").run();

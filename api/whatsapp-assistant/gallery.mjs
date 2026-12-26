@@ -1,3 +1,4 @@
+import {classifyLifecycle,draftLife,photoRemoval,cancelProject,removeIndividualPhoto} from './lifecycle.mjs';
 import {validatedBrief} from './personalization.mjs';
 import {extractBusinessFacts} from './sales.mjs';
 import {capture} from './capture.mjs';
@@ -95,11 +96,10 @@ export async function download(e,row,key,signal,voice=false){
 }
 async function clear(e,phone,seq,revoke=true){
  const pending=sql(e,"DELETE FROM wa_media WHERE phone=? AND mid IN (SELECT mid FROM turns WHERE phone=? AND seq<=?)",phone,phone,seq);
- // Changing projects discards unapproved uploads. Approved links have their
- // own expiry and remain scoped to the original sender, brand and template.
+ // Changing projects discards only unapproved uploads. STOP retains text drafts.
  if(!revoke)return pending.run();
- const [,removed]=await e.DB.batch([pending,sql(e,'DELETE FROM wa_demos WHERE phone=? AND n>0 RETURNING id,n',phone)]);
- for(const {id,n} of removed.results)await e.PHOTOS.delete([...Array.from({length:n},(_,i)=>'photos/'+id+'/'+i),'photos/'+id+'/cover-v2.jpg']).catch(()=>{});
+ const stopped={phone,brief:{}};
+ return photoRemoval(e,stopped,seq,{all:true});
 }
 const expiry=()=>Math.floor(Date.now()/1000)+86400;
 // A logo may arrive after the gallery. Give the customer a fresh link, keep
@@ -181,7 +181,7 @@ async function transferKey(secret){
 async function trial(e,c,requested,direct){
  if((direct||!requested)&&c.category&&c.brand&&await sql(e,"SELECT 1 FROM wa_media WHERE phone=? AND state LIKE 'pending%' AND ts>unixepoch()-86400",c.phone).first())return reply('You have photos waiting for approval. Reply USE PHOTOS to include them before continuing, or DELETE PHOTOS to remove your demo photos.');
  const demo=requested?await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND id=?",c.phone,requested).first():
-  await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND brand=? AND template=? ORDER BY rowid DESC LIMIT 1",c.phone,c.brand,c.category).first();
+  await sql(e,"SELECT * FROM wa_demos WHERE phone=? AND brand=? AND template=? AND coalesce((SELECT json_extract(value,'$.project') FROM control WHERE key='brief:'||wa_demos.id),'')=? ORDER BY rowid DESC LIMIT 1",c.phone,c.brand,c.category,c.brief.project||'').first();
  if(!demo&&!requested&&!c.brief.concept&&!c.brand)return null;
  if(!demo&&requested||demo&&demo.expires<=Date.now()/1000)return reply('This demo is unavailable for this WhatsApp number or has expired. Ask for a fresh demo here.');
  if(!demo&&(!c.brand||!c.brief.concept&&!c.category))return null;
@@ -254,7 +254,7 @@ async function salesFlow(e,c,m){
   await save(start&&['paid','manage'].includes(state.stage)?'enquiry':state.stage||'enquiry');
   return options(intro+'\n\nWhat’s your business name, industry and town?', 'Create my website','Resume checkout','Talk to Lenni');
  }
- let demo=c.brand&&c.category&&await sql(e,'SELECT id FROM wa_demos WHERE phone=? AND brand=? AND template=? AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1',c.phone,c.brand,c.category).first();
+ let demo=c.brand&&c.category&&await sql(e,"SELECT id FROM wa_demos WHERE phone=? AND brand=? AND template=? AND expires>unixepoch() AND coalesce((SELECT json_extract(value,'$.project') FROM control WHERE key='brief:'||wa_demos.id),'')=? ORDER BY rowid DESC LIMIT 1",c.phone,c.brand,c.category,c.brief.project||'').first();
  const prompt='Send up to three names in order, like kwaba.co.zw, kwabaspa.co.zw, or one .com. Already have one? Send OWN followed by your domain.';
  if(state.demo&&await sql(e,"SELECT 1 FROM control WHERE key=?",'studio:'+state.demo).first()){
   const saved=await sql(e,'SELECT id FROM wa_demos WHERE id=? AND phone=? AND expires>unixepoch() AND brand=? AND template=?',state.demo,c.phone,c.brand,c.category).first();
@@ -498,6 +498,50 @@ async function assist(e,c,m){
 
 export async function prepare(e,c,m,history){
  loadBrief(c);
+ // Lifecycle actions run before AI, checkout, merchant and outreach sales routing.
+ if(m.kind==='text'&&!m.private&&!isStop(m.input)){
+  const state=await getState(e,'sales:'+c.phone);
+  const stage=['photos','details','contact','hours','name','category'].includes(c.step)?c.step:(state?.stage||c.step);
+  let intent=classifyLifecycle(m.input,stage);
+  const lastMenu=await getState(e,'buttons:'+c.phone);
+  if(c.state==='bot'&&c.brand&&(/^(?:i don['’]t like (?:the|this) design|i do not like (?:the|this) design)[.! ]*$/i.test(m.input)||
+    /^(?:no|no thanks)[.! ]*$/i.test(m.input)&&lastMenu?.actions?.includes('I like this design')&&lastMenu?.actions?.includes('Change something')))
+    return options('No problem. Tell me what you would like to change in '+c.brand+'.','Change something','Add photos','Cancel and delete');
+  if(!intent&&forget.test(m.input))intent='photos';
+  if(intent==='photos'){
+   try{const ok=await photoRemoval(e,c,m.seq);return reply(ok?'Your photos have been removed from this project’s demos and pending list. Previously saved copies are outside this chat.':'The photo preview links have been disabled. Storage deletion is pending and will be retried.');}
+   catch{return reply('I couldn’t verify photo deletion. Please try again or ask Lenni to help.');}
+  }
+  if(intent==='individual'){
+   try{const r=await removeIndividualPhoto(e,c,m.input);
+    if(r.missing)return options('I couldn’t identify that photo in the current project. Send DELETE PHOTO followed by its number, DELETE LOGO, or DELETE COVER PHOTO.','View my demo','Delete photos','Talk to Lenni');
+    return reply((r.pending?'The old photo previews are disabled; storage cleanup is pending.':'The selected photo was removed and old photo previews were revoked.')+' Updated preview: '+urlFor(r.id));
+   }catch{return reply('I couldn’t safely finish that photo removal. Ask Lenni to check the project.');}
+  }
+  if(intent==='privacy')return options('I can help remove an unclaimed website draft. To request deletion of account information or a completed website, please contact Lenni so ownership and any required transaction records can be checked.','Cancel and delete','Talk to Lenni');
+  if(c.state==='bot'&&intent&&['cancel','confirm','decline','pause'].includes(intent)&&c.brand){
+   if(intent==='pause'){
+    await rememberDraft(e,c);
+    await remember(e,'sales:'+c.phone,{...(state||{}),stage:'paused',until:clock()+draftLife(e)});
+    await sql(e,'DELETE FROM control WHERE key IN (?,?)','buttons:'+c.phone,'cancel:'+c.phone).run();
+    return options('Of course. Your draft is saved for later. You can come back before the preview expires.','Resume draft','Create my website','Talk to Lenni');
+   }
+   const proof=await getState(e,'cancel:'+c.phone);
+   const matches=proof&&proof.brand===c.brand&&proof.category===c.category&&proof.project===(c.brief.project||'')&&proof.outreach===(c.brief.outreach||'');
+   if(intent==='confirm'||(intent==='cancel'&&m.choice&&matches)){
+    if(!matches)return options('That confirmation expired or the project changed. Request cancellation again.','Cancel and delete','Talk to Lenni');
+    try{const r=await cancelProject(e,c,m);
+     if(r.protected)return options('I cannot safely delete this project. It may have been claimed, linked to a payment, or need an ownership check. No customer website was deleted.','My websites','Talk to Lenni');
+     return reply(r.pending?'The draft and preview access have been cancelled. Remaining storage cleanup is pending and will be retried.':'Your website draft and its uploaded temporary photographs have been deleted. Preview links are no longer active. You can start another website whenever you’re ready.');
+    }catch{return reply('I could not verify complete deletion. Please ask Lenni to check the project before trying again.');}
+   }
+   await remember(e,'cancel:'+c.phone,{brand:c.brand,category:c.category,project:c.brief.project||'',outreach:c.brief.outreach||'',expires:clock()+600});
+   return intent==='decline'?options('No problem. You can come back whenever you’re ready. Would you like to save '+c.brand+' for later or permanently cancel the draft and its uploaded photos?','Save for later','Cancel and delete','Talk to Lenni'):
+    options('Permanently cancel '+c.brand+' and delete its unclaimed preview and temporary uploaded photos? This cannot be undone. Existing claimed or paid websites are protected.','Confirm deletion','Save for later','Talk to Lenni');
+  }
+  if(intent==='cancel'&&!c.brand)return options('There is no current unclaimed draft to cancel. For an account website, verify ownership in My websites or talk to Lenni.','My websites','Talk to Lenni');
+ }
+
  if(c.state==='bot'&&!m.private&&(m.kind==='voice'||m.kind==='text')&&!isStop(m.input)){
   if(/^i need help[.!? ]*$/i.test(m.input))m.input='Talk to Lenni';
   const extra=await assist(e,c,m);
@@ -696,7 +740,7 @@ async function regular(e,c,m,history){
   return trial(e,c,id);
  }
  if(m.kind==='text'&&forget.test(m.input)){
-  await clear(e,c.phone,m.seq);delete c.brief.photos;
+  await photoRemoval(e,c,m.seq);delete c.brief.photos;
   return reply(c.state==='bot'?lang(c,'Your photos have been removed from the demos and pending list. Previously saved copies are outside this chat.','Mapikicha abviswa.','Imifanekiso isisusiwe.'):'');
  }
  if(c.state==='bot'&&c.step==='concept'&&m.kind!=='text'){
@@ -734,8 +778,9 @@ async function regular(e,c,m,history){
  const raw=preview(c.category,c.brand);
  if(!r.output.includes(raw))return r;
  const title=c.brand||catalog.find(a=>a[0]===c.category)?.[2];
+ if(c.brand&&(!oldBrand||oldBrand!==c.brand||oldCategory!==c.category)&&!c.brief.project)c.brief.project=uuid();
  if(!title)return r;
- const active=await sql(e,"SELECT id,n FROM wa_demos WHERE phone=? AND brand=? AND template=? AND n>0 AND expires>unixepoch() ORDER BY rowid DESC LIMIT 1",c.phone,title,c.category).first();
+ const active=await sql(e,"SELECT id,n FROM wa_demos WHERE phone=? AND brand=? AND template=? AND n>0 AND expires>unixepoch() AND coalesce((SELECT json_extract(value,'$.project') FROM control WHERE key='brief:'||wa_demos.id),'')=? ORDER BY rowid DESC LIMIT 1",c.phone,title,c.category,c.brief.project||'').first();
  if(active&&c.brand){
   const d=await readDemo(e,active.id);
   if(d&&JSON.stringify(publicBrief(d))!==JSON.stringify(publicBrief(c.brief)))return (await reviseDemo(e,c,active.id))||reply('Could not revise the photo preview. Please try again.');
@@ -744,7 +789,7 @@ async function regular(e,c,m,history){
  const id=uuid();
  const pending=await sql(e,"SELECT 1 FROM wa_media WHERE phone=? AND state IN ('pending','pending_logo','pending_cover') AND ts>unixepoch()-86400",c.phone).first();
  const extra=pending&&c.brand?lang(c,'\n\nReply USE PHOTOS to include your photos for 24 hours. Anyone with the link can see them.','\n\nTumirai USE PHOTOS kuisa mapikicha kwemaawa 24.','\n\nThumelani USE PHOTOS ukufaka imifanekiso okwamahola angu-24.'):'';
- await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,0,unixepoch()+2592000)',id,c.phone,title,c.category),sql(e,'INSERT INTO wa_demo_options(id,accent) VALUES(?,?)',id,c.brief.accent||''),...(c.brand?[snapshotStmt(e,c,id)]:[])]);
+ await e.DB.batch([sql(e,'INSERT INTO wa_demos VALUES(?,?,?,?,0,unixepoch()+?)',id,c.phone,title,c.category,draftLife(e)),sql(e,'INSERT INTO wa_demo_options(id,accent) VALUES(?,?)',id,c.brief.accent||''),...(c.brand?[snapshotStmt(e,c,id)]:[])]);
  return card(c,id,r.output.replace(raw,'').replace(/\n{3,}/g,'\n\n').trim()+extra);
 }
 
@@ -878,6 +923,7 @@ export async function serveDemo(e,request,url,ctx){
  if(ctx&&!head&&(!part||part==='start')&&request.headers.get('sec-fetch-dest')==='document'&&request.headers.get('sec-fetch-user')==='?1'){
   const click=part==='start'?1:0;
   ctx.waitUntil(sql(e,"INSERT INTO wa_demo_metrics VALUES(date('now'),?,?,?,?) ON CONFLICT(day,template,photos) DO UPDATE SET opens=opens+excluded.opens,trial_clicks=trial_clicks+excluded.trial_clicks",d.template,d.n?1:0,1-click,click).run().catch(()=>{}));
+  if(!click)ctx.waitUntil(sql(e,"INSERT INTO wa_preview_events(id,first_open,last_open,opens) VALUES(?,unixepoch(),unixepoch(),1) ON CONFLICT(id) DO UPDATE SET last_open=unixepoch(),opens=opens+1",id).run().catch(()=>{}));
  }
  if(part==='start')return new Response(null,{status:302,headers:{...headers,Location:'https://wa.me/'+e.TARGET_NUMBER+'?text=GO%20LIVE%20'+id}});
  if(part&&part!=='site'){
@@ -998,7 +1044,7 @@ const readDemo=async(e,id)=>{
 };
 function publicBrief(b){
  const {items,itemType,publicContact}=b, v=validatedBrief(b,b.template), explicit=validatedBrief({...b,offer:'',items:[]},b.template);
- return {personalized:true,publicContact:!!publicContact,city:v.city,offer:v.offer,hours:v.hours,
+ return {personalized:true,project:/^[a-f0-9]{32}$/.test(b.project||'')?b.project:'',publicContact:!!publicContact,city:v.city,offer:v.offer,hours:v.hours,
   items:items||[],itemType:itemType||'',products:explicit.products,services:explicit.services,
   channel:v.channel,description:v.description,onlineSelling:v.onlineSelling};
 }
@@ -1033,15 +1079,15 @@ async function rememberDraft(e,c){
  if(!c.brand)return;
  const order=await getState(e,'native:'+c.phone);
  const sales=await getState(e,'sales:'+c.phone);
- const id=await transferKey(c.brand+'|'+c.category);
- await remember(e,'draft:'+c.phone+':'+id.slice(6),{brand:c.brand,category:c.category,brief:c.brief,stage:c.step,sales,order:order&&{...order,nonce:null,payer:null},expires:clock()+86400});
+ const id=await transferKey(c.brand+'|'+c.category+'|'+(c.brief.project||''));
+ await remember(e,'draft:'+c.phone+':'+id.slice(6),{brand:c.brand,category:c.category,brief:c.brief,stage:c.step,sales,order:order&&{...order,nonce:null,payer:null},expires:clock()+draftLife(e)});
 }
 async function startProject(e,c){
  const referral=await getState(e,'sales:'+c.phone);
  await rememberDraft(e,c);
  await clear(e,c.phone,Number.MAX_SAFE_INTEGER,false);
  await sql(e,'DELETE FROM control WHERE key IN (?,?)','sales:'+c.phone,'native:'+c.phone).run();
- c.brand='';c.category='';c.brief={};c.step='category';
+ c.brand='';c.category='';c.brief={project:uuid()};c.step='category';
  await createMode(e,c,'creating');
  if(['enquiry','creating'].includes(referral?.stage)&&referral.until>clock()&&/^\d{1,32}$/.test(referral.source))
   await sql(e,"UPDATE control SET value=json_set(value,'$.source',?) WHERE key=?",referral.source,'sales:'+c.phone).run();

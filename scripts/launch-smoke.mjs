@@ -53,6 +53,7 @@ sqlite.exec(baseline);
 sqlite.exec(baseline);
 sqlite.exec(await readFile(new URL('../api/migrations/001_launch_transactions.sql', import.meta.url), 'utf8'));
 sqlite.exec(await readFile(new URL('../api/migrations/016_outreach_metrics.sql',import.meta.url),'utf8'));
+sqlite.exec(await readFile(new URL('../api/migrations/017_website_lifecycle.sql',import.meta.url),'utf8'));
 sqlite.exec(await readFile(new URL('../api/migrations/015_partner.sql',import.meta.url),'utf8'));
 
 const db = {

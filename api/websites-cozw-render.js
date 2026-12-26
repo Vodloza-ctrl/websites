@@ -703,7 +703,7 @@ async function handlePublic(request, env, slug, customDomain) {
   let site;
   if (slug) site = await getSiteBySlug(env.DB, slug);
   else if (customDomain) site = await getSiteByDomain(env.DB, customDomain);
-  if (!site) return render404();
+  if (!site||site.status==='deletion_pending') return render404();
 
   const isLive = ['published', 'grace'].includes(site.status);
   let isPreview = false;
@@ -9055,7 +9055,7 @@ function render404() {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;background:#f5f5f5}
 h1{font-size:4rem;margin:0;color:#1a1a2e}p{color:#666;margin:.5rem 0}a{color:#e94560;font-weight:600}</style>
-</head><body><h1>404</h1><p>This site isn't available.</p><a href="https://websites.co.zw">Get your own site &rarr;</a></body></html>`, { status: 404, headers: { 'Content-Type': 'text/html;charset=UTF-8' } });
+</head><body><h1>404</h1><p>This website or preview is no longer available.</p><a href="https://wa.me/263791121374?text=I%20would%20like%20a%20new%20website%20preview">Request a new preview on WhatsApp &rarr;</a></body></html>`, { status: 404, headers: { 'Content-Type': 'text/html;charset=UTF-8','Cache-Control':'private, no-store','X-Robots-Tag':'noindex' } });
 }
 
 // =============================================================================

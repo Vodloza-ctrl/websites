@@ -82,7 +82,7 @@
  *   ALTER TABLE preview_tokens ADD COLUMN first_viewed_at INTEGER;
  */
 
-const DEMO_EXPIRY_DAYS = 17; // 14-day demo life + 3-day cleanup-sweep cushion, matching renewal-cron's DEMO_DELETE_GRACE_DAYS default
+const DEMO_EXPIRY_DAYS = 14; // New links only; previously issued expiry timestamps are unchanged.
 
 const TEMPLATE_CATALOGUE = [
   { id: "grill-house",        name: "Grill House",         desc: "Restaurants, cafés, takeaways, grills" },
@@ -450,7 +450,7 @@ async function createDemo(request, env) {
   }
 
   const token = randomUrlSafe(24);
-  const expiresAt = Math.floor(Date.now() / 1000) + DEMO_EXPIRY_DAYS * 86400;
+  const expiresAt = Math.floor(Date.now() / 1000) + Math.max(1,Math.min(60,Number(env.DEMO_EXPIRY_DAYS)||DEMO_EXPIRY_DAYS)) * 86400;
   // Only an unclaimed prospect can use the test. The customer's phone and
   // single-use WhatsApp confirmation are still checked by the gateway.
   await env.DB.batch([

@@ -142,9 +142,9 @@
 <div class="del-overlay" id="delOverlay">
   <div class="del-modal">
     <h2>🗑️ Delete site?</h2>
-    <p>This will permanently delete <strong id="delSiteName"></strong> and all its content.</p>
+    <p>Cancel and delete <strong id="delSiteName"></strong>? Its preview will be revoked immediately.</p>
     <div class="del-warning">
-      ⚠️ This action <strong>cannot be undone</strong>. All pages, images, products, and settings will be lost forever.
+      This action <strong>cannot be undone</strong>. Eligible draft assets will be removed after verification. Claimed or paid projects and pending payments may require support.
     </div>
     <div class="del-actions">
       <button class="btn btn-ghost" onclick="closeDeleteModal()">Cancel</button>
@@ -226,6 +226,15 @@
     document.getElementById("delOverlay").classList.add("open");
   };
 
+  window.lifecycleSupport = async function(action,id) {
+    if(!confirm('Submit this verified request to support? No payment, subscription or account will be automatically deleted.'))return;
+    try{
+      var r=await fetch(API+'/sites/lifecycle-request',{method:'POST',headers:{'Authorization':'Bearer '+(localStorage.getItem('wcz_token')||''),'Content-Type':'application/json'},body:JSON.stringify({action:action,id:id||null})});
+      var d=await r.json();if(!r.ok||!d.ok)throw Error(d.message||d.error||'Unable to record request');
+      alert(d.message+' Reference: '+(d.reference||''));
+      if(d.url)window.location.href=d.url;
+    }catch(e){alert(e.message)}
+  };
   window.closeDeleteModal = function() {
     document.getElementById("delOverlay").classList.remove("open");
     deleteTarget = null;
@@ -249,6 +258,7 @@
       var data = {}; try { data = await r.json(); } catch(e) {}
 
       if (r.ok) {
+        alert(data.message || "Deletion request accepted. Storage cleanup will be verified.");
         closeDeleteModal();
         // Show a brief toast/notification
         var sub = document.getElementById("subcount");
@@ -449,6 +459,7 @@
           '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>'+
         '</div>'+
       '</div>';
+    if(!DEMO){var privacyBtn=document.createElement('button');privacyBtn.className='btn btn-ghost';privacyBtn.textContent='Request account data deletion';privacyBtn.addEventListener('click',()=>lifecycleSupport('data-deletion'));document.getElementById('grid').after(privacyBtn);}
     var billing=document.createElement("section");
     document.getElementById("grid").after(billing);
     import("/dashboard/billing.js").then(m=>m.mount(billing,true)).catch(()=>{billing.textContent="Payments unavailable. Refresh to retry.";});
@@ -588,11 +599,13 @@
 
     if(!s._is_demo&&!DEMO)actions+='<button class="btn btn-ghost" data-copy="'+esc(s.id)+'">Edit text</button>';
     // Keep sites available until pending payments settle.
-    if (!s._is_demo && !s.pending_purpose) {
+    if (!s._is_demo && !s.pending_purpose && s.status==="draft") {
       actions += '<button class="btn btn-danger" onclick="openDeleteModal(\''+esc(s.id)+'\',\''+esc(s.site_name||s.id)+'\')" title="Delete site">🗑️</button>';
     }
 
-    if (!s._is_demo) {
+    if(!s._is_demo&&s.status==="published"&&s.plan!=="trial")actions+='<button class="btn btn-quiet" onclick="lifecycleSupport(\'subscription-cancellation\',\''+esc(s.id)+'\')">Request cancellation</button>';
+    if(s.status==="deletion_pending")actions='<span>Preview revoked · cleanup pending</span>';
+    if (!s._is_demo && s.status!=="deletion_pending") {
       if (s.pending_purpose) {
         actions += '<a class="btn btn-gold" href="/checkout/?site='+encodeURIComponent(s.id)+'&amp;purpose='+encodeURIComponent(s.pending_purpose)+'">Check payment</a>';
       } else if (s.status==="draft" || s.status==="pending_payment") {

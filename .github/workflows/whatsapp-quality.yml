@@ -1,7 +1,7 @@
 name: WhatsApp conversation checks
 on:
   pull_request:
-    paths: ["api/whatsapp-assistant/**", "api/websites-cozw-auth.js", "api/websites-cozw-render.js", "templates/**", "scripts/*personalization*.mjs"]
+    paths: ["api/whatsapp-assistant/**", "api/websites-cozw-auth.js", "api/websites-cozw-render.js", "templates/**", "scripts/*personalization*.mjs", "scripts/*lifecycle*.mjs", "api/site-lifecycle.inc.js", "api/migrations/017_website_lifecycle.sql", "api/websites-cozw-renewal-cron.js", "api/websitesoutreachadmin.js", "dashboard/**"]
   schedule:
     - cron: '27 3 * * *'
   workflow_dispatch:
@@ -23,5 +23,7 @@ jobs:
       - run: npm install --no-save --no-audit --no-fund miniflare@4.20260730.0
       - run: node scripts/sync-personalization.mjs --check
       - run: node scripts/personalization-smoke.mjs
+      - run: node scripts/sync-lifecycle.mjs --check
+      - run: node scripts/lifecycle-smoke.mjs
       - run: node test.mjs
         working-directory: api/whatsapp-assistant
