@@ -1,3 +1,4 @@
+import {validatedBrief} from './personalization.mjs';
 // Photo-first variant of the salon template. The live page and card share this markup.
 import cormorant from './cormorant-garamond.mjs';
 import jost from './jost.mjs';
@@ -86,7 +87,10 @@ function contrast(hex){
 const sprig='<svg aria-hidden="true" viewBox="0 0 36 46" class="mark" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M18 42C18 29 3 30 3 13C15 14 20 22 18 42ZM18 42C18 30 33 30 33 13C21 14 17 24 18 42ZM18 5Q9 15 18 24Q27 15 18 5Z"/><path d="M5 38Q18 46 31 38"/></svg>';
 const sample='https://assets.websites.co.zw/sites/site_demo_salon/hero/51967376292b_beautytech.webp';
 export function salon(d,base,images,head,shot=false){
- const title=htmlEscape(d.brand);
+ const title=htmlEscape(d.brand),v=validatedBrief(d,d.template);
+ const items=[...v.services,...v.products];
+ const menu=items.map(i=>'<article><h3>'+htmlEscape(i.name)+'</h3>'+(i.price?'<p>US$'+htmlEscape(i.price)+'</p>':'')+'</article>').join('');
+ const details=[v.city,v.hours,v.channel&&v.channel!=='later'?v.channel:''].filter(Boolean).map(htmlEscape).join(' · ');
  const theme=/^#[a-fA-F0-9]{6}$/.test(d.accent)?d.accent:'#b08d57';
  const list=images.filter(x=>x&&x.i!==d.logo);
  const logo=images.find(x=>x?.i===d.logo);
@@ -102,13 +106,13 @@ export function salon(d,base,images,head,shot=false){
   '<header class="nav-bar"><div class="wrap nav-inner"><a class="logo-wrap" href="#home">'+brand+'<span class="logo-text">'+title+'</span></a>'+
   '<nav class="nav-links"><a href="#services">Services</a>'+(other.length?'<a href="#gallery">Gallery</a>':'')+'<a href="#visit">Visit</a></nav>'+
   '<a class="btn btn-book-modal" href="#visit">Book a visit</a></div></header>'+
-  '<main id="home"><section class="hero"><div class="hero-content"><div class="hero-eyebrow">Hair &amp; beauty</div><h1>'+title+'</h1>'+
-  '<p class="hero-sub">Explore our styles, find your next look and plan your salon visit.</p>'+
+  '<main id="home"><section class="hero"><div class="hero-content"><div class="hero-eyebrow">'+htmlEscape(v.city||'Hair & beauty')+'</div><h1>'+title+'</h1>'+
+  '<p class="hero-sub">'+htmlEscape(v.description||v.offer||'')+'</p>'+
   '<div class="hero-actions"><a class="btn" href="'+action+'">'+label+' <span aria-hidden="true">→</span></a><a class="line-link" href="'+(other.length?'#services':'#visit')+'">'+(other.length?'Our services':'Plan a visit')+'</a></div></div>'+
   '<figure class="hero-bg"><img fetchpriority="high" alt="'+title+' — '+(hero?'featured photo':'example salon')+'" src="'+(hero?.src||sample)+'"></figure></section>'+
   gallery+'<section class="services" id="services"><div class="wrap"><span class="sec-eyebrow">Our services</span><h2>Salon menu</h2><div class="menu">'+
-  '<article><h3>Hair styling</h3><p>Explore cuts, styling and finishing touches for everyday wear.</p></article><article><h3>Braids &amp; weaves</h3><p>Choose a style, length and finish for your next appointment.</p></article><article><h3>Special occasions</h3><p>Plan your look for a wedding, celebration or photo shoot.</p></article>'+
-  '</div></div></section><section class="wrap fit" id="visit"><h2>Plan a visit</h2><p>This sample shows where clients can book. Add your hours, services and booking details in the editor.</p><a href="'+base+'/start" class="btn">Set up my website →</a></section></main>'+
-  (shot?'':'<footer class="trial"><span>Demo · Sample services<small> '+(d.n?'Your photos · 24h link':'Sample photos')+'</small></span><a class="btn" href="'+base+'/start">Continue in WhatsApp →</a></footer>')+
+  (menu||'<p>Service information to be added.</p>')+
+  '</div></div></section><section class="wrap fit" id="visit"><h2>Plan a visit</h2><p>'+details+'</p><a href="'+base+'/start" class="btn">Set up my website →</a></section></main>'+
+  (shot?'':'<footer class="trial"><span>Personalized preview<small> '+(d.n?'Your photos · 24h link':'Sample photos')+'</small></span><a class="btn" href="'+base+'/start">Continue in WhatsApp →</a></footer>')+
   '</body></html>';
 }

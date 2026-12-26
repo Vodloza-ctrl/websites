@@ -1,3 +1,4 @@
+import {publicFact} from './personalization.mjs';
 import {model} from './meta.mjs';
 const root='https://www.websites.co.zw/';
 const dashboard=root+'dashboard/customer';
@@ -92,7 +93,45 @@ export function saveBrief(chat){
  return JSON.stringify({stage:chat.step,brief:chat.brief});
 }
 const cities=['Bulawayo','Harare','Gweru','Mutare','Masvingo','Victoria Falls','Chitungwiza','Kadoma','Kwekwe','Chinhoyi','Bindura','Marondera','Hwange','Zvishavane','Beitbridge','Kariba','Norton','Ruwa','Gwanda','Plumtree','Chipinge','Karoi','Chegutu'];
-const cityOf=s=>cities.find(x=>new RegExp('\\b'+x+'\\b','i').test(s));
+// Prefer an explicit positive location and ignore denied alternatives, irrespective of
+// city-list order. Two conflicting affirmative locations need clarification.
+export function cityOf(s) {
+ const hits=cities.flatMap(city=>[...s.matchAll(new RegExp('\\b'+city+'\\b','gi'))].map(m=>({city,index:m.index,end:m.index+m[0].length}))).sort((a,b)=>a.index-b.index);
+ const positive=hits.filter(h=>{
+  const lead=s.slice(0,h.index).split(/[,.!?;\n]|\b(?:but|rather|instead)\b/i).at(-1);
+  return !/\b(?:not|never|didn['’]?t|don['’]?t|isn['’]?t|aren['’]?t|wasn['’]?t|wrong|no)\b/i.test(lead);
+ });
+ const unique=[...new Set(positive.map(h=>h.city))];
+ if (unique.length===1) return unique[0];
+ if (hits.length) return '';
+ // Accept a customer-supplied town outside the built-in list only in an
+ // explicit location statement, not an arbitrary occurrence of "in".
+ const named=s.match(/\b(?:[Bb]ased|[Ll]ocated|[Ss]ituated|[Oo]perating)\s+in\s+([\p{Lu}][\p{L}'’-]*(?:\s+[\p{Lu}][\p{L}'’-]*){0,2})(?=[,.!?;]|$)/u);
+ return named?publicFact(named[1],80):'';
+}
+export function extractBusinessFacts(brief,text) {
+ if(!publicFact(text,1500))return;
+ const town=cityOf(text);
+ if(town)brief.city=town;
+ const split=s=>s.split(/,|\s+and\s+/i).map(v=>publicFact(v.trim(),80)).filter(Boolean).map(name=>({name,price:''}));
+ // Capture independent clauses (including a product AND a service business).
+ const clauses=[...text.matchAll(/\b(?:we|i)\s+(?:also\s+)?(sell|supply|stock|do|offer|provide|speciali[sz]e in)\s+([^.!?;\n]+?)(?=\s*(?:[.!?;\n]|,\s*(?:we|i)\b|\band\s+(?:we|i)\b|$))/gi)];
+ for(const [,verb,value] of clauses){
+  const items=split(value);
+  if(!items.length||/\b(?:website|demo|preview|photos?|pictures?|payment|password|otp)\b/i.test(value))continue;
+  const key=/^(sell|supply|stock)$/i.test(verb)?'products':'services';
+  brief[key]=items;
+ }
+ if(clauses.length&&(brief.products?.length||brief.services?.length))brief.offer=[...(brief.products||[]),...(brief.services||[])].map(i=>i.name).join(', ');
+ if(/\b(?:buy|sell|order|shop)\s+online\b|\bonline (?:shop|store|orders?)\b/i.test(text)){brief.onlineSelling=true;brief.channel='online orders'}
+}
+function namedBusiness(text) {
+ // A name before "in <town>" with a recognised business category and a
+ // factual following clause is an explicit introduction, even on first contact.
+ const m=text.match(/^([\p{L}][\p{L}\p{M}0-9 &'’-]{1,49})\s+(?:based )?in\s+([^,.!?;]+)(?:[,.;]|$)/u);
+ if(!m||!cityOf(text)||!catalog.some(([,re])=>re.test(m[1]))||/^(?:i|we|my|our|a|an|the|change|show)\b/i.test(m[1]))return '';
+ return safeName(m[1]);
+}
 const pitch={
  'beauty-salon':['salon','show your best styles and make it easy to book'],
  'grill-house':['food business','put your menu and ordering details together'],
@@ -117,10 +156,11 @@ const negative=/^(no|nope|not yet|none|skip|no thanks|no i don['’]?t|kwete|hat
 function getName(text,waiting){
  if(question.test(text)&&!/^demo\s*:/i.test(text))return '';
  const explicit=text.match(/^(?:demo|preview|name)\s*:\s*(.+)|(?:\bcalled|\bnamed|\b(?:business|salon|company|shop|school|restaurant|lodge|studio|name) is|it['’]s called|it is called|\binonzi|\blibizwa ngokuthi)\s+(.+)/i);
- if(!waiting&&!explicit)return '';
+ if(!waiting&&!explicit)return namedBusiness(text);
  if(/\b(?:my (?:full )?name is|i am called|i['’]m called|my address|my phone|my number|my email|my password|my bank|my id|account number|my surname|private|confidential|do not share|don['’]?t share)\b/i.test(text))return '';
  let val=(explicit?.[1]||explicit?.[2]||text.replace(/^(?:it['’]s|it is|we are|the name['’]s)\s+/i,'')).trim().replace(/[.!]+$/,'').trim();
  if(explicit)val=val.split(/[.!]\s+|,\s*(?:we|our|offering|specialis)/i)[0];
+ const inline=namedBusiness(text);if(inline)return inline;
  const town=cityOf(val);
  if(town)val=val.replace(new RegExp('(?:,? in |, | based in )'+town+'$','i'),'').trim();
  if(!explicit && (question.test(text)||affirmative.test(text)||negative.test(text)||town?.toLowerCase()===val.toLowerCase()||
@@ -152,7 +192,7 @@ function gather(brief,text,stage){
  if((services.test(list)||stage==='details'&&!yes&&!no&&(!slot||list.length<text.trim().length))&&
    !/^(?:i have|i run|we are|i am|it is|it['’]s|i own|i like|it looks|looks|good|great|nice|lovely|fine|love|thanks|that|can|the demo|not sure|cool|okay|i need|i want|i already|i don|not now|maybe|ok|no|yes|please)\b/i.test(list)&&
    !/\b(whatsapp|bookings?|photos?|hours|call|online|payment|tell me|help|later|website|preview|expensive|details|thanks|show me|cost|time|[Pp]rice)\b/i.test(list)&&!privateText.test(list)&&/^[\p{L}][\p{L} ,&'’/-]{1,79}$/u.test(list))
-   brief.offer=list;
+   {if(!brief.products?.length&&!brief.services?.length)brief.offer=list;}
 }
 
 // Private demos are enquiries. Text sent via wa.me never proves ownership.
@@ -316,7 +356,8 @@ export async function respond(env,chat,m,history=[]) {
   if(chat.category)resetBrief();
   chat.category=match[0];
  }
- if(city)b.city=city;
+ if(city&&(!q||/\b(?:change|correct|based|located|town|say)\b/i.test(text)))b.city=city;
+ if(!q&&(brand||chat.brand))extractBusinessFacts(b,text);
  const trialURL=root+'?intent=trial'+(types.has(chat.category)?'&template='+chat.category:'')+'#start';
  const start=()=>{
   chat.step='trial';
@@ -401,6 +442,9 @@ export async function respond(env,chat,m,history=[]) {
  if(brand){
   if(chat.brand&&chat.brand!==brand){const city=b.city;for(const k of Object.keys(b))delete b[k];if(city)b.city=city}
   chat.brand=brand;
+  extractBusinessFacts(b,text);
+  gather(b,text,'name');
+  if(b.onlineSelling)b.channel='online orders';
   if(!chat.category&&match)chat.category=match[0];
   return say(demo());
  }
