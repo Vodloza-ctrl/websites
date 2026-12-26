@@ -38,6 +38,3 @@ const W=720,H=300;
  await Promise.all(Array.from({length:4},run));
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})
-
-
-

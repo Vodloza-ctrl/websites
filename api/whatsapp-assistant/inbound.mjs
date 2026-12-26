@@ -53,5 +53,3 @@ export async function receive(request, env, ctx) {
   try {await ingest(env,ctx,data);return reply(200,'OK')}
   catch{return reply(503)}
 }
-
-

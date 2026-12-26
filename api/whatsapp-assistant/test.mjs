@@ -172,6 +172,11 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   merchantCalls.push(data);
   if(data.action==='sales-stages')return Response.json({['a'.repeat(32)]:'checkout incomplete',['b'.repeat(32)]:'verified purchase'});
   if(data.action==='shop-orders')return Response.json({link:'test',title:'Shop',rows:[{id:'order123456',status:'paid',total_usd:19}],next:'delivered',total:19});
+  if(data.action==='checkout'&&data.phone==='263777000008'){
+   const demos=['a','b'].map(x=>({ref:x.repeat(16)+'-'+x.repeat(32),title:'Prepared '+x}));
+   if(data.op==='recognize')return Response.json({demos});
+   if(data.op==='view-prepared'&&data.ref===demos[1].ref)return Response.json({url:'https://second.sale.co.zw/?preview_token=fixture'});
+  }
   if(data.action==='checkout'&&data.op==='recognize')return Response.json({owner:data.phone==='263771234567',demos:[]});
   if(data.action==='checkout'&&data.op==='prompt-demo')return Response.json(data.confirm?{status:'requested',reference:'test'}:{brand:'Demo Shop'});
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
@@ -707,6 +712,18 @@ try{
   assert.match(await say('I saw your advert.',{referral:{source_type:'ad',source_id:'321'}}),/sample photos/);
   assert.match(await say('Create my website'),/business name/);
   assert.equal(JSON.parse(await db.prepare('SELECT value FROM control WHERE key=?').bind('sales:'+phone).first('value')).source,'321');
+  {
+   const number='263777000008',before=sent.length;
+   await post([msg('I want to claim my website.',randomUUID(),number)]);await wait(before+1);
+   const menu=sent.at(-1).interactive;
+   assert.match(menu.body.text,/Prepared a.*[\s\S]*Prepared b/);
+   const choice={...msg('',randomUUID(),number),type:'interactive',interactive:{list_reply:menu.action.sections[0].rows[1]}};
+   await post([choice]);await wait(before+2);
+   assert.equal(sent.at(-1).interactive.action.parameters.url,'https://second.sale.co.zw/?preview_token=fixture');
+   assert.doesNotMatch(JSON.stringify(await db.prepare('SELECT * FROM turns WHERE phone=?').bind(number).all()),/preview_token|Prepared b/);
+   await post([{...choice,id:'wamid.'+randomUUID()}]);await wait(before+3);
+   assert.match(sent.at(-1).text.body,/expired/);
+  }
   const lulu=await say('My company is Lulu Beauty Studio in Harare. We do braids, makeup and nails. I want customers to book through WhatsApp.');
   assert.match(lulu,/Lulu Beauty Studio/);
   const details=await db.prepare('SELECT brand,category,step FROM chats WHERE phone=?').bind(phone).first();

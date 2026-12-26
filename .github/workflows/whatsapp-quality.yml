@@ -1,5 +1,7 @@
 name: WhatsApp conversation checks
 on:
+  pull_request:
+    paths: ["api/whatsapp-assistant/**", "api/websites-cozw-auth.js"]
   schedule:
     - cron: '27 3 * * *'
   workflow_dispatch:
@@ -14,7 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: codex/whatsapp-direct-pilot
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:

@@ -112,4 +112,3 @@ export function salon(d,base,images,head,shot=false){
   (shot?'':'<footer class="trial"><span>Demo · Sample services<small> '+(d.n?'Your photos · 24h link':'Sample photos')+'</small></span><a class="btn" href="'+base+'/start">Continue in WhatsApp →</a></footer>')+
   '</body></html>';
 }
-

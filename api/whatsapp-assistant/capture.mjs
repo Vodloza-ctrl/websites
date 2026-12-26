@@ -54,4 +54,3 @@ export async function capture(binding,html){
   finish();
  }
 }
-

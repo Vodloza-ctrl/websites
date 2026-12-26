@@ -1490,6 +1490,17 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    for(const template of ['boutique-fashion','fashion-retail','bold-retail','grocery-fmcg','hardware-store','school-institution']){
      sqlite.prepare('UPDATE sites SET template_id=?,content=? WHERE id=?').run(template,JSON.stringify(draft),demo.id);
      const html=await (await render.fetch(new Request(demo.demo_url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+     if(['school-institution','boutique-fashion'].includes(template)){
+       const editorUrl=demo.demo_url.split('?')[0]+'?preview_token=fixture_editor';
+       const preview=async url=>(await render.fetch(new Request(url),{DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}})).text();
+       for(const url of [demo.demo_url,editorUrl]){
+        assert.match(await preview(url),/WCZ_PROMPT_REF = "[a-p]{16}-[a-p]{32}"/);
+        sqlite.exec('SAVEPOINT expired_access');
+        sqlite.prepare('UPDATE demo_prompt_access SET expires=1 WHERE site_id=?').run(demo.id);
+        assert.match(await preview(url),/WCZ_PROMPT_REF = ""/);
+        sqlite.exec('ROLLBACK TO expired_access; RELEASE expired_access');
+       }
+     }
      assert.deepEqual([...html.matchAll(/class="wcz-prod-card" data-cat="[^"]*" data-id="([^"]+)"/g)].map(m=>m[1]),[second.product.id,simple.product.id,created.product.id],template);
      assert.equal(html.split('class="wcz-main-label"').length,2,template);
      if(template.includes('fashion')){

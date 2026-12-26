@@ -424,4 +424,3 @@ async function manual(e,op,phone,body,requestId,hash){
  await sql(e,'UPDATE turns SET status=?,graph_id=?,error=?,finish=unixepoch() WHERE mid=?',status,id||null,id?null:String(result?.error||'uncertain'),mid).run();
  return json({status});
 }
-

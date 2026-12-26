@@ -435,6 +435,8 @@ async function assist(e,c,m){
       ...demos.map((d,i)=>[(i+1)+'. '+d.title,'prepared '+d.ref]),'Create my website','Talk to Lenni'),model:'merchant'};
     choices.push('Prepared websites');
    }
+   if(!demos.length&&/prepared|claim|made for me|make it mine/i.test(text))
+    return options('I couldn’t verify a current concept for this number. Open the latest preview or ask Lenni to check your contact details.','My websites','Talk to Lenni');
    if(choices.length)return options('Welcome back! What would you like to do?',...choices,'Create my website','My progress','Talk to Lenni');
   }catch{return options('I couldn’t check your websites. Please try again or choose an option.','My websites','Create my website','Talk to Lenni')}
  }
