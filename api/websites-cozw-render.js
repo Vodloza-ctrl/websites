@@ -110,6 +110,15 @@ async function handleRequest(request, env) {
   // ── NEW: public live-preview endpoint (any hostname routed to this
   // worker will do — e.g. preview.websites.co.zw already matches your
   // existing *.websites.co.zw wildcard route, no new CF route needed) ──
+  if (url.pathname === '/personalize') {
+    if (url.origin!=='https://preview.internal'||request.method!=='POST')
+      return new Response(null,{status:404});
+    const body=await request.json().catch(()=>null);
+    if(!body||!KNOWN_TEMPLATE_IDS.has(body.template)||!validatedBrief(body.brief,body.template).business_name)
+      return new Response(null,{status:400});
+    return handleLivePreview(request,env,body);
+  }
+
   if (url.pathname === '/api/live-preview') {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -248,13 +257,43 @@ function addOwnerGallery(html,c,templateId){
   return html.replace(/<section\b[^>]*\bid="contact"[^>]*>|<footer\b|<\/body>/i,tag=>section+tag);
 }
 
+// Do not present sample marketing promises as customer facts. Transform the
+// static layout before interpolating customer content; sample previews remain unchanged.
+function neutralCustomerTemplate(html) {
+  const claims = [
+    ["Pick a service and a time that works for you — no waiting for a reply.","Enquire about service availability."],
+    ["You work directly with experienced advisors — never passed to someone who doesn't know your matter.","Meet the team."],
+    ["Book a free initial consultation. Tell us where you are and what you need.","Enquire about a consultation."],
+    ["Reach us directly on WhatsApp — we respond the same business day.","Contact"],
+    ["We look at your skin or hair honestly, talk through what's realistic, and agree a plan before anything starts.","Services"],
+    ["You leave with a clear routine, not just a receipt — so the result actually lasts between visits.","Enquire about treatment options."],
+    ["The same formulas used in your treatment, for the days in between.","Products"],
+    ["Shop our curated selection — order on WhatsApp and we'll confirm availability.","Enquire about products."],
+    ["Message us on WhatsApp with what you need — we'll confirm price and availability the same day.","Enquire about price and availability."],
+    ["Tell us what you need — quotes, availability, or a call-back — and we'll respond the same day.","Enquire about quotes and availability."],
+    ["Order on WhatsApp — we confirm same day.","Enquire about products."],
+    ["Message us your size and we'll sort you out. Same-day replies, real people.","Enquire about sizes and availability."],
+    ["Books, resources, and gifts — every purchase supports our ministry.","Products"],
+    ["Browse in store or order on WhatsApp -- we'll confirm your size, arrange delivery, and sort payment same day.","Enquire about sizes and availability."],
+    ["Tell us what you want, your size and colour. We reply same day.","Enquire about sizes and colours."],
+    ["“Every dish leaves the kitchen the way we'd serve it to our own family.”",""],
+    ["Properties updated regularly — contact us for the latest availability.","Enquire about property availability."],
+    ["Experienced property professionals ready to help you buy, sell or rent.","Property enquiries"],
+    ["Whether you're buying, renting or selling — we're here to help.","Property enquiries"],
+    ["Serious about a property? Reach us directly — we respond same day.","Enquire about a property."],
+    ["Quality hardware and building supplies","Products and services"]
+  ];
+  for(const [claim,replacement] of claims)html=html.split(claim).join(replacement);
+  return html;
+}
+
 function renderEngine(templateHtml, site, config, extraTokens) {
   const c = site.content || {};
 
   const computed = buildComputedTokens(site, c, config);
   const tokens = { ...computed, ...(extraTokens || {}) };
 
-  let html = templateHtml;
+  let html = c._personalized ? neutralCustomerTemplate(templateHtml) : templateHtml;
 
   for (const def of (config.lists || [])) {
     html = processEach(html, def, c, tokens);
@@ -740,6 +779,12 @@ async function handlePublic(request, env, slug, customDomain) {
   }
   const raw = typeof site.content === 'string' ? JSON.parse(site.content) : site.content;
   const content = normalizeContent(raw, site.template_id);
+  const imported=(raw.content||raw)._brief;
+  if(isPreview&&site.status==='draft'&&imported?.personalized_version===1&&Array.isArray(imported.catalogue)&&!content.products.length){
+    const draftItems=await env.DB.prepare("SELECT name,base_price FROM products WHERE site_id=?1 AND status='draft' ORDER BY position").bind(site.id).all();
+    content.products=(draftItems.results||[]).map(i=>({name:i.name,price:i.base_price?'$'+i.base_price:'',stock:0}));
+  }
+
 
   const seoUrl = new URL(request.url);
   const baseUrl = 'https://'+seoUrl.host;
@@ -938,6 +983,10 @@ async function handlePublic(request, env, slug, customDomain) {
     return new Response(`Template error: ${err.message}`, { status: 500 });
   }
 
+  const personal=(raw.content||raw)._brief;
+  if(personal?.personalized_version===1&&personal.illustrative_hero&&content.hero_image_url===personal.illustrative_hero){
+    html=html.replace(/<\/body>/i,'<p style="text-align:center;font:12px system-ui;padding:8px">Illustrative image — not supplied by this business.</p></body>');
+  }
   if(imageRequest)return makeCard(env,html,imageKey,content,staffImage);
   if(isDemo&&site.is_prospect_demo&&site.status==='draft'&&!site.demo_claimed_at){
     html=cardMeta(html,site,'https://'+cardUrl.hostname+'/_outreach/'+await cardKey(demoToken)+'.jpg');
@@ -1046,28 +1095,43 @@ async function getDemoSiteForTemplate(env, templateId) {
   return row || null;
 }
 
-async function handleLivePreview(request, env) {
+async function handleLivePreview(request, env, privateData=null) {
   try {
     const url = new URL(request.url);
     const q = url.searchParams;
 
-    const businessName = clampPrev(q.get('name'), 120) || 'Your Business';
-    const templateParam = clampPrev(q.get('template'), 40) || '';
+    const businessName = privateData ? validatedBrief(privateData.brief,privateData.template).business_name : clampPrev(q.get('name'), 120) || 'Your Business';
+    const templateParam = privateData?.template || clampPrev(q.get('template'), 40) || '';
     const templateId = KNOWN_TEMPLATE_IDS.has(templateParam) ? templateParam : 'beauty-salon';
 
     const demoSite = await getDemoSiteForTemplate(env, templateId);
-    if (!demoSite) {
+    if (!demoSite && !privateData) {
       return new Response(renderNoDemoYet(businessName), {
         status: 200,
         headers: { 'Content-Type': 'text/html;charset=UTF-8', 'Access-Control-Allow-Origin': '*' },
       });
     }
 
-    const raw = typeof demoSite.content === 'string' ? JSON.parse(demoSite.content) : demoSite.content;
+    const raw = typeof demoSite?.content === 'string' ? JSON.parse(demoSite.content) : demoSite?.content||{};
     const normalized = normalizeContent(raw, templateId);
     const originalName = normalized.business_name || normalized.name || '';
 
-    let renamed = deepReplaceName(normalized, originalName, businessName);
+    let renamed;
+    if(privateData){
+      const source=privateData.images||{};
+      const safe=u=>typeof u==='string'&&/^https:\/\/api\.websites\.co\.zw\/webhooks\/whatsapp\/demo\/[a-f0-9]{32}\/[0-5]$/.test(u)?u:'';
+      const images={gallery:Array.isArray(source.gallery)?source.gallery.slice(0,6).map(safe).filter(Boolean):[],hero:safe(source.hero),logo:safe(source.logo)};
+      const stock=images.hero?'':sampleIllustration(raw);
+      if(stock){images.hero=stock;if(!images.gallery.length)images.gallery=[stock];}
+      const c=personalizedContent(privateData.brief,templateId,images);
+      const theme={palette:normalized.theme?.palette||'',font_pair:normalized.theme?.font_pair||''};
+      if(/^#[a-f0-9]{6}$/i.test(privateData.brief.accent))theme.custom_accent=privateData.brief.accent;
+      renamed=normalizeContent({theme,content:c},templateId);
+      Object.assign(renamed,{hero_headline:c.hero_headline,hi_hero_headline:c.hi_hero_headline,hero_eyebrow:c.hero_eyebrow,hero_subtext:c.hero_subtext||c.business_name});
+      renamed._personalized=true;
+      renamed._illustrativeHero=stock;
+    }else{
+    renamed = deepReplaceName(normalized, originalName, businessName);
     renamed.business_name = businessName;
     renamed.name = businessName;
 
@@ -1107,6 +1171,8 @@ async function handleLivePreview(request, env) {
           admissions:'Contact the school to confirm places and entry requirements.',
           steps:'Enquire about a place\nRequest an application form\nArrange a school visit'};
       }
+    }
+
     }
 
     const fakeSite = {
@@ -1153,6 +1219,10 @@ async function handleLivePreview(request, env) {
     html = mountMusic(html,renamed,templateId);
     html = applyAppearance(html, templateId, q.get('appearance') || rawTheme.appearance, rawTheme.custom_accent);
     if(templateId==='school-institution')html=schoolStyle(html,renamed,false);
+    if(privateData){
+      html=appendCustomerFacts(html,renamed,privateData.brief,templateId);
+      return new Response(html,{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'}});
+    }
     return new Response(html, {
       headers: {
         'Content-Type': 'text/html;charset=UTF-8',
@@ -1162,6 +1232,7 @@ async function handleLivePreview(request, env) {
     });
   } catch (err) {
     console.error('Live preview error:', err);
+    if(privateData)return new Response('Personalized preview temporarily unavailable',{status:503});
     return new Response(
       `<!DOCTYPE html><html><head><meta charset="UTF-8"></head>
        <body style="font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f7f7f8;color:#666">
@@ -1170,6 +1241,16 @@ async function handleLivePreview(request, env) {
       { status: 200, headers: { 'Content-Type': 'text/html;charset=UTF-8' } }
     );
   }
+}
+
+// A common factual section handles information a particular template has no slot for.
+function appendCustomerFacts(html,c,brief,template){
+ const b=validatedBrief(brief,template);
+ const list=(title,items)=>items.length?'<div><h3>'+title+'</h3><ul>'+items.map(i=>'<li>'+esc(i.name)+(i.price?' · US$'+esc(i.price):'')+'</li>').join('')+'</ul></div>':'';
+ const facts='<section id="customer-business-details" style="padding:2rem 5%;background:#fff;color:#202020;font:16px/1.6 system-ui"><h2>'+esc(b.business_name)+'</h2>'+
+ [b.city,b.description,b.hours,b.channel&&b.channel!=='later'?b.channel:''].filter(Boolean).map(v=>'<p>'+esc(v)+'</p>').join('')+
+ list('Products',b.products)+list('Services',b.services)+(c._illustrativeHero&&!html.includes(c._illustrativeHero)?'<figure><img style="max-width:100%;height:auto" alt="Illustrative image" src="'+esc(c._illustrativeHero)+'"></figure>':'')+(c._illustrativeHero?'<p><small>Illustrative photo — not a photograph supplied by this business.</small></p>':'')+'</section>';
+ return html.replace(/<\/body>/i,()=>facts+'</body>');
 }
 
 function deepReplaceName(value, fromName, toName) {
@@ -3590,11 +3671,11 @@ async function buildTemplateExtras(c, site, config, env) {
     // Advisory firm page copy fields
     extras.services_eyebrow = c.services_eyebrow || 'What we do';
     extras.services_heading = c.services_heading || 'Our services';
-    extras.services_intro = c.services_intro || 'Clear guidance and dependable expertise, tailored to what you need.';
+    extras.services_intro = c.services_intro || (c._personalized?'':'Clear guidance and dependable expertise, tailored to what you need.');
     extras.team_subtext = c.team_subtext || "You work directly with our team — never passed to someone unfamiliar with your case.";
     extras.why_heading = c.why_heading || 'Here to help, every step of the way.';
     extras.contact_heading = c.contact_heading || "Let's talk about what you need.";
-    extras.contact_intro = c.contact_intro || 'Book a free initial consultation. Tell us where you are and what you need.';
+    extras.contact_intro = c.contact_intro || (c._personalized?'':'Book a free initial consultation. Tell us where you are and what you need.');
 
     // Bookable services
     const bookableServices = Array.isArray(c.booking_services) ? c.booking_services : [];
@@ -4004,11 +4085,11 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.hero_image_url = c.hero_image_url || c.hero_image || c.images?.hero || '';
     extras.hero_eyebrow = c.hero_eyebrow || c.tagline || 'Hair . Nails . Skin';
     extras.hero_headline = c.hero_headline || 'Where you leave feeling beautiful.';
-    extras.hero_subtext = c.hero_subtext || 'Expert stylists, honest prices, same-day bookings on WhatsApp.';
-    extras.hero_badge = c.hero_badge || 'Walk-ins welcome . Mon-Sat';
-    extras.services_intro = c.services_intro || 'Honest prices, no surprises. Walk-ins welcome when we have space.';
+    extras.hero_subtext = c.hero_subtext || (c._personalized?'':'Expert stylists, honest prices, same-day bookings on WhatsApp.');
+    extras.hero_badge = c.hero_badge || (c._personalized?'':'Walk-ins welcome . Mon-Sat');
+    extras.services_intro = c.services_intro || (c._personalized?'':'Honest prices, no surprises. Walk-ins welcome when we have space.');
     extras.team_heading = c.team_heading || 'Meet the team';
-    extras.team_subtext = c.team_subtext || 'Every stylist is trained, certified and passionate about their craft.';
+    extras.team_subtext = c.team_subtext || (c._personalized?'':'Every stylist is trained, certified and passionate about their craft.');
     extras.cta_heading = c.cta_heading || 'Ready to treat yourself?';
     extras.cta_subtext = c.cta_subtext || "Book on WhatsApp and we'll confirm your slot right away.";
     extras.map_embed_url = c.map_embed_url || c.contact?.map_embed_url || '';
@@ -4986,7 +5067,7 @@ async function buildTemplateExtras(c, site, config, env) {
 
     extras.hero_eyebrow = c.hero_eyebrow || (c.location ? c.location + ' · Open Daily' : 'Open Daily');
     extras.hero_headline = c.hero_headline || 'Fresh today. Family priced.';
-    extras.hero_subtext = c.hero_subtext || c.about || 'Vegetables, groceries and household essentials, stocked daily.';
+    extras.hero_subtext = c.hero_subtext || c.about || (c._personalized?'':'Vegetables, groceries and household essentials, stocked daily.');
 
     const products = await getStoreProducts(env, site.id, c.products,c.theme);
     const cats = Array.isArray(c.categories) && c.categories.length ?
@@ -5064,7 +5145,7 @@ async function buildTemplateExtras(c, site, config, env) {
 
     extras.hero_eyebrow = c.hero_eyebrow || 'Premium Hardware Solutions';
     extras.hero_headline = c.hero_headline || 'Quality Tools & Hardware';
-    extras.hero_subtext = c.hero_subtext || c.about || 'Professional-grade hardware and tools for every project.';
+    extras.hero_subtext = c.hero_subtext || c.about || (c._personalized?'':'Professional-grade hardware and tools for every project.');
     extras.hero_cta_label = c.hero_cta_label || 'Shop Now';
     extras.hero_secondary_label = c.hero_secondary_label || 'View Specials';
 
@@ -5464,7 +5545,7 @@ async function buildTemplateExtras(c, site, config, env) {
     }
 
     extras.contact_heading = c.contact_heading || 'Let\'s talk.';
-    extras.contact_intro = c.contact_intro || 'We reply the same day — drop us a message.';
+    extras.contact_intro = c.contact_intro || (c._personalized?'':'We reply the same day — drop us a message.');
     extras.unique_selling_point = c.unique_selling_point || c.usp || '';
 
     // Build ordered sections HTML
@@ -5911,7 +5992,7 @@ async function buildTemplateExtras(c, site, config, env) {
     extras.has_give = true;
     extras.give_eyebrow = c.give_eyebrow || 'Partner With Us';
     extras.give_heading = c.give_heading || 'Your giving changes lives';
-    extras.give_text = c.give_text || 'Every contribution supports our feeding programme, school bursaries, and community outreach. Give once or set up a monthly partnership.';
+    extras.give_text = c.give_text || (c._personalized?'':'Every contribution supports our feeding programme, school bursaries, and community outreach. Give once or set up a monthly partnership.');
     extras.give_button_label = c.give_button_label || 'Give Online →';
     extras.give_wa_number = c.give_wa_number || c.whatsapp || c.phone || '';
 
@@ -6200,7 +6281,7 @@ async function buildTemplateExtras(c, site, config, env) {
     <div class="give-band reveal">
       <div class="eyebrow">${esc(extras.give_eyebrow || 'Partner With Us')}</div>
       <h2>${esc(extras.give_heading || 'Your giving changes lives')}</h2>
-      <p>${esc(extras.give_text || 'Every contribution supports our feeding programme, school bursaries, and community outreach. Give once or set up a monthly partnership.')}</p>
+      <p>${esc(extras.give_text || (c._personalized?'Giving information':'Every contribution supports our feeding programme, school bursaries, and community outreach. Give once or set up a monthly partnership.'))}</p>
       ${extras.has_whatsapp ? `<a href="${esc(extras.wa_href_general)}?text=${encodeURIComponent('Hello, I would like to give to the church.')}" class="btn btn-white" target="_blank" rel="noopener">${esc(extras.give_button_label || 'Give via WhatsApp →')}</a>` : `<a href="#contact" class="btn btn-white">${esc(extras.give_button_label || 'Give Online →')}</a>`}
     </div>
   </div>
@@ -8922,6 +9003,10 @@ function normalizeContent(raw, templateId) {
     staff_count: inner.staff_count || '',
   };
 
+  if(inner._brief?.personalized_version===1){
+    normalized._personalized=true;
+    for(const k of ['hero_headline','hi_hero_headline','hero_eyebrow','hero_subtext'])if(typeof inner[k]==='string')normalized[k]=inner[k];
+  }
   // hospitality-inn / lodge / hotel: layer in tenant-set text overrides
   if (HOSP_TEMPLATE_IDS.has(templateId)) {
     for (const _k of HOSP_TEXT_KEYS) {
@@ -9121,7 +9206,7 @@ function buildHospitalityExtras(c, site, config) {
   extras.nav_cta_label = L('nav_cta_label', (config && config.navCtaLabel) || 'Reserve');
 
   extras.hi_hero_headline = L('hero_headline', L('hi_hero_headline', cfgTokens.hi_hero_headline || 'Your Private Retreat'));
-  extras.hi_hero_subtext = L('hero_subtext', L('hi_hero_subtext', cfgTokens.hi_hero_subtext || 'A calm, comfortable stay — book directly with us on WhatsApp.'));
+  extras.hi_hero_subtext = L('hero_subtext', L('hi_hero_subtext', c._personalized?'':cfgTokens.hi_hero_subtext || 'A calm, comfortable stay — book directly with us on WhatsApp.'));
   extras.hero_cta_label = L('hero_cta_label', 'Reserve Your Stay');
   extras.hero_secondary_label = L('hero_secondary_label', 'Explore Rooms');
   extras.scroll_label = 'Scroll';
@@ -10016,3 +10101,70 @@ async function artistStreams(content,cache){
     return text;
   }catch{return ''}
 }
+
+// BEGIN CUSTOMER PERSONALIZATION (generated)
+// Canonical customer facts. This module is also embedded into the two standalone
+// Workers by scripts/sync-personalization.mjs (manual dashboard deployments).
+// No AI copy or sample business data is a source of customer facts.
+function publicFact(value, max = 500) {
+  if (typeof value !== 'string') return '';
+  const s = value.trim().replace(/\s+/g, ' ');
+  if (!s || s.length > max || /[<>"`{}\\\u0000-\u001f]|@|https?:|www\.|\[private\]|\b(?:password|passcode|otp|pin|secret)\b|(?:\d[ .-]?){7}/i.test(s)) return '';
+  return s;
+}
+function validatedBrief(input = {}, template = input?.template) {
+  if(!input||typeof input!=='object'||Array.isArray(input))input={};
+  const text = (v, n) => publicFact(v, n);
+  const list = a => Array.isArray(a) ? a.slice(0, 20).map(v => {
+    const name = text(typeof v === 'string' ? v : v?.name || v?.title, 80);
+    const price = String(v?.price ?? '');
+    return name ? {name, price: /^\d{1,4}(?:\.\d{1,2})?$/.test(price) ? price : ''} : null;
+  }).filter(Boolean) : [];
+  let products = list(input.products), services = list(input.services);
+  const retail = ['bold-retail','grocery-fmcg','hardware-store','fashion-retail','boutique-fashion'].includes(template);
+  const legacy = list(input.items?.length ? input.items : text(input.offer, 500).split(/,|\s+and\s+/i));
+  if (!products.length && !services.length) {
+    if (input.itemType === 'products' || (!input.itemType && retail)) products = legacy;
+    else services = legacy;
+  }
+  return {
+    version: 1, business_name: text(input.brand || input.business_name, 120),
+    industry: text(template, 60), city: text(input.city, 80),
+    description: text(input.description, 1000), hours: text(input.hours, 150),
+    channel: text(input.channel, 50), products, services,
+    offer: text(input.offer, 500), onlineSelling: input.onlineSelling === true,
+    accent: /^#[a-f0-9]{6}$/i.test(input.accent) ? input.accent : '',
+  };
+}
+function personalizedContent(input, template, images = {gallery: []}) {
+  const b = validatedBrief(input, template);
+  const item = i => ({name:i.name,title:i.name,price:i.price ? '$'+i.price : ''});
+  const services = b.services.map(item), products=b.products.map(item);
+  const grill = ['grill-house','grill-market','grill-noir','grill-frame'].includes(template);
+  const hospitality = ['hospitality-inn','hospitality-sands','hospitality-wild'].includes(template);
+  const names = [...b.products,...b.services].map(i=>i.name);
+  const about = b.description || (names.length ? names.join(', ') : '');
+  return {
+    business_name:b.business_name, name:b.business_name, location:b.city, address:b.city,
+    about, tagline:b.business_name, hero_headline:b.business_name, hi_hero_headline:b.business_name,
+    hero_eyebrow:b.city || b.business_name, hero_subtext:about,
+    hours:b.hours, contact:{}, images, services, products,
+    ...(grill ? {menu:[...products,...services]} : {}),
+    ...(template==='school-institution' ? {programmes:services} : {}),
+    ...(hospitality ? {experiences:services} : {}),
+    reviews_enabled:false,press_enabled:false,articles_enabled:false,newsletter_enabled:false,
+    _brief:{personalized_version:1,business_name:b.business_name,industry:template,city:b.city,
+      description:b.description,services:b.services.map(i=>i.name),catalogue:b.products,
+      service_items:b.services, hours:b.hours,channel:b.channel,online_selling:b.onlineSelling,offer:b.offer},
+  };
+}
+// Only a presentation image may be borrowed from a public sample, never sample
+// copy, logo, products, testimonials, addresses or staff. No external arbitrary URL.
+function sampleIllustration(raw) {
+  if (typeof raw === 'string') { try {raw=JSON.parse(raw)} catch {return ''} }
+  const c=raw?.content || raw || {};
+  const first=a=>Array.isArray(a)?a.map(x=>typeof x==='string'?x:x?.url||x?.thumbnail):[];
+  return [c.images?.hero,c.hero_image,c.hero_image_url,c.about_image,...first(c.images?.gallery),...first(c.gallery)].find(u=>
+    typeof u==='string' && /^https:\/\/(?:assets\.websites\.co\.zw|images\.unsplash\.com)\/[^\s<>"'`{}]+$/i.test(u)) || '';
+}
+// END CUSTOMER PERSONALIZATION

@@ -1,7 +1,7 @@
 name: WhatsApp conversation checks
 on:
   pull_request:
-    paths: ["api/whatsapp-assistant/**", "api/websites-cozw-auth.js"]
+    paths: ["api/whatsapp-assistant/**", "api/websites-cozw-auth.js", "api/websites-cozw-render.js", "templates/**", "scripts/*personalization*.mjs"]
   schedule:
     - cron: '27 3 * * *'
   workflow_dispatch:
@@ -21,5 +21,7 @@ jobs:
         with:
           node-version: 24
       - run: npm install --no-save --no-audit --no-fund miniflare@4.20260730.0
+      - run: node scripts/sync-personalization.mjs --check
+      - run: node scripts/personalization-smoke.mjs
       - run: node test.mjs
         working-directory: api/whatsapp-assistant

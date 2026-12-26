@@ -204,10 +204,15 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   }
   return Response.json(data.action==='status'?{status:'linked',site:{site_name:'Test Merchant',status:'published',plan:'starter'}}:{status:data.action==='prove'?'confirm':'off'});
  },RENDERER:async req=>{
-   const u=new URL(req.url);assert.equal(u.hostname,'preview.websites.co.zw');assert.equal(u.pathname,'/api/live-preview');
-   assert.equal(u.searchParams.get('name'),'Bloom Studio');assert.equal(req.headers.has('cookie'),false);
-   assert.equal(req.headers.has('Authorization'),false);
-   return new Response('<!doctype html><html><head><title>Preview</title></head><body><section class="hero"><img class="hero-bg" src="demo.jpg"></section><script>alert(1)</script></body></html>',{headers:{'content-type':'text/html'}});
+   const u=new URL(req.url);assert.equal(u.hostname,'preview.internal');assert.equal(u.pathname,'/personalize');assert.equal(req.method,'POST');
+   assert.equal(req.headers.has('cookie'),false);assert.equal(req.headers.has('Authorization'),false);
+   const data=await req.json();assert.ok(data.brief.brand);assert.ok(data.template);
+   if(data.brief.brand==='Tameka Butchery'){
+    assert.equal(data.brief.city,'Gwanda');assert.equal(data.brief.products.length,4);
+    assert.equal(data.brief.services[0].name,'braai shisanyama catering services');
+    assert.equal(data.brief.onlineSelling,true);
+   }
+   return new Response('<!doctype html><html><head><title>Preview</title></head><body><section class="hero"><h1>'+data.brief.brand+'</h1><p>'+[data.brief.city,...data.brief.products.map(i=>i.name),...data.brief.services.map(i=>i.name)].join(' · ')+'</p><img class="hero-bg" src="'+(data.images.hero||'https://assets.websites.co.zw/example-illustration.jpg')+'"></section><script>alert(1)</script></body></html>',{headers:{'content-type':'text/html'}});
   }},
  outboundService:async req=>{
   const u=new URL(req.url);
@@ -850,6 +855,34 @@ try{
   assert.equal((await ticket()).status,'Open');
   console.log('Urgent case, status, staff assignment, bot resume, payment hold, resolution and reopen passed');
   console.log('Christmas ad, salon demo, approval, local choices, own domain, .com, checkout and resume passed');
+ }
+ // Exact reported incident through signed webhook, persisted demo, revisions and checkout transfer.
+ {
+  const phone='263777000111';
+  const say=async text=>{const n=sent.length;await post([msg(text,randomUUID(),phone)]);await wait(n+1);return sent.at(-1)};
+  const demoId=r=>r.interactive.action.parameters.url.split('/').at(-1);
+  const brief=async id=>JSON.parse(await db.prepare('SELECT value FROM control WHERE key=?').bind('brief:'+id).first('value'));
+  let r=await say('Tameka Butchery in Gwanda, we sell beef, poultry,pork and veal. We also do braai shisanyama catering services. I want customers to buy online');
+  const first=demoId(r),original=await brief(first);
+  assert.equal(original.city,'Gwanda');assert.equal(original.products.length,4);assert.equal(original.services[0].name,'braai shisanyama catering services');
+  const page=await (await mf.dispatchFetch(r.interactive.action.parameters.url)).text();
+  assert.match(page,/Gwanda/);assert.match(page,/beef/);assert.match(page,/braai shisanyama/);assert.match(page,/example-illustration.jpg/);
+  assert.doesNotMatch(page,/Bulawayo|<script>/);
+  r=await say("Can you change to say Gwanda, I didn't say we are in Bulawayo");
+  const revised=demoId(r);
+  assert.notEqual(revised,first);assert.equal((await brief(revised)).city,'Gwanda');
+  assert.deepEqual((await brief(revised)).products,original.products);
+  const n=sent.length;await post([pictured(1,phone)]);await wait(n+1);
+  r=await say('USE PHOTOS');const final=demoId(r);assert.notEqual(final,revised);
+  const photoPage=await (await mf.dispatchFetch(r.interactive.action.parameters.url)).text();
+  assert.match(photoPage,/data:image|\/demo\/[a-f0-9]+\/0/);assert.doesNotMatch(photoPage,/Bulawayo|example-illustration.jpg/);
+  await say('APPROVE DESIGN');await say('tamekafixture.co.zw');await say('CONFIRM DOMAIN');
+  const native=JSON.parse(await db.prepare('SELECT value FROM control WHERE key=?').bind('native:'+phone).first('value'));
+  const manifest=await (await mf.dispatchFetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret:native.secret})})).json();
+  assert.equal(manifest.id,final);assert.equal(manifest.city,'Gwanda');assert.equal(manifest.n,1);assert.deepEqual(manifest.products,original.products);
+  assert.equal(manifest.services[0].name,'braai shisanyama catering services');assert.equal(manifest.onlineSelling,true);
+  assert.equal(manifest.direct.names[0],'tamekafixture.co.zw');
+  console.log('Tameka signed webhook, exact correction, customer photo, design approval and checkout transfer passed');
  }
  await db.prepare("DELETE FROM control WHERE key='matched_phone'").run();
  await db.prepare("UPDATE control SET value='off' WHERE key='mode'").run();

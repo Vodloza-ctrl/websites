@@ -462,9 +462,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   const draft=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(id);
   assert.equal(draft.status,'draft');
   const {theme,content}=JSON.parse(draft.content);
-  assert.equal(content.about,'Studio copy');
+  assert.equal(content.about,'Original brief'); // Customer facts, not unverified generated copy.
   assert.equal(content._brief.description,'Original brief');
-  assert.equal(content.tagline,'Studio headline');
+  assert.equal(content.tagline,'Test Studio');
   assert.equal(theme.font_pair,'garamond-jost');
   assert.equal(theme.custom_accent,'#123456');
   assert.equal(content.domain_preference,'.com');
@@ -481,6 +481,21 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   manifest={...manifest,id:'retail',concept:false,template:'bold-retail',offer:'Shoes and bags',n:0};
   const retail=await(await run()).json();
   assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM products WHERE site_id=? AND status='draft'").get(retail.id).n,2);
+  const {catalog}=await import('../api/whatsapp-assistant/sales.mjs');
+  const towns=['Gwanda','Mutare','Harare','Norton','Kariba','Hwange','Kwekwe','Ruwa','Gweru','Kadoma','Chinhoyi','Bindura','Marondera','Masvingo','Beitbridge'];
+  for(const [i,[template]] of catalog.entries()){
+    const brand='Verified Fixture '+i,city=towns[i],service='Service '+i,product='Product '+i;
+    manifest={id:'personalized-fixture-'+i,phone:'15550000000',brand,template,city,description:'Verified description '+i,hours:'8am to 4pm',channel:'online orders',onlineSelling:true,services:[{name:service}],products:[{name:product,price:'21'}],n:1,logo:-1,cover:0,copyAbout:'Unverified sample copy'};
+    const result=await run();assert.equal(result.status,200,template);
+    const savedId=(await result.json()).id;
+    const row=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(savedId),data=JSON.parse(row.content).content;
+    assert.equal(row.status,'draft');assert.equal(row.template_id,template);assert.equal(data.business_name,brand);assert.equal(data.location,city);assert.equal(data.about,manifest.description);
+    assert.equal(data._brief.service_items[0].name,service);assert.equal(data._brief.catalogue[0].name,product);assert.equal(data._brief.online_selling,true);
+    assert.equal(data.hours,manifest.hours);assert.equal(data.images.gallery.length,1);assert.equal(data.images.hero,data.images.gallery[0]);
+    assert.equal(sqlite.prepare("SELECT name FROM products WHERE site_id=? AND status='draft'").get(savedId).name,product);
+    assert.equal((await(await run()).json()).id,savedId);
+  }
+  console.log('Verified customer draft import across every WhatsApp template passed');
   console.log('Verified account, consent, media, theme, products, duplicate recovery and ownership passed');
 }
 // Domain queue. All DNS, HTTPS, payment and registrar calls use local fixtures.
@@ -1356,6 +1371,32 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.equal(sqlite.prepare('SELECT count(*) n FROM preview_tokens WHERE site_id=?').get(row.id).n,0);
   console.log('Verified Outreach transfer, identity, same-name isolation, content and replay passed');
   console.log('Native order OTP scope, wrong code, expiry, replay, sender isolation, masked alternate payer, duplicate pay, both tiers, paid links, receipts and revocation passed');
+  // Checkout-path verification for each template using distinct test identities.
+  // Never call pay here: quote only, with the in-memory email and provider stubs.
+  const {catalog}=await import('../api/whatsapp-assistant/sales.mjs');
+  const towns=['Gwanda','Mutare','Harare','Norton','Kariba','Hwange','Kwekwe','Ruwa','Gweru','Kadoma','Chinhoyi','Bindura','Marondera','Masvingo','Beitbridge'];
+  const initialPrompts=prompts;
+  for(const [i,[template]] of catalog.entries()){
+    const sender='2637798'+String(i).padStart(5,'0'),email='personalize-'+i+'@example.test',secret=crypto.randomUUID().replaceAll('-','');
+    const city=towns[i],brand='Checkout Fixture '+i,service='Service '+i,product='Product '+i;
+    manifest={phone:sender,brand,template,id:crypto.randomUUID().replaceAll('-',''),city,description:'Customer verified description '+i,hours:'8am to 5pm',channel:'online orders',onlineSelling:true,services:[{name:service}],products:[{name:product,price:'12'}],n:1,logo:-1,cover:0,direct:{tld:'.co.zw',names:['personalizationfixture'+i+'.co.zw']}};
+    const call=async(op,extra={})=>(await dir.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:sender,action:'checkout',op,ts:Math.floor(Date.now()/1000),...extra})}))).json();
+    const requested=await call('request',{secret,email});
+    assert.equal(requested.ok,true,template+' verification request');
+    const verified=await call('verify',{secret,code});
+    assert.ok(verified.site,template+' account verification: '+JSON.stringify(verified));
+    const saved=sqlite.prepare('SELECT * FROM sites WHERE id=?').get(verified.site);
+    const content=JSON.parse(saved.content).content;
+    assert.equal(content.business_name,brand);assert.equal(content.location,city);assert.equal(content.about,manifest.description);
+    assert.equal(content._brief.service_items[0].name,service);assert.equal(content._brief.catalogue[0].name,product);
+    assert.equal(content._brief.online_selling,true);assert.equal(content.images.hero,content.images.gallery[0]);
+    const quote=await call('quote',{site:verified.site,payer:sender});assert.equal(quote.amount,25,template+' checkout quote');
+    assert.equal(sqlite.prepare('SELECT content FROM sites WHERE id=?').get(verified.site).content,saved.content);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM payments WHERE site_id=?').get(verified.site).n,0);
+  }
+  assert.equal(prompts,initialPrompts);
+  console.log('Verified email, persisted personalized facts and checkout quote for all 15 WhatsApp templates passed; no prompts sent');
+
  }finally{globalThis.fetch=before}
 }
 // Never use network Paynow or customer data in these tests.
