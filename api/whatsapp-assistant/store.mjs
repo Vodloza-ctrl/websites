@@ -189,9 +189,11 @@ export async function drain(e,phone){
    if(model==='withdraw')await sql(e,"DELETE FROM control WHERE key IN (?,?,?) OR key LIKE ?",'sales:'+phone,'buttons:'+phone,'native:'+phone,'draft:'+phone+':%').run();
    if(model==='withdraw'&&e.MERCHANT)await merchantCall(e,{phone,action:'unlink'});
    const status=output?'sending':'silent';
+   const milestone=response.card?'preview':m.milestone;
    const claim=await e.DB.batch([
     sql(e,"UPDATE turns SET output=?,status=?,model=?,kind=?,input=?,finish=unixepoch() WHERE seq=? AND status='queued' AND EXISTS(SELECT 1 FROM chats WHERE phone=? AND lease=? AND revision=? AND until_at>unixepoch()) AND EXISTS(SELECT 1 FROM control WHERE key='mode' AND value='inbound')",model==='merchant'&&output?'[Merchant account reply]':output,status,model,model==='merchant'?'merchant':m.kind,m.input,m.seq,phone,lease,chat.revision),
     sql(e,"UPDATE chats SET category=?,brand=?,step=?,lang=?,state=?,until_at=unixepoch()+60 WHERE phone=? AND lease=? AND revision=? AND changes()=1",chat.category,chat.brand,saveBrief(chat),chat.lang,chat.state,phone,lease,chat.revision),
+    ...(milestone?[sql(e,"INSERT OR IGNORE INTO control(key,value) SELECT ?,unixepoch() WHERE changes()=1",'milestone:'+milestone+':'+m.seq)]:[]),
     ...(ticket?[sql(e,"INSERT OR REPLACE INTO control(key,value) SELECT ?,? WHERE changes()=1",'case:'+phone,JSON.stringify(ticket))]:[])
    ]);
    if(!claim[0].meta.changes)break;
@@ -228,6 +230,7 @@ export async function recover(e,cleanup){
   sql(e,"DELETE FROM chats WHERE last_in<unixepoch()-2592000 AND state!='stopped' AND NOT EXISTS(SELECT 1 FROM control WHERE key='case:'||chats.phone AND json_extract(value,'$.status')!='Resolved')"),
   sql(e,"DELETE FROM receipts WHERE ts<unixepoch()-2592000"),
   sql(e,"DELETE FROM control WHERE (key LIKE 'buttons:%' OR key LIKE 'draft:%' OR key LIKE 'native:%' OR key LIKE 'route:%') AND json_extract(value,'$.expires')<=unixepoch()"),
+  sql(e,"DELETE FROM control WHERE key LIKE 'milestone:%' AND CAST(value AS INTEGER)<unixepoch()-604800"),
   sql(e,"DELETE FROM control WHERE key LIKE 'studio:%' AND CAST(value AS INTEGER)<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')<=unixepoch()"),
   sql(e,"DELETE FROM control WHERE key LIKE 'trial:%' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.expires') END<=unixepoch()"),

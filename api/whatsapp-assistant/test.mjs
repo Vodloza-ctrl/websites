@@ -526,6 +526,8 @@ try{
   await simulateStage('a');
   const report=await (await staffCall('list')).json();
   assert.ok(report.metrics.attempts>0);
+  assert.ok(report.metrics.inbound>0&&report.metrics.previews>0);
+  assert.equal(report.metrics.buyers,undefined);
   assert.equal(report.rows.find(r=>r.phone===phone).follow,true);
   await simulateStage('b');
   assert.equal((await staffCall('manual',{...tpl,follow:true})).status,409);

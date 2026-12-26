@@ -267,7 +267,7 @@ async function salesFlow(e,c,m){
   if(!/^resume/.test(text)||!state.direct){
    state.demo=demo.id;
    delete state.direct;
-   await save('design approved');
+   await save('design approved');m.milestone='approval';
    return reply('Design for '+c.brand+' selected. '+prompt);
   }
  }
@@ -279,11 +279,11 @@ async function salesFlow(e,c,m){
    const secret=uuid();
    await remember(e,await transferKey(secret),{phone:c.phone,id:state.site,brand:c.brand,template:c.category,
     outreach:state.outreach,concept:true,direct:state.direct,expires:clock()+1800});
-   return beginOrder(e,c,state,secret);
+   m.milestone='checkout';return beginOrder(e,c,state,secret);
   }
   const result=await trial(e,c,state.demo,state.direct);
   if(!result?.contact)return result;
-  return beginOrder(e,c,state,result.contact.url.split('#')[1]);
+  m.milestone='checkout';return beginOrder(e,c,state,result.contact.url.split('#')[1]);
  }
  if(!matches.length&&!own)return;
  let names=own?[own[1]]:matches;
@@ -418,7 +418,7 @@ async function assist(e,c,m){
   }
   return options('What’s your business name, what do you do and which town are you in? I can prepare a preview with sample photos.','See prices','Talk to Lenni');
  }
- if(e.MERCHANT&&/^(?:hi|hie|hey|hello|good morning|good afternoon|good evening|prepared websites?|my demos?|i saw the website you made for me|i like the website|how do i make it mine|i want to claim (?:it|my website)|claim my website|view my website|can you change the pictures)[!.? ]*$/i.test(text)){
+ if(e.MERCHANT&&!(c.brief.outreach&&/^can you change the pictures/i.test(text))&&/^(?:hi|hie|hey|hello|good morning|good afternoon|good evening|prepared websites?|my demos?|i saw the website you made for me|i like the website|how do i make it mine|i want to claim (?:it|my website)|claim my website|view my website|can you change the pictures)[!.? ]*$/i.test(text)){
   try{
    const profile=await orderAPI(e,c,m,'recognize');
    const n=await getState(e,'native:'+c.phone);
@@ -564,7 +564,10 @@ export async function prepare(e,c,m,history){
     await remember(e,'sales:'+c.phone,{stage:'review',outreach:ref,site:r.id,until:clock()+1800});
     return options(r.brand+' · Is this the design you want? Approve it to choose a domain. We’ll verify your account by email before transferring this draft.','Approve design','Request changes','Talk to Lenni');
    }
-   if(c.brief.outreach&&/^(request changes|change design|i want changes)$/i.test(raw))m.input='Talk to Lenni about design changes';
+   if(c.brief.outreach&&/^(request changes|change design|i want changes|can you change the pictures)[?.! ]*$/i.test(raw)){
+    await orderAPI(e,c,m,'changes',{ref:c.brief.outreach}).catch(()=>{});
+    m.input='Talk to Lenni about design changes';
+   }
    if(!m.private&&/^(?:demo|preview):/i.test(raw)&&!c.brief.concept){
     if(c.brand&&raw.split(':').slice(1).join(':').trim().toLowerCase()!==c.brand.toLowerCase()){
      const category=c.category;await startProject(e,c);c.category=category;

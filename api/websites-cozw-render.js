@@ -696,7 +696,7 @@ async function handlePublic(request, env, slug, customDomain) {
       if (isDemo) {
         demoToken = await outreachRevision(site,previewToken);
         const robot=/whatsapp|facebookexternalhit|facebot|meta-external|twitterbot|linkedinbot|telegrambot|slackbot|discordbot|bot\b|crawler|spider|preview/i.test(request.headers.get('user-agent')||'');
-        if(!imageRequest&&!robot&&request.method==='GET'&&!/prefetch|preview/i.test([request.headers.get('purpose'),request.headers.get('sec-purpose')].join(' '))){
+        if(!previewParams.has('staff_preview')&&!previewParams.has('editor_draft')&&!previewParams.has('appearance')&&!imageRequest&&!robot&&request.method==='GET'&&!/prefetch|preview/i.test([request.headers.get('purpose'),request.headers.get('sec-purpose')].join(' '))){
         // Fire-and-forget view stamp -- "first_viewed_at" only ever gets
         // set once (WHERE ... IS NULL), so this is safe to run on every
         // render of the same demo without corrupting the "first" semantics.
@@ -705,6 +705,9 @@ async function handlePublic(request, env, slug, customDomain) {
           await env.DB.prepare(
             "UPDATE preview_tokens SET first_viewed_at=?2 WHERE token=?1 AND first_viewed_at IS NULL"
           ).bind(previewToken, Math.floor(Date.now() / 1000)).run();
+          await env.DB.prepare(`INSERT INTO outreach_metrics(site_id,first_open,last_open,opens)
+            VALUES(?,unixepoch(),unixepoch(),1) ON CONFLICT(site_id) DO UPDATE SET
+            first_open=coalesce(first_open,unixepoch()),last_open=unixepoch(),opens=opens+1`).bind(site.id).run();
         } catch (e) { console.error('demo view-stamp failed (non-fatal):', e?.message); }
         }
       }

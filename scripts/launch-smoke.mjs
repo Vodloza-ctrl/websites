@@ -52,6 +52,7 @@ const baseline = await readFile(new URL('../api/schema.sql', import.meta.url), '
 sqlite.exec(baseline);
 sqlite.exec(baseline);
 sqlite.exec(await readFile(new URL('../api/migrations/001_launch_transactions.sql', import.meta.url), 'utf8'));
+sqlite.exec(await readFile(new URL('../api/migrations/016_outreach_metrics.sql',import.meta.url),'utf8'));
 sqlite.exec(await readFile(new URL('../api/migrations/015_partner.sql',import.meta.url),'utf8'));
 
 const db = {
@@ -1302,6 +1303,8 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    }
   }
   assert.equal((await api('list')).sites.length,2);
+  const totals=await api('',{action:'sales-counts'});
+  assert.ok(totals.buyers>0&&totals.active>0);
   await api('',{action:'unlink'});
   assert.equal((await api('list')).sites.length,0);
   // Same-name Outreach sites must be claimed by revision, never by title.
@@ -1388,6 +1391,19 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    const cardEnv={DB:db,COMMERCE_SDK:{fetch:(url,init)=>commerce.fetch(new Request(url,init))}};
    const bot=async url=>render.fetch(new Request(url,{headers:{'User-Agent':'WhatsApp/2.24'}}),cardEnv);
    const viewed=()=>sqlite.prepare('SELECT first_viewed_at FROM preview_tokens WHERE site_id=?').get(demo.id).first_viewed_at;
+   const pipeline=async()=> (await (await outreach.fetch(request('/api/demos',undefined,{authorization:'Bearer fixture'}),staff)).json()).demos;
+   const metric=async()=> (await pipeline()).find(d=>d.id===demo.id);
+   assert.equal((await metric()).status,'created');
+   const claimed=(await pipeline()).find(d=>d.status==='claimed');
+   assert.ok(claimed&&claimed.demo_url===null);
+   await admin('/api/sends',{site_id:demo.id,channel:'copy'});
+   assert.ok((await metric()).copied);
+   assert.equal((await metric()).status,'created');
+   await admin('/api/sends',{site_id:demo.id,channel:'whatsapp'});
+   assert.equal((await metric()).status,'initiated');
+   await render.fetch(new Request(demo.demo_url+'&staff_preview=1'),cardEnv);
+   await render.fetch(new Request(demo.demo_url,{headers:{Purpose:'prefetch'}}),cardEnv);
+   assert.equal((await metric()).opens,0);
    const botPage=await (await bot(demo.demo_url)).text();
    const card=botPage.match(/property="og:image" content="([^"]+)"/)?.[1];
    assert.match(card,/\/_outreach\/[a-f0-9]{64}\.jpg$/);
@@ -1409,6 +1425,13 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    assert.ok(!(await (await bot(demo.demo_url)).text()).includes(card));
    sqlite.exec('ROLLBACK TO edited; RELEASE edited');
    assert.equal(calls.length,2);
+   assert.equal((await metric()).opens,0);
+   for(let n=0;n<2;n++)await render.fetch(new Request(demo.demo_url),cardEnv);
+   const opened=await metric();
+   assert.equal(opened.status,'opened');
+   assert.equal(opened.opens,2);
+   assert.ok(opened.last_open>=opened.viewed_at);
+   console.log('Outreach copy, initiation, staff and prefetch exclusions, repeat requests and claimed isolation passed');
    console.log('Private OG metadata, crawler exclusion, screenshot authorisation, edit invalidation and expiry passed');
    for(const tpl of ['bold-retail','fashion-retail','grocery-fmcg','hardware-store','school-institution','boutique-fashion']){
      sqlite.prepare('UPDATE sites SET template_id=? WHERE id=?').run(tpl,demo.id);

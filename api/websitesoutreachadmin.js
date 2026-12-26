@@ -246,10 +246,15 @@ async function outreachRevision(site, token) {
 async function listDemos(env) {
   const rows = await env.DB.prepare(
     `SELECT s.id, s.site_name, s.draft_subdomain, s.custom_domain, s.template_id, s.created_at,
-            s.demo_claimed_at, pt.token, pt.expires_at, pt.first_viewed_at
-       FROM sites s
-       JOIN preview_tokens pt ON pt.site_id = s.id AND pt.purpose = 'demo'
-      WHERE s.is_prospect_demo = 1
+            s.demo_claimed_at,s.status site_status,pt.token,pt.expires_at,pt.first_viewed_at,
+            m.first_open,m.last_open,m.opens,m.copied,m.claim_started,m.changes_requested,
+            (SELECT max(sent_at) FROM outreach_sends WHERE site_id=s.id) initiated,
+            EXISTS(SELECT 1 FROM payments WHERE site_id=s.id AND kind='site_plan' AND status='paid') paid,
+            EXISTS(SELECT 1 FROM payments WHERE site_id=s.id AND kind='site_plan' AND status='pending') pending
+       FROM sites s LEFT JOIN outreach_metrics m ON m.site_id=s.id
+       LEFT JOIN preview_tokens pt ON pt.token=(SELECT token FROM preview_tokens
+         WHERE site_id=s.id AND owner_id=s.owner_id AND purpose='demo' ORDER BY created_at DESC LIMIT 1)
+      WHERE s.is_prospect_demo=1 OR s.demo_claimed_at IS NOT NULL
       ORDER BY s.created_at DESC
       LIMIT 200`
   ).all();
@@ -260,10 +265,13 @@ async function listDemos(env) {
   const enabled=new Set(live.results.map(r=>r.site_id));
   const latest=new Map(prompts.results.map(r=>[r.site_id,r]));
   const demos = (rows.results || []).map((r) => {
-    let status = "sent";
-    if (r.demo_claimed_at) status = "claimed";
-    else if (r.expires_at && r.expires_at <= now) status = "expired";
-    else if (r.first_viewed_at) status = "viewed";
+    let status = r.initiated?'initiated':'created';
+    if(r.demo_claimed_at)status=r.paid?(r.site_status==='published'?'activated':'paid'):r.pending?'pending':'claimed';
+    else if(!r.token||r.expires_at<=now)status='expired';
+    else if(r.changes_requested&&r.changes_requested>=Number(r.claim_started))status='changes';
+    else if(r.claim_started)status='claiming';
+    else if(r.opens)status='opened';
+    else if(r.first_viewed_at)status='historical';
     // custom_domain (e.g. slug.sale.co.zw) is how demos are actually
     // hosted -- falls back to the old *.websites.co.zw pattern only for
     // any demo created before this domain-isolation change.
@@ -274,10 +282,12 @@ async function listDemos(env) {
       template_id: r.template_id,
       created_at: r.created_at,
       status,
-      viewed_at: r.first_viewed_at,
+      initiated:r.initiated,copied:r.copied,opens:r.opens||0,last_open:r.last_open,
+      claim_started:r.claim_started,changes_requested:r.changes_requested,
+      viewed_at:r.first_open,legacy_view:r.first_viewed_at,
       claimed_at: r.demo_claimed_at,
       expires_at: r.expires_at,
-      demo_url: `https://${host}/?preview_token=${r.token}`,
+      demo_url: r.demo_claimed_at||!r.token?null:`https://${host}/?preview_token=${r.token}`,
     };
   });
 
@@ -606,7 +616,13 @@ async function draftCopyForDemo(request, env, siteId) {
 async function logSend(request, env) {
   let body = {};
   try { body = await request.json(); } catch {}
-  const channel = body.channel === "email" ? "email" : "whatsapp";
+  if(body.channel==='copy'){
+    await env.DB.prepare(`INSERT INTO outreach_metrics(site_id,copied) SELECT id,unixepoch() FROM sites
+      WHERE id=? AND is_prospect_demo=1 ON CONFLICT(site_id) DO UPDATE SET copied=unixepoch()`).bind(body.site_id).run();
+    return json({ok:true});
+  }
+  if(!['email','whatsapp','share'].includes(body.channel))return json({error:'channel'},400);
+  const channel=body.channel;
   const siteId = clampStr(body.site_id, 60) || "unknown";
   await env.DB.prepare(
     "INSERT INTO outreach_sends (site_id, channel, sent_at) VALUES (?1, ?2, ?3)"
@@ -622,12 +638,12 @@ async function sendsToday(env) {
   const rows = await env.DB.prepare(
     "SELECT channel, COUNT(*) as n FROM outreach_sends WHERE sent_at >= ?1 GROUP BY channel"
   ).bind(dayStart).all();
-  let whatsapp = 0, email = 0;
+  let whatsapp = 0, email = 0, share=0;
   for (const r of rows.results || []) {
     if (r.channel === "whatsapp") whatsapp = r.n;
-    else if (r.channel === "email") email = r.n;
+    else if (r.channel === "email") email = r.n; else if(r.channel==="share")share=r.n;
   }
-  return json({ whatsapp, email, total: whatsapp + email });
+  return json({ whatsapp, email, share,total: whatsapp + email + share });
 }
 
 async function resolveFbLogo(url, env) {
@@ -787,7 +803,7 @@ const ADMIN_PAGE_HTML = `<!doctype html>
   <p class="sub">Create and track prospect demo sites.</p>
 
   <div id="send-counter" class="panel" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between">
-    <div>Sent today: <strong id="send-count-text">--</strong></div>
+    <div>Initiated today (UTC): <strong id="send-count-text">--</strong></div>
     <div style="font-size:12px;color:var(--muted)">
       Daily heads-up at
       <input id="send-threshold" type="number" min="1" style="width:56px;padding:4px 6px;display:inline-block" value="20">
@@ -850,9 +866,11 @@ const ADMIN_PAGE_HTML = `<!doctype html>
   </div>
 
   <div class="panel">
-    <h2>Demos sent <button class="ghost" onclick="loadDemos()" style="float:right">Refresh</button></h2>
+    <h2>Outreach pipeline <button class="ghost" onclick="loadDemos()" style="float:right">Refresh</button></h2>
+    <p class="hint">Latest 200 records. Initiated means a send action, not confirmed delivery. Opens are filtered page requests, not proof of who visited. Historical views may include staff.</p>
+    <select id="pipeline" onchange="loadDemos()"><option value="">All stages</option></select>
     <table>
-      <thead><tr><th>Business</th><th>Status</th><th>Sent</th><th></th></tr></thead>
+      <thead><tr><th>Business</th><th>Status</th><th>Created</th><th></th></tr></thead>
       <tbody id="demo-rows"><tr><td colspan="4" class="hint">Loading...</td></tr></tbody>
     </table>
   </div>
@@ -944,7 +962,7 @@ async function refreshSendCounter() {
     const el = document.getElementById('send-count-text');
     const panel = document.getElementById('send-counter');
     const threshold = getThreshold();
-    el.textContent = data.total + ' (WhatsApp: ' + data.whatsapp + ', Email: ' + data.email + ')';
+    el.textContent = data.total + ' (WhatsApp: ' + data.whatsapp + ', Email: ' + data.email + ', Share: '+data.share+')';
     if (data.total >= threshold) {
       panel.style.borderColor = 'var(--accent)';
       el.style.color = 'var(--accent)';
@@ -1038,7 +1056,7 @@ function addShareTools(box,data){
   const caption=data.suggested_message;
   refresh.onclick=()=>sendExisting(data.id);
   copy.onclick=async()=>{
-    try{await navigator.clipboard.writeText(caption);status.textContent='Caption and private link copied. Paste them with your photo.'}
+    try{await navigator.clipboard.writeText(caption);logSendClick(data.id,'copy');status.textContent='Caption and private link copied. Paste them with your photo.'}
     catch{prompt('Copy this message',caption)}
   };
   (async()=>{
@@ -1060,7 +1078,7 @@ function addShareTools(box,data){
     status.textContent='Choose WhatsApp and check the recipient and caption. Downloaded photos remain visible after the private link expires.';
     share.disabled=false;
     share.onclick=async()=>{
-      try{await navigator.share(payload);status.textContent='If the app omitted the link, use Copy caption.'}
+      try{await navigator.share(payload);logSendClick(data.id,'share');status.textContent='If the app omitted the link, use Copy caption.'}
       catch(e){if(e.name!=='AbortError')status.textContent=manual}
     };
   })().catch(()=>{status.textContent='Screenshot unavailable. Refresh to retry or use the private link above.'});
@@ -1075,7 +1093,7 @@ function renderSendBox(data) {
     claimButton(data.id)+'<br><strong>' + escapeHtml(data.business_name || 'Demo') + '</strong><br>' +
     (data.copy_status==='generated'?'AI copy added. Review before sharing.<br>':data.copy_status==='fallback'?'AI unavailable. Please review the supplied wording before sharing.<br>':'') +
     '<a class="btn" href="' + editorUrl + '" target="_blank">Add photos &amp; edit content</a> ' +
-    '<a class="btn" style="background:#3a3a3a" href="' + data.demo_url + '" target="_blank">Preview demo</a>' +
+    '<a class="btn" style="background:#3a3a3a" href="' + data.demo_url + '&amp;staff_preview=1" target="_blank">Preview demo</a>' +
     '<div class="hint" style="margin-top:8px">Add real photos and adjust the copy in the editor first, then send once it looks right.</div>' +
     '<div class="msg-box">' + data.suggested_message.replace(/</g,'&lt;') + '</div>';
   if (data.send_via_whatsapp_url) {
@@ -1201,18 +1219,22 @@ async function loadDemos() {
   tbody.innerHTML = '<tr><td colspan="4" class="hint">Loading...</td></tr>';
   try {
     const data = await api('/api/demos');
-    const demos = data.demos || [];
-    if (!demos.length) { tbody.innerHTML = '<tr><td colspan="4" class="hint">No demos sent yet.</td></tr>'; return; }
+    const labels={created:'No recorded send · review',initiated:'Initiated, no open · check delivery',opened:'Opened · follow up',historical:'Historical view · verify',changes:'Changes requested · contact',claiming:'Claim started · check verification',claimed:'Claimed, unpaid · offer help',pending:'Payment pending · reconcile',paid:'Paid · check activation',activated:'Paid and activated',expired:'Expired · review'};
+    const filter=document.getElementById('pipeline');
+    if(filter.options.length===1)for(const [key,label] of Object.entries(labels))filter.add(new Option(label,key));
+    const demos=(data.demos||[]).filter(d=>!filter.value||filter.value===d.status);
+    const when=t=>t?new Date(t*1000).toLocaleString():'';
+    const events=d=>[['Copied',d.copied],['Initiated',d.initiated],['First open',d.viewed_at],['Latest open',d.last_open],['Changes',d.changes_requested],['Claim started',d.claim_started],['Claimed',d.claimed_at]].filter(x=>x[1]).map(x=>x[0]+' '+when(x[1])).join('<br>');
+    if (!demos.length) { tbody.innerHTML = '<tr><td colspan="4" class="hint">No matching demos.</td></tr>'; return; }
     tbody.innerHTML = demos.map(function(d) {
       const sentDate = new Date(d.created_at + 'Z').toLocaleDateString();
       return '<tr>' +
         '<td>' + escapeHtml(d.business_name) + (d.prompt?'<br><strong>EcoCash test · '+escapeHtml(d.prompt.status)+'</strong><br>'+escapeHtml(d.prompt.reference):'') + '</td>' +
-        '<td><span class="badge ' + d.status + '">' + d.status + '</span></td>' +
+        '<td><span class="badge ' + d.status + '">' + labels[d.status] + '</span><br>Filtered opens: '+d.opens+'<br>'+events(d)+'</td>' +
         '<td>' + sentDate + '</td>' +
-        '<td class="actions"><a href="' + d.demo_url + '" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send / Share</a>' +
+        (d.claimed_at||!d.demo_url?'<td>—</td>':'<td class="actions"><a href="' + d.demo_url + '&amp;staff_preview=1" target="_blank">Open</a><a href="https://www.websites.co.zw/editor/?outreach=1&site=' + encodeURIComponent(d.id) + '" target="_blank">Edit</a><a href="javascript:void(0)" onclick="sendExisting(&#39;' + d.id + '&#39;)">Send / Share</a>' +
         (d.status==='expired'||d.claimed_at?'':claimButton(d.id))+
-        (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>'+(d.live?'<button type="button" onclick="setTester(&#39;'+d.id+'&#39;)">Test my number</button>':''):'')+'</td>' +
-        '</tr>';
+        (/^site_[a-f0-9]{16}$/.test(d.id)&&!d.claimed_at&&d.status!=='expired'?'<button type="button" onclick="allowPrompt(&#39;'+d.id+'&#39;,'+(!d.live)+')">'+(d.live?'Disable':'Enable')+' US$1 test</button>'+(d.live?'<button type="button" onclick="setTester(&#39;'+d.id+'&#39;)">Test my number</button>':''):'')+'</td>')+'</tr>';
     }).join('');
   } catch (e) {
     if (e.message !== 'unauthorized') tbody.innerHTML = '<tr><td colspan="4" class="hint">Failed to load.</td></tr>';

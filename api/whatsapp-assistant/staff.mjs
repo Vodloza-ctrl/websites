@@ -43,6 +43,22 @@ export async function staff(req,e,ctx){
    round(avg(CASE WHEN t.finish>=t.ts AND t.source='customer' THEN t.finish-t.ts END),1) seconds
    FROM turns t LEFT JOIN receipts r ON t.graph_id=r.graph_id
    WHERE t.ts>unixepoch()-604800 AND t.status IN ('accepted','review','failed')`).first();
+  const activity=await sql(e,`SELECT
+   (SELECT count(DISTINCT phone) FROM turns WHERE source='customer' AND ts>=unixepoch()-604800) inbound,
+   (SELECT count(*) FROM control WHERE key LIKE 'sales:%' AND json_extract(value,'$.until')>unixepoch()
+    AND json_extract(value,'$.source')<>'' AND json_extract(value,'$.source') NOT GLOB '*[^0-9]*') adProjects,
+   count(CASE WHEN key LIKE 'milestone:preview:%' THEN 1 END) previews,
+   count(CASE WHEN key LIKE 'milestone:approval:%' THEN 1 END) approvals,
+   count(CASE WHEN key LIKE 'milestone:checkout:%' THEN 1 END) checkouts
+   FROM control WHERE key LIKE 'milestone:%' AND CAST(value AS INTEGER)>=unixepoch()-604800`).first();
+  Object.assign(metrics,activity);
+  try{
+   const totals=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'sales-counts'}),signal:AbortSignal.timeout(1800)});
+   if(totals.ok){
+    const {buyers,active,adBuyers}=await totals.json();
+    Object.assign(metrics,{buyers,active,adBuyers});
+   }
+  }catch{} // Missing data must not appear as zero purchases.
   return json({rows,metrics,mode:await mode(e)});
  }
  if(op==='revoke'){await sql(e,'DELETE FROM staff WHERE digest=?',hash).run();return json({ok:true})}
@@ -143,7 +159,7 @@ function stats(metrics){
  for(const [label,value] of [['Enquiries & demos',count('leads')],['Incomplete',count('checkout')],['Follow up',count('follow')],['Payment or delivery review',count('review')],['Verified purchases',count('won')],['Open tickets',count('support')],['Rating · '+ratings.length+' replies',ratings.length?(ratings.reduce((a,b)=>a+b,0)/ratings.length).toFixed(1)+' / 5':'—']]){
   const tile=document.createElement('div'),strong=document.createElement('strong');strong.textContent=value;tile.append(strong,label);cards.append(tile);
  }
- $('delivery').textContent='7 days · '+[metrics.attempts+' sends', (metrics.accepted||0)+' accepted', (metrics.delivered||0)+' delivered or read', (metrics.readCount||0)+' read', (metrics.failed||0)+' failed or uncertain', (metrics.seconds??'—')+' s average to prepare a reply'].join(' · ');
+ $('delivery').textContent='7 days · '+[metrics.inbound+' inbound numbers incl. support',metrics.previews+' previews',metrics.approvals+' approvals',metrics.checkouts+' checkout starts',(metrics.buyers??'—')+' verified direct buyers ('+(metrics.adBuyers??'—')+' ad-linked)',(metrics.active??'—')+' currently active paid sites',metrics.adProjects+' current ad projects (all ages)',metrics.attempts+' sends', (metrics.accepted||0)+' accepted', (metrics.delivered||0)+' delivered or read', (metrics.readCount||0)+' read', (metrics.failed||0)+' failed or uncertain', (metrics.seconds??'—')+' s average to prepare a reply'].join(' · ');
 }
 function renderList(){
  const filter=$('search').value.trim().toLowerCase();

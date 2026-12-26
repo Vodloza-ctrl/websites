@@ -3300,6 +3300,14 @@ export class MerchantDirectory extends WorkerEntrypoint {
     const data=form?JSON.parse(form.get('data')):await req.json();
     const {phone,action,proof,ts}=data;
     const env=this.env,db=env.DB;
+    if(action==='sales-counts'&&env.SESSION_SECRET){
+      return Response.json(await db.prepare(`SELECT count(DISTINCT c.owner_id) buyers,
+        count(DISTINCT CASE WHEN s.status='published' AND s.expires_at>unixepoch() THEN s.id END) active,
+        count(DISTINCT CASE WHEN c.source<>'' AND c.source NOT GLOB '*[^0-9]*' THEN c.owner_id END) adBuyers
+        FROM direct_claim c JOIN sites s ON s.id=c.site_id AND s.owner_id=c.owner_id
+        JOIN payments p ON p.site_id=s.id WHERE p.kind='site_plan' AND p.purpose='publish'
+        AND p.status='paid' AND p.confirmed_at>=unixepoch()-604800`).first());
+    }
     if(action==='sales-stages'&&env.SESSION_SECRET&&Array.isArray(data.ids)&&data.ids.length<=150&&data.ids.every(i=>/^(?:[0-9a-f]{32}|site_[a-f0-9]{16,24})$/.test(i))){
       const rows=await Promise.all(data.ids.map(async id=>{
         if(id.startsWith('site_'))return {id,site:id};
@@ -3954,9 +3962,12 @@ async function nativeCheckout(env,data,sender){
   if(!row||row.demo_claimed_at!=null||!/^[-a-z0-9]+\.sale\.co\.zw$/i.test(row.custom_domain))return fail('review');
   return {url:'https://'+row.custom_domain+'/?preview_token='+encodeURIComponent(row.token)};
  }
- if(op==='outreach'){
+ if(op==='changes'||op==='outreach'){
   const row=await findOutreach(env,data.ref,phone);
   if(!row||PREMIUM_TEMPLATE_IDS[row.template_id]||row.template_id==='elite-bespoke')return fail('review');
+  const field=op==='changes'?'changes_requested':'claim_started';
+  await q(`INSERT INTO outreach_metrics(site_id,${field}) VALUES(?,unixepoch())
+    ON CONFLICT(site_id) DO UPDATE SET ${field}=unixepoch()`,row.id).run().catch(()=>{});
   return {id:row.id,brand:row.site_name,template:row.template_id};
  }
  if(op==='request'||op==='verify'){
