@@ -284,9 +284,13 @@ footer{padding:56px 0 40px}
     <a class="btn" href="#builder">Build it myself</a>
     <script>
     fetch('https://app.websites.co.zw/api/direct-offer',{cache:'no-store'}).then(r=>r.json()).then(o=>{
-      if(!o?.promo)return;
+      const {annual,upgrade,discount}=o.rates;
+      if(!o.promo){
+        document.getElementById('offerLine').textContent='US$'+annual+' a year including .co.zw. Choose .com for US$'+upgrade+' a year.';
+        return;
+      }
       const date=new Date(o.closes*1000-1000).toLocaleString('en-GB',{timeZone:'Africa/Harare',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'});
-      document.getElementById('offerLine').textContent='Christmas offer · Activate directly by '+date+' Zimbabwe time for US$25 with .co.zw or US$45 with .com. Renew at US$30 or US$50 a year. Offer ends if you publish a free trial.';
+      document.getElementById('offerLine').textContent='Christmas offer · Activate directly by '+date+' Zimbabwe time for US$'+(annual-discount)+' with .co.zw or US$'+(upgrade-discount)+' with .com. Renew at US$'+annual+' or US$'+upgrade+' a year. Offer ends if you publish a free trial.';
       document.getElementById('salesChat').href='https://wa.me/263791121374?text=Christmas%20website%20offer';
     }).catch(()=>{});
     </script>

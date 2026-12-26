@@ -175,7 +175,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   if(data.action==='checkout'&&data.op==='recognize')return Response.json({owner:data.phone==='263771234567',demos:[]});
   if(data.action==='checkout'&&data.op==='prompt-demo')return Response.json(data.confirm?{status:'requested',reference:'test'}:{brand:'Demo Shop'});
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
-  if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
+  if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',rates:{annual:30,upgrade:50,discount:5},promo:1,closes:Math.floor(Date.now()/1000)+(data.phone==='263777000009'?-1:86400),checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
   if(data.action==='editing')return Response.json(data.phone==='263771234567'?{link:'shop-id',school:1,images:1,products:1,copy:1,title:'Test Merchant'}:{});
   if(data.action==='products'&&data.command==='PRICE Red dress | 22')return Response.json({text:'Price preview',code:'123456789a'});
   if(data.action==='copy'&&(data.command.includes('friendlier')||data.command.startsWith('Set notice to Friday')))return Response.json({text:'Copy preview',code:'987654321a'});
@@ -298,7 +298,7 @@ try{
  await post([msg('stop'),msg('prices')]);await wait(6);
  assert.equal((await action('human')).status,409);
  await post([msg('start'),msg('prices')]);await wait(8);
- assert.match(sent[7].text.body,/US\$30/);
+ assert.match(sent[7].interactive.body.text,/US\$30/);
  await post([msg('Hi',randomUUID(),'15550000004')]);await wait(9);
  assert.equal((await db.prepare("SELECT error FROM turns WHERE status='review'").first()).error,'190');
  const worker=await mf.getWorker();
@@ -448,7 +448,7 @@ try{
  assert.equal((await replyToClient('bot')).status,200);
  assert.equal((await open()).state,'bot');
  assert.doesNotMatch(await db.prepare('SELECT step FROM chats WHERE phone=?').bind(num).first('step'),/WZ-|concept/);
- await post([msg('prices',randomUUID(),num)]);await wait(44);assert.match(sent.at(-1).text.body,/US\$30/);
+ await post([msg('prices',randomUUID(),num)]);await wait(44);assert.match(sent.at(-1).interactive.body.text,/US\$30/);
  await post([msg('Talk to Lenni about my logo',randomUUID(),'15550000009')]);await wait(46);
  assert.equal(sent.at(-1).type,'text');assert.match(sent.at(-1).text.body,/https:\/\/wa.me\/263716173131/);
  assert.ok(!sent.some(r=>r.to==='263716173131'));
@@ -456,7 +456,7 @@ try{
  await post([msg(privateIntro('Test Studio'),randomUUID(),num)]);await wait(47);
  await post([tap('Prices')]);await wait(48);
  assert.match(sent.at(-1).interactive.body.text,/US\$30/);
- assert.doesNotMatch(sent.at(-1).interactive.body.text,/US\$50/);
+ assert.match(sent.at(-1).interactive.body.text,/US\$45.*[\s\S]*US\$50/);
  await post([tap('Go live')]);await wait(49);
  const take=()=>new URL(sent.at(-1).interactive.action.parameters.url).hash.slice(1);
  const transfer=(secret,index)=>mf.dispatchFetch('https://transfer.internal/draft',{method:'POST',body:JSON.stringify({secret,index})});
@@ -695,6 +695,13 @@ try{
    await wait(n+1);
    return JSON.stringify(sent.at(-1));
   };
+  for(const q of ['How much?', 'How much is it?', 'What are your prices?', 'How much are websites?']){
+   assert.match(await say(q),/US\$25.*US\$45.*US\$30.*US\$50/);
+  }
+  const old=sent.length;
+  await post([msg('How much?',randomUUID(),'263777000009')]);await wait(old+1);
+  assert.match(sent.at(-1).interactive.body.text,/co.zw US\$30.*com US\$50/);
+  assert.doesNotMatch(sent.at(-1).interactive.body.text,/US\$25|US\$45/);
   const lulu=await say('My company is Lulu Beauty Studio in Harare. We do braids, makeup and nails. I want customers to book through WhatsApp.');
   assert.match(lulu,/Lulu Beauty Studio/);
   const details=await db.prepare('SELECT brand,category,step FROM chats WHERE phone=?').bind(phone).first();

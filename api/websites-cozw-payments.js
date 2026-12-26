@@ -153,6 +153,7 @@ const YEAR_SECONDS = 365 * 24 * 60 * 60;
 // these totals and are NEVER charged as a separate line item: Starter
 // includes one free .co.zw domain, Pro includes a free .com AND .co.zw.
 // Must stay in sync with PLAN_PRICES in auth-worker.js / customer.html.
+const DIRECT_DISCOUNT = 5;
 const USD_PRICE = { starter: 30, pro: 50 };
 
 // ZiG pricing for site plans (publish/renew). env.ZIG_RATE is set manually
@@ -423,7 +424,7 @@ async function handlePaySitePlan(body, env) {
   const direct=purpose==='publish' && await env.DB.prepare("SELECT * FROM direct_quote WHERE site_id=?1").bind(siteId).first();
   if(direct && (plan!==direct.tier || (plan==='pro' && requested!==direct.hostname) ||
       (direct.promo && (currency!=='USD'||body.expected_total==null))))return json({error:"checkout_changed"},409,env);
-  const amount = currency === "USD" ? USD_PRICE[plan]-(direct?.promo?5:0) : zigAmountFor(plan, env);
+  const amount = currency === "USD" ? USD_PRICE[plan]-(direct?.promo?DIRECT_DISCOUNT:0) : zigAmountFor(plan, env);
   if (amount == null) return json({ error: "zig_rate_not_configured" }, 503, env);
 
   const reference = `WCZ-${crypto.randomUUID().replace(/-/g, "")}`;
@@ -615,6 +616,7 @@ async function handlePricing(env) {
   return json({
     ok: true,
     usd: USD_PRICE,
+    direct_discount: DIRECT_DISCOUNT,
     zig: rate ? { starter: zigAmountFor("starter", env), pro: zigAmountFor("pro", env) } : null,
     zig_rate: rate,
     zig_buffer_pct: ZIG_BUFFER_PCT,

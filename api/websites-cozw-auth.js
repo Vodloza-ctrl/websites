@@ -346,7 +346,7 @@ export default {
       return respond(await handleVerifyOtp(request, env), 200, origin);
     if(path==='/api/direct-offer'&&method==='GET'){
       const offer=await env.DB.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
-      const r=jsonResp(offer,200,origin);r.headers.set('Cache-Control','no-store');return r;
+      const r=jsonResp({...offer,rates:await planRates(env)},200,origin);r.headers.set('Cache-Control','no-store');return r;
     }
     if (path === "/api/whatsapp-draft" && method === "POST") return importWhatsApp(request,env,origin);
     if (path === "/auth/me"  && method === "GET")
@@ -708,7 +708,7 @@ async function listSites(request, env, origin) {
   ).bind(ownerId).all();
   const jobs=await env.DB.prepare(`SELECT j.site_id,j.hostname,j.state FROM domain_jobs j
     JOIN sites s ON j.site_id=s.id WHERE s.owner_id=?1 ORDER BY j.hostname`).bind(ownerId).all();
-  return jsonResp({ sites:(res.results||[]).map(site=>({...site,domains:jobs.results.filter(j=>j.site_id===site.id)})) }, 200, origin);
+  return jsonResp({ rates:await planRates(env).catch(()=>null),sites:(res.results||[]).map(site=>({...site,domains:jobs.results.filter(j=>j.site_id===site.id)})) }, 200, origin);
 }
 
 // Import into a draft only. A public demo ID cannot be exchanged for a site.
@@ -3321,7 +3321,7 @@ export class MerchantDirectory extends WorkerEntrypoint {
     // Only reachable through MerchantDirectory on the gateway's private service binding.
     if(action==='domain-search'&&Number.isInteger(ts)&&Math.abs(nowSec()-ts)<900){
       const config=await db.prepare("SELECT closes,unixepoch()<closes promo FROM direct_offer WHERE campaign='christmas26'").first();
-      if(!data.query)return Response.json({...config,rates:chatRates});
+      if(!data.query)return Response.json({...config,rates:await planRates(env)});
       if(!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(data.query)||!['co.zw','com'].includes(data.tld))return Response.json({error:'invalid'});
       const r=await searchNames({query:data.query,tld:data.tld},env,'https://www.websites.co.zw');
       if(!r.ok)return Response.json({error:'unknown'});
@@ -3897,7 +3897,13 @@ async function merchantImages(env,identity,data,photo){
 }
 
 // Available only on the existing private MerchantDirectory service binding.
-const chatRates=Object.freeze({annual:30,upgrade:50,discount:5});
+async function planRates(env){
+ const r=await env.PAYMENTS_WORKER.fetch(new Request('https://payments.internal/pricing'));
+ const {ok,usd,direct_discount:discount}=await r.json();
+ if(!r.ok||!ok||![usd?.starter,usd?.pro,discount].every(Number.isFinite)||discount<0||Math.min(usd.starter,usd.pro)<=discount)
+  throw Error('Plan prices unavailable');
+ return {annual:usd.starter,upgrade:usd.pro,discount};
+}
 async function nativeCheckout(env,data,sender){
  const db=env.DB,{phone,op,secret,site}=data,now=nowSec(),origin='https://www.websites.co.zw';
  const q=(s,...v)=>db.prepare(s).bind(...v);
@@ -4020,7 +4026,7 @@ async function nativeCheckout(env,data,sender){
  const active=order.status==='published'&&['starter','pro'].includes(order.plan);
  const renewal=data.renew===true;
  const tier=renewal?order.plan:order.tier;
- const annual=tier==='pro'?chatRates.upgrade:chatRates.annual,amount=annual-(!renewal&&order.promo?chatRates.discount:0);
+
  const payer=String(data.payer||'');
  const session=async fn=>{
   const token=uid(48);
@@ -4030,6 +4036,8 @@ async function nativeCheckout(env,data,sender){
  if(op==='quote'||op==='pay'){
   if(p?.status==='pending')return {status:'pending'};
   if(renewal?!active:order.promo==null)return fail('changed');
+  const rates=await planRates(env);
+  const annual=tier==='pro'?rates.upgrade:rates.annual,amount=annual-(!renewal&&order.promo?rates.discount:0);
   if(!/^2637\d{8}$/.test(payer))return fail('payer');
   const digest=nonce=>sign(JSON.stringify([nonce,site,owner,order.email,payer,amount,tier,order.hostname,order.template_id,order.content,order.expires_at,renewal]));
   if(op==='quote'){

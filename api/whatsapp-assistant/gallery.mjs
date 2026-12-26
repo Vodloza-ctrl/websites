@@ -239,7 +239,9 @@ async function salesFlow(e,c,m){
   await sql(e,'INSERT OR REPLACE INTO control(key,value) VALUES(?,?)',key,JSON.stringify(state)).run();
  };
  const config=await get();
- const rates=config.rates||{annual:30,upgrade:50,discount:5};
+ const rates=config.rates;
+ if(!rates)throw Error('prices');
+ config.promo=!!config.promo&&clock()<config.closes;
  const price=t=>((t==='.com'?rates.upgrade:rates.annual)-(config.promo?rates.discount:0));
  const closing=config.promo?' Activate directly by '+new Date((config.closes+7199)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time. Publishing a free trial ends this offer.':'';
  const intro='If you can use WhatsApp, you can own a website. '+(config.promo?'Christmas offer':'Annual pricing')+' · US$'+price('local')+' including .co.zw or US$'+price('.com')+' with .com for year one. Renewals are US$'+rates.annual+' or US$'+rates.upgrade+'.'+closing;
@@ -461,16 +463,18 @@ async function assist(e,c,m){
   c.lang=/shona/i.test(text)?'sn':/ndebele/i.test(text)?'nd':'en';
   return options(words(c,'What would you like to do?','Munoda rubatsiro rwei?','Lingathanda ukwenzani?'),[words(c,'Create a website','Gadzira website','Yakha iwebsite'),'Create my website'],[words(c,'Prices','Mitengo','Intengo'),'See prices'],[words(c,'Get help','Rubatsiro','Thola uncedo'),'Talk to Lenni']);
  }
- if(/^(?:see prices|website prices|mitengo|marii|intengo|malini)[?.! ]*$/i.test(text)){
+ if(/^(?:(?:see |website |what are (?:your |the )?)?prices?|pricing|cost|how much(?: is (?:it|this|a website)| are websites| do i need to pay)?|mitengo|marii|intengo|malini)[?.! ]*$/i.test(text)){
   if(/mitengo|marii/i.test(text))c.lang='sn';
   if(/intengo|malini/i.test(text))c.lang='nd';
   try{
    const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({action:'domain-search',phone:c.phone,ts:m.ts})});
    const cfg=await r.json();
    if(!r.ok||typeof cfg.closes!=='number')throw Error();
-   const {annual,upgrade,discount:off}=cfg.rates||{annual:30,upgrade:50,discount:5};
+   const {annual,upgrade,discount:off}=cfg.rates;
    const discount=cfg.promo&&clock()<cfg.closes?off:0;
-   return options('.co.zw US$'+(annual-discount)+' · .com US$'+(upgrade-discount)+'\n'+words(c,'First year for direct activation. Annual renewals are US$'+annual+' and US$'+upgrade+' respectively.','Gore rokutanga kana mabhadhara izvozvi. Kuvandudza pagore iUS$'+annual+' kana US$'+upgrade+'.','Umnyaka wokuqala nxa libhadala khathesi. Ukuvuselela ngomnyaka yiUS$'+annual+' kumbe US$'+upgrade+'.')+(discount?' '+words(c,'A published trial ends the discount.','Kana maburitsa trial mutengo unodzokera pane wakajairwa.','Nxa liqala nge-trial isaphulelo siyaphela.'):' '),'Create my website','Resume checkout','Talk to Lenni');
+   const until=discount?' Activate before '+new Date((cfg.closes+7200)*1000).toISOString().slice(0,16).replace('T',' ')+' Zimbabwe time.':'';
+   const actions=c.brief.outreach?['Approve design','Request changes','Talk to Lenni']:c.brief.concept?['Go live','Talk to Lenni']:c.brand?['View my demo','Resume checkout','Talk to Lenni']:['Create my website','Resume checkout','Talk to Lenni'];
+   return options('.co.zw US$'+(annual-discount)+' · .com US$'+(upgrade-discount)+'\n'+words(c,'First year for direct activation. Annual renewals are US$'+annual+' and US$'+upgrade+' respectively.','Gore rokutanga kana mabhadhara izvozvi. Kuvandudza pagore iUS$'+annual+' kana US$'+upgrade+'.','Umnyaka wokuqala nxa libhadala khathesi. Ukuvuselela ngomnyaka yiUS$'+annual+' kumbe US$'+upgrade+'.')+(discount?' '+words(c,'A published trial ends the discount.','Kana maburitsa trial mutengo unodzokera pane wakajairwa.','Nxa liqala nge-trial isaphulelo siyaphela.'):' ')+until+(c.lang==='en'?' Hosting and editing included. A 14-day trial is available. Domain availability requires confirmation.':''),...actions);
   }catch{return reply('I couldn’t verify current prices. Please try again or ask Lenni.')}
  }
 }

@@ -527,7 +527,7 @@
       var r = await api(API+"/sites", { method:"GET" });
       if (r.status===401){ renderLogin(); return null; }
       if (!r.ok) return null;
-      return r.data.sites || [];
+      return (r.data.sites || []).map(function(site){site.planRates=r.data.rates;return site;});
     } catch(e){ return null; }
   }
 
@@ -569,7 +569,8 @@
       ? '<a href="'+esc(pub)+'" target="_blank" rel="noopener">'+esc(pub.replace(/^https:\/\//,""))+'</a>'
       : '<span class="off">'+esc(pub ? pub.replace(/^https:\/\//,"") : "no address yet")+' \u00b7 not public yet</span>';
 
-    var planLabel = s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Website with .com · US$50/year" : "Website · US$30/year");
+    var planLabel = s.plan==="trial" ? "Free Trial" : (s.plan==="pro" ? "Website with .com" : "Website with .co.zw");
+    if(s.plan!=="trial" && s.planRates)planLabel+=" · US$"+(s.plan==="pro"?s.planRates.upgrade:s.planRates.annual)+"/year";
     var d = daysLeft(s);
     var expiry = s._is_demo
       ? "Demo site — no billing"

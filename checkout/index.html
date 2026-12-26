@@ -365,10 +365,15 @@ async function fetchKnownContact() {
     return showError("Site not found. <a href='" + DASH + "'>Go to dashboard →</a>");
 
   site = r.data.site;
+  if(pricingData.usd)USD_PRICE=pricingData.usd;
   direct=purpose==='publish' && r.data.direct;
   if(direct){
     planParam=direct.tier;
-    if(direct.promo){USD_PRICE={starter:25,pro:45};pricingData.zig=null;}
+    if(direct.promo){
+      var discount=pricingData.direct_discount;
+      if(!Number.isFinite(discount))return showError("Couldn't verify the offer. Refresh before paying.");
+      USD_PRICE={starter:USD_PRICE.starter-discount,pro:USD_PRICE.pro-discount};pricingData.zig=null;
+    }
   }
   if(purpose==="publish") (r.data.domain_choices||[]).forEach(function(w){
     if(w.tld===".com") comName=w.choice_1+".com";
@@ -420,7 +425,7 @@ function renderCheckout() {
     ? site.draft_subdomain + ".websites.co.zw"
     : site.id + ".websites.co.zw";
 
-  var purposeLabel = direct && direct.promo ? "Christmas year one · renews at US$"+(plan==="pro"?50:30)+"/year" : purpose === "renewal" ? "Annual renewal" : "Annual subscription";
+  var purposeLabel = direct && direct.promo ? "Christmas year one · renews at US$"+pricingData.usd[plan]+"/year" : purpose === "renewal" ? "Annual renewal" : "Annual subscription";
   var domainLine = ownName ? ownName+" · ownership check required" : plan === "pro"
     ? direct ? ".com registration subject to availability" : ".co.zw and .com included · US$30 + US$20/year"
     : ".co.zw domain included";
