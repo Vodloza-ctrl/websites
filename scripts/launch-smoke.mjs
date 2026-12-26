@@ -1566,6 +1566,12 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
  const tester=phone=>admin('/api/demos/'+demo.id+'/prompt-access',{tester:phone});
  assert.ok((await tester('0772111223')).ok);
  assert.equal((await check('263772111223')).brand,'Cotton Test');
+ const discover=async(phone,op='recognize')=>(await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone,ts:Math.floor(Date.now()/1000),action:'checkout',op,ref})}))).json();
+ assert.deepEqual((await discover('263772111223')).demos,[]);
+ assert.equal((await discover('263772111223','view-prepared')).error,'review');
+ assert.ok((await discover('263772111222')).demos.some(d=>d.ref===ref));
+ assert.equal((await discover('263772111222','view-prepared')).url,demo.demo_url);
+ console.log('Sender discovery and tester exclusion passed');
  const notOwner=await direct.fetch(new Request('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:'263772111223',ts:Math.floor(Date.now()/1000),action:'checkout',op:'outreach',ref})}));
  assert.equal((await notOwner.json()).error,'review');
  assert.ok((await tester('')).ok);

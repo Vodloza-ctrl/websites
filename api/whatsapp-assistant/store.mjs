@@ -164,6 +164,7 @@ export async function drain(e,phone){
      created:active?previous.created:now,updated:now,status:active?previous.status:'Open',assigned:active?previous.assigned:'Unassigned',
      due:active?Math.min(previous.due,now+(urgent?900:14400)):now+(urgent?900:14400)};
    }
+   if(m.choice&&m.input.startsWith('prepared '))m.input='[preview selection]';
    if(m.choice&&response.model==='merchant')m.input='[management choice]';
    const panel=response.follow||response;
    if(panel.options&&chat.state==='bot'){

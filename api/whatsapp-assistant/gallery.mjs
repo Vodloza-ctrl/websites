@@ -407,6 +407,35 @@ async function assist(e,c,m){
   if(!route)return {...options(words(c,'I couldn’t make that out. Please type a short question or choose below.','Handina kunzwa zvakanaka. Nyorerai mubvunzo wenyu.','Angizwanga kuhle. Sicela libhale umbuzo.'),'Menu','Talk to Lenni'),model:'voice'};
   return {...options(words(c,'Did you mean','Manga muchireva','Belisithi')+' “'+route[0]+'”?',['Yes, continue',route[1]],['No, show menu','Menu']),model:'voice'};
  }
+ if(e.MERCHANT&&/^(?:hi|hie|hey|hello|good morning|good afternoon|good evening|prepared websites?|my demos?)[!.? ]*$/i.test(text)){
+  try{
+   const profile=await orderAPI(e,c,m,'recognize');
+   const n=await getState(e,'native:'+c.phone);
+   const choices=[];
+   if(n?.site||n?.secret)choices.push('Resume checkout');
+   if(profile.owner)choices.push('Manage website');
+   if(profile.orders||profile.owner)choices.push('My websites');
+   if(c.brand&&!c.brief.outreach)choices.push('View my demo');
+   const demos=profile.demos||[];
+   if(demos.length||profile.overflow){
+    if(demos.length>7||profile.overflow) return options('Please open the specific preview link you received or ask our team to identify the correct concept.','Talk to Lenni','My websites','My progress');
+    if(!choices.length||/prepared|demos/i.test(text))
+     return {...options('Welcome! We have prepared a website concept for you. Choose a preview to view it, claim it or request changes.\n'+demos.map((d,i)=>(i+1)+'. '+d.title).join('\n'),
+      ...demos.map((d,i)=>[(i+1)+'. '+d.title,'prepared '+d.ref]),'Create my website','Talk to Lenni'),model:'merchant'};
+    choices.push('Prepared websites');
+   }
+   if(choices.length)return options('Welcome back! What would you like to do?',...choices,'Create my website','My progress','Talk to Lenni');
+  }catch{return options('I couldn’t check your websites. Please try again or choose an option.','My websites','Create my website','Talk to Lenni')}
+ }
+ if(m.choice&&/^prepared [a-p]{16}-[a-p]{32}$/.test(text)){
+  const ref=text.slice(9);
+  const result=await orderAPI(e,c,m,'view-prepared',{ref}).catch(()=>null);
+  if(!result?.url)return options('That preview is unavailable. Please request an updated link.','Talk to Lenni');
+  const body='Review your concept. Tap Claim this website in the preview to continue with email verification. For changes, send LENNI.';
+  return {model:'trial',output:body,contact:{button:'View concept',body,url:result.url}};
+ }
+ if(/^(?:billing|billing help|technical support|technical help|subscription help)[.!? ]*$/i.test(text))
+  return options('For billing or technical help, select your website or speak to our team. Never send a PIN.','My websites','Talk to Lenni');
  if(m.choice&&text==='shop:cancel')return reply('No change made.','merchant');
  const shopping=await shopChat(e,c,m);
  if(shopping){if(m.choice)m.input='[order choice]';return shopping}

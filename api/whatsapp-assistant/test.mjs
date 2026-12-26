@@ -172,6 +172,7 @@ const mf=new Miniflare({modules:true,scriptPath:'worker.mjs',compatibilityDate:'
   merchantCalls.push(data);
   if(data.action==='sales-stages')return Response.json({['a'.repeat(32)]:'checkout incomplete',['b'.repeat(32)]:'verified purchase'});
   if(data.action==='shop-orders')return Response.json({link:'test',title:'Shop',rows:[{id:'order123456',status:'paid',total_usd:19}],next:'delivered',total:19});
+  if(data.action==='checkout'&&data.op==='recognize')return Response.json({owner:data.phone==='263771234567',demos:[]});
   if(data.action==='checkout'&&data.op==='prompt-demo')return Response.json(data.confirm?{status:'requested',reference:'test'}:{brand:'Demo Shop'});
   if(data.action==='checkout')return Response.json(({request:{ok:true},verify:{site:'test1',stamp:'stamp'},quote:{title:'Bloom Studio',domain:'bloomstudio.com',annual:50,amount:45,nonce:'x'},pay:{prompt:true,amount:45},status:{status:'pending'},receipt:{pdf:'%PDF-1.4 test'}})[data.op]);
   if(data.action==='domain-search')return Response.json({likely_taken:data.query==='taken',promo:1,closes:1798754400,checked:true,suggestions:[{domain:data.query+'.com',available:true}]});
@@ -601,6 +602,8 @@ try{
   };
   const chat=t=>next(msg(t,randomUUID(),phone));
   const tap=b=>next({...msg('',randomUUID(),phone),type:'interactive',interactive:{button_reply:b.reply}});
+  await db.prepare('UPDATE turns SET ts=ts-120 WHERE phone=?').bind(phone).run();
+  assert.match((await chat('Hie!')).interactive.body.text,/Welcome back/);
   assert.match((await chat('Could you post a notice for parents?')).text.body,/What should the notice say/);
   const note=(await chat('Friday is consultation day.')).interactive;
   assert.equal(merchantCalls.at(-1).command,'Set notice to Friday is consultation day.');

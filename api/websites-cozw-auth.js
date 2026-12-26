@@ -3920,6 +3920,34 @@ async function nativeCheckout(env,data,sender){
     headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,phone})}));
   return r.ok?await r.json():fail('unconfirmed');
  }
+ // Private sender discovery. Filter on a suffix only to reduce D1 transfer.
+ // Recheck the full normalized contact and revision before exposing any name.
+ if(op==='recognize'){
+  const owner=await q(`SELECT 1 FROM merchant_links m JOIN sites s ON s.id=m.site_id AND s.owner_id=m.owner_id
+    JOIN owners o ON o.id=s.owner_id WHERE m.phone_hash=? AND m.activated<=? AND m.expires>unixepoch()
+    AND o.is_demo=0 AND coalesce(s.is_prospect_demo,0)=0`,sender,data.ts).first();
+  const orders=await q(`SELECT 1 FROM wa_orders w JOIN sites s ON s.id=w.site_id AND s.owner_id=w.owner_id
+    WHERE sender=? AND revoked IS NULL AND expires>unixepoch()`,sender).first();
+  const rows=await q(`SELECT s.id,s.owner_id,s.site_name,s.template_id,s.content,
+    (SELECT token FROM preview_tokens WHERE site_id=s.id AND owner_id=s.owner_id AND purpose='demo'
+      AND expires_at>unixepoch() ORDER BY created_at DESC LIMIT 1) token
+    FROM sites s WHERE is_prospect_demo=1 AND demo_claimed_at IS NULL AND status='draft'
+    AND published_at IS NULL AND expires_at IS NULL AND custom_domain LIKE '%.sale.co.zw'
+    AND json_valid(content) AND json_extract(content,'$.content.contact.phone') LIKE ?
+    ORDER BY s.id LIMIT 21`,'%'+phone.slice(-5).split('').join('%')+'%').all();
+  const demos=[];
+  for(const row of rows.results){
+   if(!row.token||normalizePhone(JSON.parse(row.content)?.content?.contact?.phone)!==phone)continue;
+   const ref=await outreachRevision(row,row.token);
+   if(/^[a-p]{16}-[a-p]{32}$/.test(ref))demos.push({ref,title:row.site_name.slice(0,60)});
+  }
+  return {owner:!!owner,orders:!!orders,demos,overflow:rows.results.length>20};
+ }
+ if(op==='view-prepared'){
+  const row=await findOutreach(env,data.ref,phone);
+  if(!row||row.demo_claimed_at!=null||!/^[-a-z0-9]+\.sale\.co\.zw$/i.test(row.custom_domain))return fail('review');
+  return {url:'https://'+row.custom_domain+'/?preview_token='+encodeURIComponent(row.token)};
+ }
  if(op==='outreach'){
   const row=await findOutreach(env,data.ref,phone);
   if(!row||PREMIUM_TEMPLATE_IDS[row.template_id]||row.template_id==='elite-bespoke')return fail('review');
