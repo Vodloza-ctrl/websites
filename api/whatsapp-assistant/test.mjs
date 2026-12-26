@@ -666,6 +666,14 @@ try{
   unclear.image.caption='Make this a logo or banner';
   assert.equal((await next(unclear)).interactive.action.buttons.length,3);
   await chat('cancel');
+  for(const phrase of ['Actually, forget it','Never mind',"Don't change that",'Leave it as it is','I’ve changed my mind']){
+   await db.prepare('UPDATE turns SET ts=ts-120 WHERE phone=?').bind(phone).run();
+   assert.match((await chat('Change my banner')).text.body,/Send the photo/);
+   assert.match((await chat(phrase)).text.body,/cleared/);
+   assert.equal(await db.prepare('SELECT * FROM control WHERE key=?').bind('edit:'+phone).first(),null);
+  }
+  assert.equal((await next(pictured(5,phone))).interactive.action.buttons.length,3);
+  await chat('cancel');
   assert.equal((await db.prepare("SELECT * FROM control WHERE key=?").bind('edit:'+phone).first()),null);
   console.log('Conversational captions, follow-up photos, stock, price, copy, one-time buttons and cancellation passed');
   const stored=JSON.stringify(await db.prepare('select * from turns where phone=?').bind(phone).all());
@@ -687,6 +695,16 @@ try{
    await wait(n+1);
    return JSON.stringify(sent.at(-1));
   };
+  const lulu=await say('My company is Lulu Beauty Studio in Harare. We do braids, makeup and nails. I want customers to book through WhatsApp.');
+  assert.match(lulu,/Lulu Beauty Studio/);
+  const details=await db.prepare('SELECT brand,category,step FROM chats WHERE phone=?').bind(phone).first();
+  assert.equal(details.brand,'Lulu Beauty Studio');
+  assert.equal(details.category,'beauty-salon');
+  assert.match(details.step,/Harare/);
+  assert.match(details.step,/braids, makeup and nails/);
+  assert.match(details.step,/WhatsApp bookings/);
+  await say('Forget progress');
+  await say('',{type:'interactive',interactive:{button_reply:sent.at(-1).interactive.action.buttons[0].reply}});
   assert.match(await say('Show my orders'),/#123456/);
   const choose=async i=>say('',{type:'interactive',interactive:{button_reply:sent.at(-1).interactive.action.buttons[i].reply}});
   assert.match(await choose(0),/customer received/);

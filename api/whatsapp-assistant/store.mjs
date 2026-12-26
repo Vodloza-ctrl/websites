@@ -126,7 +126,17 @@ export async function drain(e,phone){
     response={model:'create',output:'You’re creating a website. Choose Manage website before editing your published site.'};
     m.kind='text';
    }
-   if(natural){
+   // Resolve cancellation before school text or a pending media request can consume it.
+   const cancelText=natural&&!natural.media?natural.text:m.kind==='text'?m.input:'';
+   if(chat.state==='bot'&&m.source==='customer'&&!m.private&&/^(?:actually[, ]+)?(?:cancel(?: it| that| checkout)?|discard|forget it|never ?mind|don['’]?t change that|leave it as it is|i(?:['’]ve| have)? changed my mind|no thanks)$/i.test(tidy(cancelText))){
+    m.input=cancelText;m.kind='text';
+    const edit=await sql(e,'DELETE FROM control WHERE key=? RETURNING value','edit:'+phone).first();
+    loadBrief(chat);
+    const photo=chat.brief.nextPhoto;
+    delete chat.brief.nextPhoto;
+    if(edit||photo)response={model:'merchant',output:'I’ve cleared that request. No website change was made.'};
+    else if(!/^no thanks$/i.test(tidy(cancelText)))m.input='cancel';
+   }else if(natural){
     if(chat.state==='bot'&&!creating){
      try{response=await conversation(e,m)}
      catch{response={model:'merchant',output:'I couldn’t check that request. Please try again or open your dashboard.'}}

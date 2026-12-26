@@ -558,19 +558,19 @@ export async function prepare(e,c,m,history){
     await createMode(e,c,'creating');
    }
    if(/^(?:data:image|\/9j\/)/i.test(raw))return reply('Please attach the image as a WhatsApp photo.');
-   if(!m.private&&/\b(?:i run|i have|i own|we run|we own|i manage)\b/i.test(raw)&&catalog.some(([,re])=>re.test(raw))){
+   if(!m.private&&/\b(?:i run|i have|i own|we run|we own|i manage|my (?:company|business|shop|salon) is)\b/i.test(raw)&&catalog.some(([,re])=>re.test(raw))){
     if(c.brand&&!raw.toLowerCase().includes(c.brand.toLowerCase()))await startProject(e,c);
     else await createMode(e,c,'creating');
-    const named=raw.match(/\b(?:called|named)\s+([^.!?,]{2,65})/i);
+    const named=raw.match(/\b(?:called|named|my (?:company|business|shop|salon) is)\s+([^.!?,]{2,65}?)(?=\s+in\s+|[.!?,]|$)/i);
     if(named){
      c.category=catalog.find(([,re])=>re.test(raw))[0];
      const town=raw.match(/\bin\s+([A-Z][a-z]+(?: [A-Z][a-z]+)?)(?=[.,]| called| named|$)/);
-     const services=raw.match(/\b(?:speciali[sz]e in|offer|provide|services include)\s+([^.!?]{2,200})/i);
+     const services=raw.match(/\b(?:speciali[sz]e in|offer|provide|services include|we do)\s+([^.!?]{2,200})/i);
      if(town)c.brief.city=town[1];
      if(services&&!sensitiveCopy.test(services[0])){c.brief.offer=services[1];c.brief.description=services[0]}
      const schedule=raw.match(/\b(?:mon(?:day)?|weekdays?|sat(?:urday)?|sun(?:day)?|weekends?|fri(?:day)?)\b[^.!?\n]{0,68}?(?:\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:to|[-–—])\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)?|closed)/gi);
      if(schedule?.length)c.brief.hours=schedule.map(x=>x.trim()).join(', ');
-     if(/\bWhatsApp\b/i.test(raw))c.brief.channel='WhatsApp';
+     if(/\bWhatsApp\b/i.test(raw))c.brief.channel=/\bbook(?:ings?)?\b/i.test(raw)?'WhatsApp bookings':'WhatsApp';
      m.input='Demo: '+named[1].trim();
     }
    }
@@ -1056,7 +1056,15 @@ async function checkoutChat(e,c,m){
   }
   return reply('I wasn’t expecting that information. Send menu to continue. Never send your PIN.');
  }
- if(/^(?:menu|back|cancel|let['’]?s continue|continue with assistant)$/.test(text)){
+ if(text==='cancel'){
+  if(['payer','email','number','code','confirm'].includes(n.step)){
+   delete n.payer;delete n.nonce;delete n.amount;
+   await save(n.site?'selected':'paused');
+   return options('Checkout paused. Your project is saved. Any payment already submitted still needs a status check.','Resume checkout','Check payment status','Talk to Lenni');
+  }
+  return options('No further action taken. Your project and notification preferences are unchanged.','My progress','Menu','Talk to Lenni');
+ }
+ if(/^(?:menu|back|let['’]?s continue|continue with assistant)$/.test(text)){
   if(n.step==='confirm'){delete n.nonce;await save('verified')}
   return helpMenu();
  }
