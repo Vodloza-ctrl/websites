@@ -1,3 +1,4 @@
+import {lifecycleAdminPreview} from './lifecycle.mjs';
 import {origin,path,updateTemplate,probe,candidateProbe,switchRoute} from './meta.mjs';
 import {checkChallenge,receive} from './inbound.mjs';
 import {sql,recover,billing} from './store.mjs';
@@ -45,6 +46,7 @@ export default {
   const url=new URL(req.url);
   if(url.href==='https://studio.internal/create'&&req.method==='POST')return studio(req,e);
   if(url.href==='https://transfer.internal/billing'&&req.method==='POST')return billing(req,await routed(e));
+  if(url.href==='https://transfer.internal/lifecycle'&&req.method==='POST')return lifecycleAdminPreview(req,e);
   if(url.href==='https://transfer.internal/draft'&&req.method==='POST')return transfer(req,e);
   if(url.origin!==origin || !e.TARGET_NUMBER)return plain('',404);
   if(url.pathname.startsWith(path+'/demo/'))return serveDemo(e,req,url,ctx);

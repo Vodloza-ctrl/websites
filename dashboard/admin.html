@@ -183,6 +183,10 @@ main{overflow-x:hidden;padding:28px 28px 60px}
       <svg viewBox="0 0 16 16" fill="none"><rect x="1" y="3" width="14" height="10" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M1 6h14" stroke="currentColor" stroke-width="1.2"/></svg>
       All Sites
     </div>
+    <div class="nav-item" onclick="showPage('lifecycle',this)">
+      <svg viewBox="0 0 16 16" fill="none"><path d="M3 3h10v10H3zM5 6h6M5 9h4" stroke="currentColor" stroke-width="1.3"/></svg>
+      Website lifecycle
+    </div>
     <div class="nav-item" onclick="showPage('customers',this)">
       <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="5.5" r="3" stroke="currentColor" stroke-width="1.4"/><path d="M2 14c0-3 2.7-5 6-5s6 2 6 5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       Customers
@@ -293,6 +297,14 @@ main{overflow-x:hidden;padding:28px 28px 60px}
       </div>
     </div>
 
+    <div id="page-lifecycle" class="page" style="display:none">
+      <div class="page-header"><div><h1>Website lifecycle</h1><div class="sub">Preview activity, expiry, cancellation and verified storage cleanup.</div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost" onclick="loadLifecycle()">Refresh</button><button class="btn btn-ghost" onclick="lifecycleDryRun()">Cleanup dry run</button><button class="btn btn-ghost" onclick="lifecycleExport()">Export CSV</button></div></div>
+      <div id="lifeMetrics" class="panel" style="padding:16px;margin-bottom:15px">Loading…</div>
+      <div class="panel"><div class="panel-head"><input class="search-input" id="lifeSearch" placeholder="Search business or reference" oninput="renderLifecycle()"><select class="select" id="lifeFilter" onchange="renderLifecycle()"><option value="">All</option><option value="outreach">Outreach</option><option value="whatsapp">WhatsApp</option><option value="protected">Protected</option><option value="expired">Expired</option></select></div><div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Business / reference</th><th>Source</th><th>State</th><th>Expiry</th><th>Opened</th><th>Payment</th><th>Actions</th></tr></thead><tbody id="lifeRows"></tbody></table></div></div>
+      <div class="panel" style="margin-top:16px"><div class="panel-head"><strong>Deletion jobs</strong></div><div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Reference</th><th>Source</th><th>Reason</th><th>Status</th><th>Updated</th><th>Attempts</th><th>Actions</th></tr></thead><tbody id="lifeJobs"></tbody></table></div></div>
+      <div class="panel" style="margin-top:16px"><div class="panel-head"><strong>Verified privacy and cancellation requests</strong></div><div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Request</th><th>Site</th><th>Type</th><th>Status</th><th>Received</th></tr></thead><tbody id="lifeRequests"></tbody></table></div></div>
+    </div>
     <!-- PAGE: CUSTOMERS -->
     <div id="page-customers" class="page" style="display:none">
       <div class="page-header">
@@ -575,12 +587,53 @@ window.showPage = function(page, el) {
   toggleMobileNav(false); // close the drawer after picking a page — the common miss otherwise
   if (page==="overview")  loadOverview();
   if (page==="sites")     loadAllSites();
+  if (page==="lifecycle") loadLifecycle();
   if (page==="customers") loadCustomers();
   if (page==="domains")   loadDomainQueue();
   if (page==="email")     loadEmailRoutes();
   if (page==="templates") renderTemplateAdmin();
 };
 
+var lifeData=null,lifeItems=[];
+function lifeDate(sec){return sec?new Date(Number(sec)*1000).toLocaleString():"—"}
+window.loadLifecycle=async function(){
+  var status=document.getElementById('lifeMetrics');status.textContent='Loading lifecycle data…';
+  try{
+    var r=await fetch(ADMIN_API+'/lifecycle',{headers:adminHeaders()});
+    if(!r.ok)throw Error('Unable to load lifecycle records');
+    lifeData=await r.json(); var w=lifeData.whatsapp;
+    lifeItems=(lifeData.rows||[]).map(s=>({id:s.id,name:s.site_name,source:s.is_prospect_demo?'outreach':'account',state:s.demo_claimed_at?'claimed':s.status,expiry:s.expiry,opens:s.opens,protected:!!s.protected,payment:s.payment}));
+    if(w)lifeItems=lifeItems.concat((w.rows||[]).map(x=>({id:x.id,name:x.brand,source:'whatsapp',state:x.expires<=Date.now()/1000?'expired':'preview',expiry:x.expires,opens:x.opens,payment:'check on deletion',protected:false,photos:x.n})));
+    var jobs=(lifeData.jobs||[]).map(j=>({...j,id:j.site_id,source:'account'})).concat((w?.jobs||[]).map(j=>({...j,source:'whatsapp'})));
+    var opened=lifeItems.filter(x=>x.opens>0).length,pending=jobs.filter(x=>x.status==='pending').length,review=jobs.filter(x=>x.status==='review'||x.error).length;
+    status.textContent='Listed previews & drafts: '+lifeItems.length+' · Opened: '+opened+' · Deletion pending: '+pending+' · Needs review / retry: '+review+' · Eligible expiry cleanup: '+(lifeData.dry?.eligible||0)+(w?' · WhatsApp active: '+(w.metrics?.active||0):' · WhatsApp data unavailable');
+    document.getElementById('lifeJobs').innerHTML=jobs.map(j=>'<tr><td>'+esc(j.id)+'</td><td>'+esc(j.source)+'</td><td>'+esc(j.reason)+'</td><td>'+esc(j.status)+(j.error?' · '+esc(j.error):'')+'</td><td>'+esc(lifeDate(j.updated))+'</td><td>'+Number(j.attempts||0)+'</td><td>'+(j.status==='pending'?'<button class="btn btn-ghost btn-sm" data-life="retry" data-id="'+esc(j.id)+'" data-source="'+esc(j.source)+'">Retry</button>':'—')+'</td></tr>').join('')||'<tr><td colspan="7">No deletion jobs</td></tr>';
+    document.getElementById('lifeRequests').innerHTML=(lifeData.requests||[]).map(j=>'<tr><td>'+esc(j.id)+'</td><td>'+esc(j.site_id||'Account')+'</td><td>'+esc(j.kind)+'</td><td>'+esc(j.status)+'</td><td>'+esc(lifeDate(j.created))+'</td></tr>').join('')||'<tr><td colspan="5">No requests</td></tr>';
+    renderLifecycle();
+  }catch(e){status.textContent=e.message||'Lifecycle data unavailable';}
+};
+window.renderLifecycle=function(){
+ var q=document.getElementById('lifeSearch').value.toLowerCase(),f=document.getElementById('lifeFilter').value,now=Date.now()/1000;
+ var rows=lifeItems.filter(x=>(!q||(x.name+' '+x.id).toLowerCase().includes(q))&&(!f||f===x.source||f==='protected'&&x.protected||f==='expired'&&x.expiry&&x.expiry<=now));
+ document.getElementById('lifeRows').innerHTML=rows.map(x=>{
+   var eligible=!x.protected&&['outreach','whatsapp'].includes(x.source)&&x.state!=='claimed', attrs=' data-id="'+esc(x.id)+'" data-source="'+esc(x.source)+'"';
+   var buttons=eligible?'<button class="btn btn-ghost btn-sm" data-life="delete"'+attrs+'>Revoke &amp; delete</button> ':'';
+   if(eligible&&x.expiry>now&&!x.photos)buttons+='<button class="btn btn-ghost btn-sm" data-life="extend"'+attrs+'>Extend</button>';
+   if(x.source==='whatsapp'&&x.expiry>now)buttons+=' <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer" href="https://api.websites.co.zw/webhooks/whatsapp/demo/'+encodeURIComponent(x.id)+'/site">View</a>';
+   return '<tr><td><strong>'+esc(x.name||'Untitled')+'</strong><div style="font-size:11px">'+esc(x.id)+'</div></td><td>'+esc(x.source)+'</td><td>'+esc(x.state)+(x.protected?' · protected':'')+'</td><td>'+esc(lifeDate(x.expiry))+'</td><td>'+Number(x.opens||0)+'</td><td>'+esc(x.payment||'—')+'</td><td>'+buttons+'</td></tr>';
+ }).join('')||'<tr><td colspan="7">No matching projects</td></tr>';
+};
+document.getElementById('page-lifecycle').addEventListener('click',async function(ev){
+ var b=ev.target.closest('[data-life]');if(!b)return;
+ var action=b.dataset.life,days=0,reason='';
+ if(action==='delete'&&!confirm('Revoke this preview and permanently delete eligible project data? Protected sites will be excluded.'))return;
+ if(action==='extend'){days=Number(prompt('Extra days (1–30)','7'));if(!Number.isInteger(days)||days<1||days>30)return;reason=prompt('Extension reason','Prospect requested more time')||'';}
+ b.disabled=true;
+ try{var r=await fetch(ADMIN_API+'/lifecycle',{method:'POST',headers:adminHeaders(),body:JSON.stringify({action,id:b.dataset.id,source:b.dataset.source,days,reason,confirm:true})});var j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||'Project is protected or the action could not be verified');toast(j.pending?'Preview revoked; cleanup pending':'Action accepted','ok');await loadLifecycle();}
+ catch(e){toast(e.message,'err');b.disabled=false;}
+});
+window.lifecycleDryRun=async function(){try{var r=await fetch(ADMIN_API+'/lifecycle',{method:'POST',headers:adminHeaders(),body:JSON.stringify({action:'dry-run'})});if(!r.ok)throw Error('Dry run unavailable');var j=await r.json();alert('No data deleted. Site candidates: '+j.site.candidates+'; eligible: '+j.site.eligible+'; protected: '+j.site.protected+'; WhatsApp eligible batch: '+(j.whatsapp?.eligible??'unavailable'));}catch(e){toast(e.message,'err')}};
+window.lifecycleExport=function(){var safe=x=>'"'+String(x??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"';var csv=['Reference,Business,Source,State,Expiry,Views,Payment',...lifeItems.map(x=>[x.id,x.name,x.source,x.state,lifeDate(x.expiry),x.opens||0,x.payment].map(safe).join(','))].join('\n');var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='website-lifecycle.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
 // ── Overview ──────────────────────────────────────────────────────────────────
 window.loadOverview = async function() {
   try {
