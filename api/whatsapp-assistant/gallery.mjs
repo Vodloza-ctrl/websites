@@ -273,6 +273,8 @@ async function salesFlow(e,c,m){
  }
  if(/^confirm domain|^resume/.test(text)){
   if(!state.direct||!demo)return reply(demo?'Send APPROVE DESIGN to select '+c.brand+'. '+prompt:guide);
+  state.direct.annual=state.direct.tld==='.com'?rates.upgrade:rates.annual;
+  state.direct.closes=config.promo?config.closes:null;
   if(state.direct.price!==price(state.direct.tld))return reply('Pricing has changed. '+intro+' '+prompt);
   if(state.outreach){
    if(state.outreach!==c.brief.outreach)return reply('Please reopen your preview.');
@@ -310,7 +312,7 @@ async function salesFlow(e,c,m){
    details=lines.join('\n')+'\nPreliminary results. We manually verify and register one available choice after payment.';
   }
  }
- const summary=names.join(', ')+' · '+details+'\nUS$'+price(tld)+' first year, US$'+(tld==='.com'?50:30)+' annual renewal.'+closing;
+ const summary=names.join(', ')+' · '+details+'\nUS$'+price(tld)+' first year, US$'+(tld==='.com'?rates.upgrade:rates.annual)+' annual renewal.'+closing;
  if(!state.demo)return reply(summary+'\n'+(demo?'Send APPROVE DESIGN then resend your choice.':guide));
  state.direct={names,tld,annual:tld==='.com'?rates.upgrade:rates.annual,closes:config.promo?config.closes:null,price:price(tld),source:state.source||'whatsapp'};
  await save('confirm domain');
@@ -676,6 +678,7 @@ async function regular(e,c,m,history){
     if(c.brand!==demo.brand||c.category!==demo.template||studio)c.brief={};
     c.brand=demo.brand;c.category=demo.template;c.step='ready';
     await sql(e,'INSERT OR REPLACE INTO control VALUES(?,?)','sales:'+c.phone,JSON.stringify({stage:'design approved',demo:id,source:state.source,until:Math.floor(Date.now()/1000)+86400})).run();
+    m.milestone='approval';
     return reply('Continue with '+c.brand+'. Send up to three .co.zw choices in order, one .com name, or OWN followed by your domain. You’ll review your choice and price before payment.');
    }
   }
@@ -994,7 +997,7 @@ async function beginOrder(e,c,state,secret){
  return orderSummary(c.brand,d);
 }
 function orderSummary(brand,d){
- const annual=d.annual??(d.tld==='.com'?50:30);
+ const annual=d.annual;
  return options(brand+' · Approved design\n'+d.names.join(', ')+(d.tld==='own'?' · ownership check required':' · subject to registration')+'\n12 months hosting'+(annual>d.price?'\nChristmas saving US$'+(annual-d.price):'')+'\nTotal US$'+d.price+' · renews at US$'+annual+'/year','Pay with EcoCash','Change domain','More options');
 }
 async function orderAPI(e,c,m,op,fields={}){
@@ -1153,6 +1156,8 @@ async function checkoutChat(e,c,m){
  }
  if(/^(?:renew(?: my)? website|renew|pay with ecocash|can i pay now|i want to pay now|pay now)$/.test(text)){
   if(!n.site&&!n.secret){m.input='approve design';return}
+  if(!n.site&&n.direct&&(!n.direct.annual||n.direct.closes&&clock()>=n.direct.closes))
+   return options('This quote needs updating. Recheck your domain before paying.','Change domain','See prices','Talk to Lenni');
   n.renew=text.startsWith('renew');
   if(n.renew&&!n.site)return select();
   await save('number');

@@ -1401,6 +1401,11 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
    assert.equal((await metric()).status,'created');
    await admin('/api/sends',{site_id:demo.id,channel:'whatsapp'});
    assert.equal((await metric()).status,'initiated');
+   sqlite.exec('SAVEPOINT legacy_view');
+   sqlite.prepare('UPDATE preview_tokens SET first_viewed_at=1 WHERE site_id=?').run(demo.id);
+   assert.equal((await metric()).status,'historical');
+   assert.equal((await metric()).opens,0);
+   sqlite.exec('ROLLBACK TO legacy_view; RELEASE legacy_view');
    await render.fetch(new Request(demo.demo_url+'&staff_preview=1'),cardEnv);
    await render.fetch(new Request(demo.demo_url,{headers:{Purpose:'prefetch'}}),cardEnv);
    assert.equal((await metric()).opens,0);

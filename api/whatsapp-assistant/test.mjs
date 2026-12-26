@@ -781,6 +781,7 @@ try{
   assert.equal(merchantCalls.filter(x=>x.op==='pay').length,1);
   assert.equal(await db.prepare("SELECT count(*) n FROM turns WHERE phone=? AND (input LIKE '%128334%' OR kind LIKE '%128334%' OR output LIKE '%128334%' OR input LIKE '%@%')").bind(phone).first('n'),0);
   assert.match(await say('I have paid'),/pending/);
+  assert.match(await say('Hello'),/Resume checkout/);
   assert.match(await say('Get my receipt'),/document/);
   assert.equal(sent.at(-1).document.filename,'website-receipt.pdf');
   assert.match(await say('I want to build another website'),/business name/);
