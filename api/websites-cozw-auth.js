@@ -4064,7 +4064,7 @@ async function nativeCheckout(env,data,sender){
  if(op==='receipt'&&paid)return {pdf:invoicePDF({...paid,owner_id:owner}),ref:paid.reference};
  if(!paid||p?.status==='pending')return {status:p?.status||'draft',title:order.site_name,stamp:order.stamp};
  const live=await q("SELECT draft_subdomain FROM sites WHERE id=?1 AND owner_id=?2 AND status='published' AND expires_at>unixepoch()",site,owner).first();
- if(!live)return fail('support');
+ if(!live)return {status:'activating'};
  const linked=await grantNative(env,site,owner,op==='manage');
  const job=await q("SELECT state,hostname FROM domain_jobs WHERE site_id=?1 ORDER BY updated DESC LIMIT 1",site).first();
  return {status:'paid',last:p.status,linked,title:order.site_name,amount:paid.amount,currency:paid.currency,

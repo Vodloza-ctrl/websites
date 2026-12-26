@@ -312,7 +312,7 @@ async function salesFlow(e,c,m){
  }
  const summary=names.join(', ')+' · '+details+'\nUS$'+price(tld)+' first year, US$'+(tld==='.com'?50:30)+' annual renewal.'+closing;
  if(!state.demo)return reply(summary+'\n'+(demo?'Send APPROVE DESIGN then resend your choice.':guide));
- state.direct={names,tld,price:price(tld),source:state.source||'whatsapp'};
+ state.direct={names,tld,annual:tld==='.com'?rates.upgrade:rates.annual,closes:config.promo?config.closes:null,price:price(tld),source:state.source||'whatsapp'};
  await save('confirm domain');
  return options(c.brand+' · '+summary+'\nConfirm domain or send different choices.', 'Confirm domain','Change domain','Talk to Lenni');
 }
@@ -409,19 +409,28 @@ async function assist(e,c,m){
   if(!route)return {...options(words(c,'I couldn’t make that out. Please type a short question or choose below.','Handina kunzwa zvakanaka. Nyorerai mubvunzo wenyu.','Angizwanga kuhle. Sicela libhale umbuzo.'),'Menu','Talk to Lenni'),model:'voice'};
   return {...options(words(c,'Did you mean','Manga muchireva','Belisithi')+' “'+route[0]+'”?',['Yes, continue',route[1]],['No, show menu','Menu']),model:'voice'};
  }
- if(e.MERCHANT&&/^(?:hi|hie|hey|hello|good morning|good afternoon|good evening|prepared websites?|my demos?)[!.? ]*$/i.test(text)){
+ if(/^(?:i saw your (?:advert|ad)|can you make a website for my business|i want to sell online)[?.! ]*$/i.test(text)){
+  if(c.brand||c.brief.outreach||await getState(e,'native:'+c.phone))return options('Would you like to continue or start another project?','My progress','Create my website','See prices');
+  await createMode(e,c,'creating');
+  if(/sell online/i.test(text)){
+   c.category='bold-retail';c.step='name';
+   return reply('What is your shop called, what do you sell and where are you based? You can add photos later.');
+  }
+  return options('What’s your business name, what do you do and which town are you in? I can prepare a preview with sample photos.','See prices','Talk to Lenni');
+ }
+ if(e.MERCHANT&&/^(?:hi|hie|hey|hello|good morning|good afternoon|good evening|prepared websites?|my demos?|i saw the website you made for me|i like the website|how do i make it mine|i want to claim (?:it|my website)|claim my website|view my website|can you change the pictures)[!.? ]*$/i.test(text)){
   try{
    const profile=await orderAPI(e,c,m,'recognize');
    const n=await getState(e,'native:'+c.phone);
    const choices=[];
-   if(n?.site||n?.secret)choices.push('Resume checkout');
+   if(n?.step!=='paid'&&(n?.site||n?.secret))choices.push('Resume checkout');
    if(profile.owner)choices.push('Manage website');
    if(profile.orders||profile.owner)choices.push('My websites');
    if(c.brand&&!c.brief.outreach)choices.push('View my demo');
    const demos=profile.demos||[];
    if(demos.length||profile.overflow){
     if(demos.length>7||profile.overflow) return options('Please open the specific preview link you received or ask our team to identify the correct concept.','Talk to Lenni','My websites','My progress');
-    if(!choices.length||/prepared|demos/i.test(text))
+    if(!choices.length||/prepared|demos|website|mine|claim|pictures/i.test(text))
      return {...options('Welcome! We have prepared a website concept for you. Choose a preview to view it, claim it or request changes.\n'+demos.map((d,i)=>(i+1)+'. '+d.title).join('\n'),
       ...demos.map((d,i)=>[(i+1)+'. '+d.title,'prepared '+d.ref]),'Create my website','Talk to Lenni'),model:'merchant'};
     choices.push('Prepared websites');
@@ -483,6 +492,7 @@ async function assist(e,c,m){
 export async function prepare(e,c,m,history){
  loadBrief(c);
  if(c.state==='bot'&&!m.private&&(m.kind==='voice'||m.kind==='text')&&!isStop(m.input)){
+  if(/^i need help[.!? ]*$/i.test(m.input))m.input='Talk to Lenni';
   const extra=await assist(e,c,m);
   if(extra)return extra;
  }
@@ -979,8 +989,8 @@ async function beginOrder(e,c,state,secret){
  return orderSummary(c.brand,d);
 }
 function orderSummary(brand,d){
- const annual=d.tld==='.com'?50:30;
- return options(brand+' · Approved design\n'+d.names.join(', ')+(d.tld==='own'?' · ownership check required':' · subject to registration')+'\n12 months hosting'+(annual>d.price?'\nChristmas saving US$5':'')+'\nTotal US$'+d.price+' · renews at US$'+annual+'/year','Pay with EcoCash','Change domain','More options');
+ const annual=d.annual??(d.tld==='.com'?50:30);
+ return options(brand+' · Approved design\n'+d.names.join(', ')+(d.tld==='own'?' · ownership check required':' · subject to registration')+'\n12 months hosting'+(annual>d.price?'\nChristmas saving US$'+(annual-d.price):'')+'\nTotal US$'+d.price+' · renews at US$'+annual+'/year','Pay with EcoCash','Change domain','More options');
 }
 async function orderAPI(e,c,m,op,fields={}){
  const r=await e.MERCHANT.fetch('https://merchant.internal/',{method:'POST',body:JSON.stringify({phone:c.phone,action:'checkout',ts:m.ts,op,...fields})});
@@ -997,11 +1007,14 @@ async function rememberDraft(e,c){
  await remember(e,'draft:'+c.phone+':'+id.slice(6),{brand:c.brand,category:c.category,brief:c.brief,stage:c.step,sales,order:order&&{...order,nonce:null,payer:null},expires:clock()+86400});
 }
 async function startProject(e,c){
+ const referral=await getState(e,'sales:'+c.phone);
  await rememberDraft(e,c);
  await clear(e,c.phone,Number.MAX_SAFE_INTEGER,false);
  await sql(e,'DELETE FROM control WHERE key IN (?,?)','sales:'+c.phone,'native:'+c.phone).run();
  c.brand='';c.category='';c.brief={};c.step='category';
  await createMode(e,c,'creating');
+ if(['enquiry','creating'].includes(referral?.stage)&&referral.until>clock()&&/^\d{1,32}$/.test(referral.source))
+  await sql(e,"UPDATE control SET value=json_set(value,'$.source',?) WHERE key=?",referral.source,'sales:'+c.phone).run();
 }
 async function checkoutChat(e,c,m){
  const text=m.input.trim().toLowerCase().replace(/[!.? ]+$/,'');
@@ -1024,6 +1037,7 @@ async function checkoutChat(e,c,m){
   if(!n.site)return select();
   const r=await call(manage?'manage':'status');
   if(r.error)return options('I couldn’t verify access to this site. Please ask Lenni for help.','Talk to Lenni','My websites');
+  if(r.status==='activating')return options('Payment verified. Activation still needs confirmation. Please do not pay again.','Get my receipt','Check payment status','Talk to Lenni');
   if(r.status==='paid'){
    n.step='paid';n.renew=false;delete n.payer;delete n.nonce;await native(e,c,n);
    await createMode(e,c,'manage');
@@ -1103,7 +1117,7 @@ async function checkoutChat(e,c,m){
   await save('selected');
   return status(true);
  }
- if(/^(?:manage (?:my )?website|show me my website|i need to update my products)$/.test(text)){
+ if(/^(?:manage (?:my )?website|show (?:me )?my website|check (?:my )?subscription|i need to update my products)$/.test(text)){
   if(!n.site){await createMode(e,c,'manage');return select()}
   return status(true);
  }
@@ -1128,7 +1142,10 @@ async function checkoutChat(e,c,m){
  }
  if(text==='resume checkout'&&n.site)return status();
  if(text==='resume checkout'&&n.secret&&!await getState(e,await transferKey(n.secret)))return;
- if(text==='resume checkout'&&n.direct&&n.secret)return orderSummary(n.brand,n.direct);
+ if(text==='resume checkout'&&n.direct&&n.secret){
+  if(!n.direct.annual||n.direct.closes&&clock()>=n.direct.closes)return options('Please recheck your domain and price before paying.','Change domain','See prices','Talk to Lenni');
+  return orderSummary(n.brand,n.direct);
+ }
  if(/^(?:renew(?: my)? website|renew|pay with ecocash|can i pay now|i want to pay now|pay now)$/.test(text)){
   if(!n.site&&!n.secret){m.input='approve design';return}
   n.renew=text.startsWith('renew');

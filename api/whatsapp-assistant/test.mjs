@@ -702,6 +702,9 @@ try{
   await post([msg('How much?',randomUUID(),'263777000009')]);await wait(old+1);
   assert.match(sent.at(-1).interactive.body.text,/co.zw US\$30.*com US\$50/);
   assert.doesNotMatch(sent.at(-1).interactive.body.text,/US\$25|US\$45/);
+  assert.match(await say('I saw your advert.',{referral:{source_type:'ad',source_id:'321'}}),/sample photos/);
+  assert.match(await say('Create my website'),/business name/);
+  assert.equal(JSON.parse(await db.prepare('SELECT value FROM control WHERE key=?').bind('sales:'+phone).first('value')).source,'321');
   const lulu=await say('My company is Lulu Beauty Studio in Harare. We do braids, makeup and nails. I want customers to book through WhatsApp.');
   assert.match(lulu,/Lulu Beauty Studio/);
   const details=await db.prepare('SELECT brand,category,step FROM chats WHERE phone=?').bind(phone).first();
@@ -747,6 +750,12 @@ try{
   assert.match(await say('0772000000'),/email/);
   assert.match(await say('test@example.test'),/six-digit/);
   assert.match(await say('128334'),/2222|0000/);
+  const abandoned=pick(0);
+  assert.match(await say('Actually forget it'),/Checkout paused/);
+  assert.match(await press(abandoned),/expired/);
+  assert.equal(merchantCalls.filter(x=>x.op==='pay').length,0);
+  await say('Pay with EcoCash');
+  await say('My WhatsApp number');
   const confirmPay=pick(0);
   assert.match(await press(confirmPay),/Approve US\$45/);
   assert.match(await press(confirmPay),/expired/);

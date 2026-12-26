@@ -532,6 +532,8 @@ async function conversation(e,m){
  if(!intent&&/^(?:use|add|put|upload|change|update|replace|make)\b.*\b(?:picture|photo|image)\b/i.test(tidy(text)))intent={choose:true};
  if(!intent&&/^(?:change|set|update|edit|add|mark|sell)\b.*\b(?:price|stock|product|sold)\b/i.test(tidy(text)))return say('Which product and what should change? Try “Change the price of Red Dress to $25” or “Mark Red Dress as sold”.');
  if(!intent&&/^(?:change|edit|rewrite|improve|fix|update|make|replace|use|add)\b.*\b(?:logo|banner|gallery|tagline|headline|about|colour|color|wording|website|text)\b/i.test(tidy(text)))return say('What would you like to change? Try “Make my About section friendlier”, “Change my banner” or “Change my website colour to blue”.');
+ if(!intent&&!media&&/^(?:edit|change|update|replace|remove|fix|add) (?:my |our |the )/i.test(tidy(text)))
+  return say('I can help with products, images and text. For other changes use https://www.websites.co.zw/dashboard/customer.html or send LENNI. Nothing has been changed.');
  if(!intent)return null;
  if(intent.ask)return say(intent.ask);
  if(intent.quantity){

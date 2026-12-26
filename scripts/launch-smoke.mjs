@@ -1311,6 +1311,9 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
     template_id:'bold-retail',generate_ai_copy:false,logo_url:'https://example.test/logo.png',hero_url:'https://example.test/photo.jpg'},
     {Authorization:'Bearer fixture'}),{...env,ADMIN_SECRET:'fixture',OUTREACH_OWNER_ID:'salon-demo-owner'})).json();
   const original=await create(),other=await create();
+  const matches=(await api('recognize')).demos.filter(d=>d.title==='Demo Business');
+  assert.equal(matches.length,2);
+  assert.notEqual(matches[0].ref,matches[1].ref);
   const readSite=id=>sqlite.prepare('SELECT * FROM sites WHERE id=?').get(id);
   const row=readSite(original.id);
   const token=new URL(original.demo_url).searchParams.get('preview_token');
@@ -1324,6 +1327,7 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   assert.ok(!link.link.includes(token));
   sqlite.prepare("UPDATE sites SET site_name='Edited demo' WHERE id=?").run(row.id);
   assert.equal((await api('outreach',{ref})).error,'review');
+  assert.equal((await api('view-prepared',{ref})).error,'review');
   sqlite.prepare("UPDATE sites SET site_name=? WHERE id=?").run(row.site_name,row.id);
   assert.equal((await api('outreach',{ref,phone:payer})).error,'review');
   assert.equal((await api('outreach',{ref})).id,original.id);
