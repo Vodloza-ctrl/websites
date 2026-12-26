@@ -1338,6 +1338,13 @@ console.log('Launch smoke passed: schema, owner sessions, checkout retry, stock 
   manifest={phone,id:row.id,brand:row.site_name,template:row.template_id,concept:true,outreach:ref,direct:{tld:'.co.zw',names:['studio.co.zw']}};
   assert.equal((await api('request',{secret,email:'other@example.test'})).error,'review');
   assert.equal((await api('request',{secret,email})).ok,true);
+  // Six requests across separate drafts on this sender must still hit the hourly cap.
+  sqlite.exec('SAVEPOINT sender_cap');
+  const scope=sqlite.prepare("SELECT phone FROM otp_codes WHERE email=? AND phone LIKE 'wa:%' ORDER BY rowid DESC LIMIT 1").get(email).phone;
+  assert.ok(scope.length>50);
+  for(let i=0;i<6;i++)sqlite.prepare("INSERT INTO otp_codes(id,phone,code_hash,expires_at) VALUES(?,?,?,unixepoch()+600)").run('cap'+i,scope.slice(0,scope.lastIndexOf(':')+1)+i,'fixture');
+  assert.equal((await api('request',{secret,email})).error,'too_many_requests');
+  sqlite.exec('ROLLBACK TO sender_cap; RELEASE sender_cap');
   const transferred=await api('verify',{secret,code});
   assert.equal(transferred.site,row.id);
   assert.equal((await claimLink()).status,409);

@@ -3983,7 +3983,8 @@ async function nativeCheckout(env,data,sender){
    const email=await resolveLoginEmail({email:data.email},env);
    if(!email)return fail('email');
    if(prospect?.expectedEmail&&email.toLowerCase()!==prospect.expectedEmail)return fail('review');
-   const count=await q("SELECT count(*) n FROM otp_codes WHERE phone LIKE ?1 AND created_at>?2",'wa:'+sender+':%',now-3600).first();
+   // D1 limits LIKE patterns to 50 bytes. Match the complete sender scope literally.
+   const count=await q("SELECT count(*) n FROM otp_codes WHERE created_at>?2 AND substr(phone,1,length(?1))=?1",'wa:'+sender+':',now-3600).first();
    if(count.n>=6)return fail('too_many_requests');
    return handleRequestOtp(req({email}),env,{key:'wa:'+sender+':'+scope,ending:phone.slice(-4)});
   }
